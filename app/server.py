@@ -20,7 +20,7 @@ STATIC = pathlib.Path(__file__).resolve().parent / "static"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
 SOLVE_LIMIT_S = 300
-CACHE_SIZE = 200
+CACHE_SIZE = 720          # ten travel-time maps, about 20 MB
 
 ctx = mp.get_context("forkserver" if "forkserver" in mp.get_all_start_methods() else "spawn")
 cache, cache_lock = {}, threading.Lock()
