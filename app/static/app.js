@@ -1,0 +1,391 @@
+import { SkyMap, locate } from "./map.js";
+
+const $ = id => document.getElementById(id);
+const DAY_MS = 86400000, C_KM_S = 299792.458;
+const map = new SkyMap($("map"));
+let catalog, names, orbits, eph;
+let query, trips = [], shown = null, picked = false, day = 0, playing = 0, request = null;
+
+// ---- text ----
+
+const num = (x, digits = 3) => {
+  const size = Math.abs(x);
+  return x.toLocaleString("en", size >= 10 ** (digits - 1) ? { maximumFractionDigits: 0 } : { maximumSignificantDigits: digits });
+};
+const plural = (n, unit) => `${n} ${unit}${n === "1" ? "" : "s"}`;
+function duration(days) {
+  if (days < 1 / 24) return plural(num(days * 1440, 2), "minute");
+  if (days < 2) return plural(num(days * 24), "hour");
+  if (days < 1000) return plural(num(days), "day");
+  return plural(num(days / 365.25), "year");
+}
+function when(d, fine) {
+  const t = new Date(Date.parse(query.date + "T00:00Z") + d * DAY_MS);
+  const o = { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" };
+  return t.toLocaleString("en-GB", fine ? { ...o, hour: "2-digit", minute: "2-digit" } : o);
+}
+const short = t => t.arrive_day - t.depart_day < 30;
+const list = a => a.join(" and ");
+function how(t) {
+  if (t.kind === "flyby") return `Flyby of ${list(t.via.map(b => names[b]))}`;
+  if (t.kind === "midcourse") return "Extra burn on the way";
+  if (t.kind === "window") return t.depart_day < 1 ? "Direct" : "Wait, then go direct";
+  return "Direct, leaving on the date";
+}
+function add(parent, tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text != null) e.textContent = text;
+  if (cls) e.className = cls;
+  parent.append(e);
+  return e;
+}
+
+// ---- inputs ----
+
+const FIELDS = { dv: "dv_km_s", accel: "accel_g" };
+
+function readForm() {
+  const q = {
+    origin: $("origin").value, destination: $("destination").value, date: $("date").value,
+    may_wait: $("may-wait").checked,
+  };
+  for (const [id, key] of Object.entries(FIELDS)) {
+    const v = parseFloat($(id).value.replace(/,/g, "")), [lo, hi] = catalog.limits[key];
+    const bad = !(v >= lo && v <= hi);
+    $(id).setAttribute("aria-invalid", bad);
+    if (bad) return { problem: `${id === "dv" ? "Delta-v" : "Acceleration"} must be from ${num(lo)} to ${num(hi)}.` };
+    q[key] = v;
+  }
+  const [from, to] = catalog.limits.date;
+  if (!q.date || q.date < from || q.date > to) return { problem: `Pick a date from ${from.slice(0, 4)} to ${to.slice(0, 4)}.` };
+  if (q.origin === q.destination) return { problem: "Pick two different bodies." };
+  return { q };
+}
+
+function fillForm(q) {
+  $("origin").value = q.origin; $("destination").value = q.destination; $("date").value = q.date;
+  $("may-wait").checked = q.may_wait;
+  for (const [id, key] of Object.entries(FIELDS)) {
+    $(id).value = num(q[key]);
+    $(id + "-slide").value = Math.log10(q[key]);
+  }
+}
+
+let timer;
+function changed(delay = 0) {
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    const { q, problem } = readForm();
+    if (problem) { request?.abort(); request = null; $("results").classList.add("stale"); return status(problem, true); }
+    solve(q);
+  }, delay);
+}
+function status(text, error) { $("status").textContent = text; $("status").classList.toggle("error", !!error); }
+
+// ---- solving ----
+
+async function getJSON(url, signal) {
+  const r = await fetch(url, { signal }), body = await r.json();
+  if (!r.ok) throw new Error(body.error);
+  return body;
+}
+
+async function solve(q) {
+  request?.abort();
+  const mine = request = new AbortController(), signal = mine.signal, start = performance.now();
+  history.replaceState(null, "", "#" + new URLSearchParams(q));
+  $("results").classList.add("stale");
+  let first = true, searching = "Solving…";
+  const clock = setInterval(() => {
+    const s = Math.round((performance.now() - start) / 1000);
+    status(s > 1 ? `${searching} ${s} s` : searching);
+  }, 250);
+  status(searching);
+  const reset = async () => {                    // swap in the new query once it has something to show
+    first = false;
+    query = q; trips = []; shown = null; picked = false; eph = null;
+    stop();
+  };
+  try {
+    const rings = (await getJSON(`/api/orbits?date=${q.date}`, signal)).orbits;
+    const r = await fetch("/api/trips", { method: "POST", body: JSON.stringify(q), signal });
+    if (!r.ok) throw new Error((await r.json()).error);
+    for await (const msg of lines(r.body)) {
+      if (msg.error) throw new Error(msg.error);
+      const days = Math.max(1, msg.trip?.arrive_day ?? 1);
+      const sky = first || days > eph.days ? await getJSON(`/api/ephemeris?date=${q.date}&days=${Math.min(120000, days)}`, signal) : eph;
+      if (first) await reset();
+      orbits = rings; eph = sky; eph.days = Math.max(days, eph.days ?? 0);
+      $("results").classList.remove("stale");
+      if (msg.trip) {
+        trips.push(msg.trip);
+        trips.sort((a, b) => a.arrive_day - b.arrive_day);
+        searching = "Found a trip. Looking for a faster one…";
+        if (picked) results(); else show(trips[0]);
+      } else {
+        if (!trips.length) show(null);
+        clearInterval(clock);
+        status(trips.length ? `Solved in ${num(msg.seconds, 2)} s.` : "");
+      }
+    }
+  } catch (e) {
+    if (signal.aborted) return;
+    status(e instanceof TypeError ? "Can't reach the solver. Check that the server is still running, then change any input to try again."
+      : `The solve failed: ${e.message}`, true);
+  } finally {
+    clearInterval(clock);
+    if (request === mine) request = null;
+  }
+}
+
+async function* lines(body) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const parts = (rest + value).split("\n");
+    rest = parts.pop();
+    for (const p of parts) if (p) yield JSON.parse(p);
+  }
+}
+
+// ---- results ----
+
+function show(trip) {
+  shown = trip;
+  day = trip ? trip.depart_day : 0;
+  stop();
+  map.scene = { orbits, eph, trip, day, names, origin: query.origin, destination: query.destination };
+  map.fit();
+  $("timebox").hidden = !trip;
+  $("time").max = trip ? trip.arrive_day : 1;
+  results();
+  chart();
+  setDay(day);
+}
+
+function results() {
+  for (const id of ["answer", "others", "log", "notes"]) $(id).replaceChildren();
+  const t = shown, route = `${names[query.origin]} to ${names[query.destination]}`;
+  if (!t) {
+    add($("answer"), "p", "No trip found", "big");
+    add($("answer"), "p", `${route} on ${num(query.dv_km_s)} km/s. Try a larger budget`
+      + (query.may_wait ? "." : ", or let the ship wait for a better date."), "how");
+    note("Searches look about 15 years ahead and cover direct trips, one extra burn and up to two flybys.");
+    return;
+  }
+  const fine = short(t);
+  add($("answer"), "p", duration(t.arrive_day - t.depart_day), "big");
+  add($("answer"), "p", `${route}. ${how(t)}.`, "how");
+  const dl = add($("answer"), "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
+  row("Leave", when(t.depart_day, fine));
+  if (t.depart_day >= 1) row("Wait first", duration(t.depart_day));
+  row("Arrive", when(t.arrive_day, fine));
+  row("Delta-v used", `${num(t.dv_used_km_s)} of ${num(query.dv_km_s)} km/s`);
+  row("Top speed", `${num(t.peak_speed_km_s)} km/s`);
+  if (t.peak_speed_km_s > 0.01 * C_KM_S) row("", `${num(100 * t.peak_speed_km_s / C_KM_S, 2)}% of light speed`);
+  const saved = t.arrive_day - t.depart_day - t.ship_days;
+  if (saved * 1440 > 1) row("Crew ages less by", duration(saved));
+
+  if (trips.length > 1) {
+    add($("others"), "h2", "Trips found, earliest arrival first");
+    for (const o of trips) {
+      const b = add($("others"), "button");
+      b.type = "button";
+      b.setAttribute("aria-pressed", o === t);
+      add(b, "span", how(o)); add(b, "span", duration(o.arrive_day - o.depart_day));
+      add(b, "small", `Leaves ${when(o.depart_day)}, arrives ${when(o.arrive_day)}`);
+      b.onclick = () => { picked = true; show(o); };
+    }
+  }
+
+  add($("log"), "h2", "Trip log");
+  const ol = add($("log"), "ol");
+  for (const e of t.events) {
+    const b = add(add(ol, "li"), "button"), body = names[e.body];
+    b.type = "button";
+    add(b, "span", { depart: `Leave ${body}`, arrive: `Reach ${body}`, flyby: `Pass ${body}`, burn: "Burn on the way" }[e.type]);
+    if (e.type === "flyby") add(b, "small", `${when(e.day, fine)}, ${num(e.altitude_km)} km up`);
+    else add(b, "small", when(e.day, fine));
+    if (e.dv_km_s > 0.001) add(b, "small", `${num(e.dv_km_s)} km/s burn, ${duration(e.burn_days)}`);
+    else add(b, "small", "No burn needed");
+    b.onclick = () => { stop(); setDay(e.day); };
+  }
+
+  const burning = t.events.reduce((s, e) => s + e.burn_days, 0) / (t.arrive_day - t.depart_day);
+  if (t.inside_sun_limit) note(`This path passes ${num(t.sun_min_au, 2)} AU from the Sun, inside the ${catalog.sun_min_au} AU limit. The solver does not bend fast trips around it yet.`, true);
+  if (t.model === "estimate") note("The precise solve failed here. This is the fast model's estimate, and the path shown is approximate.", true);
+  if (t.model === "impulsive" && burning > 0.02) note(`Burns take ${num(100 * burning, 2)}% of this trip, but this search treats them as instant. The real trip would be slower.`, true);
+  if (t.limited_by === "acceleration") note("Acceleration is the limit here. A larger budget would not make this trip faster.");
+  if (t.model === "impulsive") note("This is the best trip the search found. It may not be the best possible.");
+  note("Trips start and end matched to each body's motion, outside its gravity well.");
+}
+function note(text, warn) { add($("notes"), "p", text, warn ? "warn" : ""); }
+
+// ---- speed chart ----
+
+const NS = "http://www.w3.org/2000/svg", PAD = { l: 58, r: 12, t: 12, b: 20 };
+let sx = d => d;
+
+function chart() {
+  const svg = $("chart");
+  svg.replaceChildren();
+  if (!shown) return;
+  const W = svg.clientWidth, H = svg.clientHeight, p = shown.path, end = shown.arrive_day;
+  if (!W) return;
+  const make = (tag, attrs, text) => {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
+    svg.append(e);
+    return e;
+  };
+  const ticks = scale(shown.peak_speed_km_s), top = ticks.at(-1);
+  sx = d => PAD.l + (W - PAD.l - PAD.r) * d / end;
+  const sy = v => H - PAD.b - (H - PAD.b - PAD.t) * v / top;
+  for (const v of ticks) {
+    make("line", { x1: PAD.l, x2: W - PAD.r, y1: sy(v), y2: sy(v), stroke: "var(--line)" });
+    make("text", { x: PAD.l - 8, y: sy(v) + 4, "text-anchor": "end" }, num(v));
+  }
+  const [unit, per] = end < 2 ? ["hours", 1 / 24] : end < 1000 ? ["days", 1] : ["years", 365.25];
+  const marks = scale(end / per);
+  for (const v of marks) if (v * per <= end * 1.0001) {
+    const last = marks.indexOf(v) === marks.length - 1 || marks[marks.indexOf(v) + 1] * per > end * 1.0001;
+    make("text", { x: sx(v * per), y: H - 5, "text-anchor": v === 0 ? "start" : sx(v * per) > W - 60 ? "end" : "middle" },
+      last ? `${num(v)} ${unit}` : num(v));
+  }
+  if (sx(shown.depart_day) - PAD.l > 60) {
+    make("text", { x: (PAD.l + sx(shown.depart_day)) / 2, y: sy(top / 2) + 4, "text-anchor": "middle" }, "Waiting");
+  }
+  for (const on of [false, true]) {
+    let d = "";
+    p.thrust.forEach((f, i) => {
+      if (f !== on) return;
+      if (!i || p.thrust[i - 1] !== on) d += `M${sx(p.day[i]).toFixed(1)} ${sy(p.speed_km_s[i]).toFixed(1)}`;
+      d += `L${sx(p.day[i + 1]).toFixed(1)} ${sy(p.speed_km_s[i + 1]).toFixed(1)}`;
+    });
+    make("path", { d, fill: "none", stroke: on ? "var(--burn)" : "var(--coast)", "stroke-width": on ? 3 : 2, "stroke-linejoin": "round" });
+  }
+  make("line", { id: "cursor", y1: PAD.t, y2: H - PAD.b, stroke: "var(--ink)" });
+  moveCursor();
+}
+function scale(max) {
+  const raw = max / 4, ten = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map(k => k * ten).find(k => k >= raw), out = [0];
+  while (out.at(-1) < max * 0.9999) out.push(+(out.at(-1) + step).toPrecision(10));
+  return out;
+}
+function moveCursor() {
+  const c = document.getElementById("cursor");
+  if (c) { c.setAttribute("x1", sx(day)); c.setAttribute("x2", sx(day)); }
+}
+
+// ---- time ----
+
+function setDay(d) {
+  day = d;
+  if (!map.scene) return;
+  map.scene.day = d;
+  map.draw();
+  $("time").value = d;
+  moveCursor();
+  const box = $("readout");
+  box.replaceChildren();
+  if (!shown) return;
+  const fine = short(shown), t = shown;
+  add(box, "b", when(d, fine));
+  $("time").setAttribute("aria-valuetext", when(d, fine));
+  const r = Math.hypot(...map.shipAt(d));
+  if (d < t.depart_day) add(box, "span", `Waiting at ${names[query.origin]}`);
+  else {
+    const p = t.path, [i, f] = locate(p.day, d);
+    const v = p.speed_km_s[i] + f * (p.speed_km_s[i + 1] - p.speed_km_s[i]);
+    const on = p.thrust[i] && t.model !== "impulsive";
+    add(box, "span", `${num(v)} km/s, ${num(r)} AU from the Sun${on ? ", engine on" : ""}`);
+  }
+}
+
+const PLAY_MS = 9000;
+function stop() { cancelAnimationFrame(playing); playing = 0; $("play").textContent = "Play"; }
+function play() {
+  if (!shown) return;
+  if (day >= shown.arrive_day * 0.9999) setDay(shown.depart_day);
+  let last = performance.now();
+  const rate = (shown.arrive_day - shown.depart_day) / PLAY_MS;
+  $("play").textContent = "Pause";
+  const tick = now => {
+    // a wait plays at the same speed as the trip, but never takes over 3 s
+    const wait = day < shown.depart_day ? Math.max(rate, shown.depart_day / 3000) : rate;
+    const next = Math.min(shown.arrive_day, day + (now - last) * wait);
+    last = now;
+    setDay(next);
+    if (next >= shown.arrive_day) stop(); else playing = requestAnimationFrame(tick);
+  };
+  playing = requestAnimationFrame(tick);
+}
+
+// ---- start ----
+
+function listen() {
+  for (const id of ["origin", "destination", "date", "may-wait"]) $(id).addEventListener("change", () => changed());
+  for (const id of Object.keys(FIELDS)) {
+    const slide = $(id + "-slide");
+    slide.addEventListener("input", () => { $(id).value = num(+(10 ** slide.value).toPrecision(3)); changed(350); });
+    $(id).addEventListener("input", () => {
+      const v = parseFloat($(id).value.replace(/,/g, ""));
+      if (v > 0) slide.value = Math.log10(v);
+      changed(600);
+    });
+  }
+  $("controls").addEventListener("submit", e => { e.preventDefault(); changed(); });
+  $("swap").onclick = () => {
+    [$("origin").value, $("destination").value] = [$("destination").value, $("origin").value];
+    changed();
+  };
+  $("zoom-in").onclick = () => map.zoom(1.6);
+  $("zoom-out").onclick = () => map.zoom(1 / 1.6);
+  $("fit").onclick = () => map.fit();
+  $("tilt").onclick = () => {
+    map.tilted = !map.tilted;
+    $("tilt").setAttribute("aria-pressed", map.tilted);
+    map.fit();
+  };
+  $("play").onclick = () => playing ? stop() : play();
+  $("time").addEventListener("input", () => { stop(); setDay(+$("time").value); });
+  const scrub = e => {
+    if (!shown) return;
+    const w = $("chart").clientWidth - PAD.l - PAD.r;
+    stop();
+    setDay(shown.arrive_day * Math.min(1, Math.max(0, (e.offsetX - PAD.l) / w)));
+  };
+  $("chart").addEventListener("pointerdown", e => { $("chart").setPointerCapture(e.pointerId); scrub(e); });
+  $("chart").addEventListener("pointermove", e => { if (e.buttons || (e.pointerType === "mouse" && !playing)) scrub(e); });
+  new ResizeObserver(chart).observe($("chart"));
+}
+
+function fromAddress() {
+  const now = new Date(), pad = n => String(n).padStart(2, "0");
+  const q = {
+    origin: "earth", destination: "mars", dv_km_s: 100, accel_g: 3, may_wait: true,
+    date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+  };
+  const p = new URLSearchParams(location.hash.slice(1));
+  for (const k of ["origin", "destination"]) if (names[p.get(k)]) q[k] = p.get(k);
+  for (const k of ["dv_km_s", "accel_g"]) if (+p.get(k) > 0) q[k] = +p.get(k);
+  if (/^\d{4}-\d\d-\d\d$/.test(p.get("date"))) q.date = p.get("date");
+  if (p.has("may_wait")) q.may_wait = p.get("may_wait") !== "false";
+  return q;
+}
+
+try {
+  catalog = await getJSON("/api/catalog");
+  names = Object.fromEntries(catalog.bodies.map(b => [b.id, b.name]));
+  for (const id of ["origin", "destination"]) for (const b of catalog.bodies) $(id).add(new Option(b.name, b.id));
+  [$("date").min, $("date").max] = catalog.limits.date;
+  listen();
+  fillForm(fromAddress());
+  changed();
+} catch (e) {
+  status("Can't reach the solver. Start the server, then reload this page.", true);
+}

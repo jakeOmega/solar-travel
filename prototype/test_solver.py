@@ -130,6 +130,15 @@ def test_plan_finds_the_cheap_mars_window():
     assert best["kind"] == "wait, then direct" and 690 * DAY < best["depart"] - T0 < 740 * DAY
 
 
+def test_instant_burns_never_beat_the_acceleration_limit():
+    """The full solve fails here; the instant-burn search must not fill in a 12 day trip."""
+    from plan import plan
+    A = 0.05 * G0
+    r = plan("earth", "neptune", T0, 1e8, A)
+    d = np.linalg.norm(state("neptune", T0)[0] - state("earth", T0)[0])
+    assert r and all(f["arrive"] - T0 > 0.98 * 2 * np.sqrt(d / A) for f in r)
+
+
 if __name__ == "__main__":
     import sys, time
     for k, f in list(globals().items()):

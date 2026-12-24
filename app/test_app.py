@@ -1,0 +1,144 @@
+"""Checks on the interface in API.md. Run: python app/test_app.py
+
+Set BASE_URL to test another backend that is already running.
+"""
+import http.client
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+
+BASE = os.environ.get("BASE_URL")
+Q = dict(origin="earth", destination="mars", date="2026-12-24", dv_km_s=1000, accel_g=3, may_wait=True)
+CASES = {
+    "fast": Q,
+    "acceleration-limited": dict(Q, destination="jupiter", dv_km_s=100000),
+    "probe near light speed": dict(Q, destination="jupiter", dv_km_s=100000, accel_g=1000),
+    "slow, leave now": dict(Q, dv_km_s=10, may_wait=False),
+    "wait": dict(Q, dv_km_s=6),
+    "flyby": dict(Q, destination="mercury", dv_km_s=15),
+    "burn on the way": dict(Q, destination="saturn", dv_km_s=30, may_wait=False),
+    "fast model only": dict(Q, destination="neptune", dv_km_s=100000, accel_g=0.05, may_wait=False),
+    "out of reach": dict(Q, destination="saturn", dv_km_s=5),
+}
+
+
+def get(path):
+    with urllib.request.urlopen(BASE + path) as r:
+        return json.load(r)
+
+
+def solve(q):
+    req = urllib.request.Request(BASE + "/api/trips", json.dumps(q).encode())
+    with urllib.request.urlopen(req) as r:
+        lines = [json.loads(x) for x in r]
+    assert lines[-1].get("done"), lines[-1]
+    return sorted((x["trip"] for x in lines[:-1]), key=lambda t: t["arrive_day"])
+
+
+def body_at(eph, body, day):
+    e = eph["bodies"][body]
+    i = min(int(day / e["step"]), len(e["pos"]) - 2)
+    s = day / e["step"] - i
+    p, v = np.array(e["pos"][i:i + 2]), np.array(e["vel"][i:i + 2]) * e["step"]
+    return ((1 + 2 * s) * (1 - s)**2 * p[0] + s * (1 - s)**2 * v[0]
+            + s * s * (3 - 2 * s) * p[1] + s * s * (s - 1) * v[1])
+
+
+def check_trip(q, t):
+    """The trip must start and end at its bodies, obey its limits, and be self-consistent."""
+    p, ev = t["path"], t["events"]
+    day, pos = np.array(p["day"]), np.array(p["pos"])
+    assert len(day) == len(pos) == len(p["speed_km_s"]) == len(p["thrust"]) + 1
+    assert (np.diff(day) >= 0).all()
+    assert abs(day[0] - t["depart_day"]) < 1e-5 and abs(day[-1] - t["arrive_day"]) < 1e-5
+    eph = get("/api/ephemeris?date=%s&days=%r" % (q["date"], t["arrive_day"] + 1))
+    size = np.linalg.norm(pos, axis=1).max()
+    for e in ev:
+        if e["body"]:
+            i = np.argmin(abs(day - e["day"]))
+            miss = np.linalg.norm(pos[i] - body_at(eph, e["body"], e["day"]))
+            assert miss < 1e-4 * size, (e["type"], e["body"], miss)
+    assert t["dv_used_km_s"] <= q["dv_km_s"] * (1 + 1e-6)
+    assert abs(sum(e["dv_km_s"] for e in ev) - t["dv_used_km_s"]) < 1e-6
+    assert ev[0]["type"] == "depart" and ev[-1]["type"] == "arrive"
+    assert [e["body"] for e in ev if e["type"] == "flyby"] == t["via"]
+    # distance flown must match the speed
+    if t["model"] != "estimate":
+        step = np.linalg.norm(np.diff(pos, axis=0), axis=1).sum() * 1.495978707e8
+        v = np.array(p["speed_km_s"])
+        flown = (0.5 * (v[1:] + v[:-1]) * np.diff(day)).sum() * 86400
+        assert abs(step / flown - 1) < 3e-3, step / flown
+    if not q["may_wait"]:
+        assert t["depart_day"] < 1e-3
+
+
+def test_trips():
+    with ThreadPoolExecutor(min(4, os.cpu_count())) as pool:
+        found = dict(zip(CASES, pool.map(solve, CASES.values())))
+    for name, q in CASES.items():
+        ts = found[name]
+        for t in ts:
+            check_trip(q, t)
+        print("   %-22s %s" % (name, ", ".join("%s %.2f d" % (t["kind"], t["arrive_day"]) for t in ts) or "none"))
+    assert abs(found["fast"][0]["arrive_day"] - 3.54) < 0.01
+    a, b = found["acceleration-limited"][0], found["probe near light speed"][0]
+    assert a["limited_by"] == "acceleration" and a["dv_used_km_s"] < 10000
+    assert b["limited_by"] == "budget" and 0.98 < b["ship_days"] / b["arrive_day"] < 0.999
+    assert found["wait"][0]["kind"] == "window" and found["wait"][0]["depart_day"] > 600
+    assert found["flyby"][0]["kind"] == "flyby" and found["flyby"][0]["events"][1]["altitude_km"] > 0
+    assert found["burn on the way"][0]["kind"] == "midcourse"
+    assert found["fast model only"][0]["model"] == "estimate"
+    assert found["out of reach"] == []
+
+
+def test_catalog_and_orbits():
+    c, o = get("/api/catalog"), get("/api/orbits?date=2026-12-24")["orbits"]
+    e = get("/api/ephemeris?date=2026-12-24&days=1")
+    assert [b["id"] for b in c["bodies"]] == list(o)
+    for b, ring in o.items():
+        ring, p = np.array(ring), np.array(e["bodies"][b]["pos"][0])
+        assert np.allclose(ring[0], ring[-1], atol=1e-5)
+        gap = np.linalg.norm(ring - p, axis=1).min() / np.linalg.norm(p)
+        assert gap < 0.02, (b, gap)
+
+
+def test_bad_requests():
+    for bad in (dict(Q, origin="moon"), dict(Q, destination="earth"), dict(Q, date="2026-02-30"),
+                dict(Q, dv_km_s="fast"), dict(Q, accel_g=0), dict(Q, may_wait="no"), [], dict(Q, date="1800-01-01")):
+        try:
+            solve(bad)
+        except urllib.error.HTTPError as e:
+            assert e.code == 400 and json.load(e)["error"]
+        else:
+            raise AssertionError("accepted %r" % bad)
+
+
+def test_hanging_up_stops_the_solve():
+    if os.environ.get("BASE_URL"):
+        return
+    import multiprocessing as mp
+    c = http.client.HTTPConnection(BASE.split("//")[1])
+    c.request("POST", "/api/trips", json.dumps(dict(Q, destination="neptune", dv_km_s=51)))
+    r = c.getresponse()
+    r.readline()
+    assert mp.active_children()
+    r.close(); c.close()
+    time.sleep(1)
+    assert not mp.active_children()
+
+
+if __name__ == "__main__":
+    if not BASE:
+        import server
+        s = server.make_server(port=0)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        BASE = "http://127.0.0.1:%d" % s.server_address[1]
+    for k, f in list(globals().items()):
+        if k.startswith("test_"):
+            t = time.time(); f(); print("ok  %-40s %.1fs" % (k, time.time() - t), flush=True)

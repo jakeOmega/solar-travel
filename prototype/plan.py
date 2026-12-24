@@ -23,31 +23,47 @@ def routes(org, dst):
     return out
 
 
-def plan(org, dst, t0, budget, accel, wait=True, horizon=15 * YEAR, sun_min=0.1):
+def plan(org, dst, t0, budget, accel, wait=True, horizon=15 * YEAR, sun_min=0.1,
+         report=None):
     """Earliest arrival found.  Returns a list of candidates, best first.
 
     The direct trip leaving now is solved with full thrust and relativity.  Its arrival
     caps the search: waiting, a burn on the way or a flyby is only worth trying if it can
     arrive sooner, so for fast trips the cap leaves nothing to search.
+    report: called with each candidate as soon as it is found.
     """
     found = []
+
+    def add(f):
+        # Instant burns flatter a trip by up to its burn time, so a smaller lead over a
+        # fully solved trip means nothing.
+        if f["note"] == "impulsive" and any(
+                x["detail"]["converged"] and f["arrive"] > x["arrive"] - budget / accel
+                for x in found if x["kind"] == "direct"):
+            return
+        found.append(f)
+        if report:
+            report(f)
+
     s = solve(org, dst, t0, accel, budget, sun_min)
     if s:
         # an unconverged refinement falls back to the fast model
         tof, tag = (s["tof"], s["regime"]) if s["converged"] else (s["seed_tof"], "estimate")
         if min(s["sun"], s["seed"]["sun"] / AU) < 0.99 * sun_min:
             tag += ", passes inside %.2f AU of the Sun" % sun_min
-        found.append(dict(kind="direct", arrive=t0 + tof, depart=t0, detail=s, note=tag))
+        add(dict(kind="direct", arrive=t0 + tof, depart=t0, detail=s, note=tag))
         horizon = min(horizon, 1.02 * tof)
         extra_burn = not s["converged"] or s["max_coast_W"] > 1.001
     else:
         extra_burn = True
-    if horizon < 30 * DAY:
+    # The searches below treat burns as instant, which would break the acceleration limit
+    # when spending the budget takes a real share of the trip.
+    if horizon < 30 * DAY or budget / accel > 0.1 * horizon:
         return found
     if extra_burn:
         r = midcourse(org, dst, t0, budget, horizon, wait=wait, sun_min=sun_min)
         if r:
-            found.append(_impulsive([org, dst], r, "burn on the way", sun_min))
+            add(_impulsive([org, dst], r, "burn on the way", sun_min))
             horizon = min(horizon, 1.02 * (r[0][-1] - t0))
     if wait:
         if dst not in OUTER + ("pluto",) and org not in OUTER + ("pluto",):
@@ -58,7 +74,7 @@ def plan(org, dst, t0, budget, accel, wait=True, horizon=15 * YEAR, sun_min=0.1)
                               steps=(min(10.0, step), step), sun_min=sun_min)
             if r:
                 kind = "flyby of " + ", ".join(route[1:-1]) if len(route) > 2 else "wait, then direct"
-                found.append(_impulsive(route, r, kind, sun_min))
+                add(_impulsive(route, r, kind, sun_min))
                 horizon = min(horizon, 1.02 * (r[0][-1] - t0))
     found.sort(key=lambda f: f["arrive"])
     return found
@@ -66,7 +82,8 @@ def plan(org, dst, t0, budget, accel, wait=True, horizon=15 * YEAR, sun_min=0.1)
 
 def _impulsive(route, r, kind, sun_min):
     _, parts = route_cost(route, r[0], r[1], sun_min=sun_min, detail=True)
-    return dict(kind=kind, arrive=r[0][-1], depart=r[0][0], detail=parts, note="impulsive")
+    return dict(kind=kind, arrive=r[0][-1], depart=r[0][0], detail=parts, note="impulsive",
+                burns=r[1])
 
 
 if __name__ == "__main__":
