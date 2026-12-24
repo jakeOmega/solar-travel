@@ -1,20 +1,35 @@
-"""Trip planner server: python app/server.py, then open http://127.0.0.1:8000
+"""Trip planner server: python app/server.py, then open http://localhost:8000
 
 Serves the page in static/ and the JSON interface in API.md.  Each solve runs in its own
 process, so a request the browser gives up on can be stopped straight away.
 """
 import argparse
+import errno
+import importlib.util
 import json
 import multiprocessing as mp
 import pathlib
+import platform
 import socket
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from multiprocessing.connection import wait
 from urllib.parse import parse_qs, urlsplit
 
-import solver_python as solver
+missing = [name for name in ("numpy", "jplephem", "naif_de440") if not importlib.util.find_spec(name)]
+if missing:
+    reqs = pathlib.Path(__file__).resolve().parent / "requirements.txt"
+    sys.exit(f"""Can't start: this Python is missing {", ".join(missing)}.
+To install what it needs, run:
+
+    {sys.executable} -m pip install -r {reqs}
+
+If that says there is no pip, or that the environment is externally managed, follow
+"Run the trip planner" in README.md, which sets up a separate environment.""")
+
+import solver_python as solver  # noqa: E402
 
 STATIC = pathlib.Path(__file__).resolve().parent / "static"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -153,13 +168,35 @@ def make_server(host="127.0.0.1", port=8000):
     return ThreadingHTTPServer((host, port), Handler)
 
 
+def own_address():
+    """This machine's address on its network.  Connecting a UDP socket sends nothing."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))
+            return s.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to reach it from other devices")
     p.add_argument("--port", type=int, default=8000)
     a = p.parse_args()
-    server = make_server(a.host, a.port)
-    print(f"Trip planner running at http://{a.host}:{a.port}")
+    try:
+        server = make_server(a.host, a.port)
+    except OSError as e:
+        if e.errno != errno.EADDRINUSE:
+            raise
+        sys.exit(f"Port {a.port} is already in use, perhaps by another copy of this server. "
+                 f"Stop that one, or add --port {a.port + 1}")
+    everywhere = a.host == "0.0.0.0"
+    local = everywhere or a.host == "127.0.0.1"
+    print(f"Trip planner running. Open http://{'localhost' if local else a.host}:{a.port}")
+    if everywhere:
+        print(f"If that doesn't load, try http://{own_address()}:{a.port}")
+    elif local and "microsoft" in platform.release().lower():
+        print("If your Windows browser can't reach it, stop this with Ctrl+C and add --host 0.0.0.0")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
