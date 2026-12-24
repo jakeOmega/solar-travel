@@ -7,14 +7,20 @@ a date.
 
 Needs Python 3.10 or later. The install includes JPL's DE440 positions, about 120 MB.
 
-    pip install -r app/requirements.txt
-    python app/server.py
+    python3 -m venv .venv
+    .venv/bin/python -m pip install -r app/requirements.txt
+    .venv/bin/python app/server.py
 
-Then open http://127.0.0.1:8000. The address bar holds the current trip, so it can be bookmarked.
+Then open http://localhost:8000. The address bar holds the current trip, so it can be bookmarked.
+
+- **Ubuntu or Debian:** if the first line fails, run `sudo apt install python3-venv` and repeat it.
+- **WSL with a Windows browser:** add `--host 0.0.0.0` to the last line. If localhost doesn't
+  load, use the second address the server prints.
+- **Windows without WSL:** use `py` for `python3`, and `.venv\Scripts\python` for `.venv/bin/python`.
 
 ## Draw the travel-time map
 
-http://127.0.0.1:8000/times.html solves all 72 trips between the nine bodies, then draws them on
+http://localhost:8000/times.html solves all 72 trips between the nine bodies, then draws them on
 a plane so that distances match travel times as well as a flat map can. Budgets of 1,000 km/s and
 up take about a minute on four cores. Lower ones take several.
 
@@ -32,10 +38,11 @@ up take about a minute on four cores. Lower ones take several.
 
 The page reaches the solver only through the interface in [app/API.md](app/API.md), so a backend
 in another language can replace the Python one. To check one, start it and run
-`BASE_URL=http://127.0.0.1:8000 python app/test_app.py`.
+`BASE_URL=http://localhost:8000 .venv/bin/python app/test_app.py`.
 
 ## Tests
 
-    python app/test_app.py
+    .venv/bin/python app/test_app.py
     node app/test_fit.mjs
-    pip install scipy && python prototype/test_solver.py
+    .venv/bin/python -m pip install scipy
+    .venv/bin/python prototype/test_solver.py
