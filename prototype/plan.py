@@ -50,6 +50,8 @@ def plan(org, dst, t0, budget, accel, wait=True, horizon=15 * YEAR, sun_min=0.1)
             found.append(_impulsive([org, dst], r, "burn on the way", sun_min))
             horizon = min(horizon, 1.02 * (r[0][-1] - t0))
     if wait:
+        if dst not in OUTER + ("pluto",) and org not in OUTER + ("pluto",):
+            horizon = min(horizon, 5 * YEAR)      # covers every window, and keeps the date grid fine
         step = max(6.0, horizon / DAY / 250)
         for route in routes(org, dst):
             r = best_on_route(route, t0, budget, min(2.2 * YEAR, 0.8 * horizon), horizon,

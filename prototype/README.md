@@ -5,7 +5,7 @@ give a port something to be checked against. Only the tests need SciPy.
 
     pip install -r requirements.txt          # includes JPL DE440, about 120 MB
     python plan.py earth neptune 2026-12-24 --dv 50 --g 3
-    python test_solver.py                    # about 30 s
+    python test_solver.py                    # about 45 s
 
 | File | Job |
 |---|---|

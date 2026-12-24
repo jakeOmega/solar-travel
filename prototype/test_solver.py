@@ -124,6 +124,12 @@ def test_jupiter_flyby_opens_saturn():
     assert r is not None and r[2] <= 14e3
 
 
+def test_plan_finds_the_cheap_mars_window():
+    from plan import plan
+    best = plan("earth", "mars", T0, 6e3, 3 * G0)[0]
+    assert best["kind"] == "wait, then direct" and 690 * DAY < best["depart"] - T0 < 740 * DAY
+
+
 if __name__ == "__main__":
     import sys, time
     for k, f in list(globals().items()):
