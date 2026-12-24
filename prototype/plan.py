@@ -1,0 +1,85 @@
+"""One entry point for every budget: python plan.py earth neptune 2026-12-24 --dv 50 --g 3"""
+import argparse
+import numpy as np
+from ephem import AU, BODIES, DAY, G0, calendar, date
+from assist import best_on_route, midcourse, route_cost
+from thrust import solve
+
+YEAR = 365.25 * DAY
+# flyby bodies worth trying, by destination: everything between Venus and the target
+INNER = ("venus", "earth", "mars")
+OUTER = ("jupiter", "saturn", "uranus", "neptune")
+
+
+def routes(org, dst):
+    order = list(BODIES)
+    top = max(order.index(org), order.index(dst))
+    mids = [b for b in INNER + OUTER if b not in (org, dst) and order.index(b) <= top]
+    out = [[org, dst]] + [[org, b, dst] for b in mids]
+    if dst in order[4:] and org in INNER:
+        out += [[org, "venus", "earth", dst]] if org != "venus" else []
+        out += [[org, "jupiter", b, dst] for b in ("saturn", "uranus")
+                if order.index(b) < order.index(dst)]
+    return out
+
+
+def plan(org, dst, t0, budget, accel, wait=True, horizon=15 * YEAR, sun_min=0.1):
+    """Earliest arrival found.  Returns a list of candidates, best first.
+
+    The direct trip leaving now is solved with full thrust and relativity.  Its arrival
+    caps the search: waiting, a burn on the way or a flyby is only worth trying if it can
+    arrive sooner, so for fast trips the cap leaves nothing to search.
+    """
+    found = []
+    s = solve(org, dst, t0, accel, budget, sun_min)
+    if s:
+        # an unconverged refinement falls back to the fast model
+        tof, tag = (s["tof"], s["regime"]) if s["converged"] else (s["seed_tof"], "estimate")
+        if min(s["sun"], s["seed"]["sun"] / AU) < 0.99 * sun_min:
+            tag += ", passes inside %.2f AU of the Sun" % sun_min
+        found.append(dict(kind="direct", arrive=t0 + tof, depart=t0, detail=s, note=tag))
+        horizon = min(horizon, 1.02 * tof)
+        extra_burn = not s["converged"] or s["max_coast_W"] > 1.001
+    else:
+        extra_burn = True
+    if horizon < 30 * DAY:
+        return found
+    if extra_burn:
+        r = midcourse(org, dst, t0, budget, horizon, wait=wait, sun_min=sun_min)
+        if r:
+            found.append(_impulsive([org, dst], r, "burn on the way", sun_min))
+            horizon = min(horizon, 1.02 * (r[0][-1] - t0))
+    if wait:
+        step = max(6.0, horizon / DAY / 250)
+        for route in routes(org, dst):
+            r = best_on_route(route, t0, budget, min(2.2 * YEAR, 0.8 * horizon), horizon,
+                              steps=(min(10.0, step), step), sun_min=sun_min)
+            if r:
+                kind = "flyby of " + ", ".join(route[1:-1]) if len(route) > 2 else "wait, then direct"
+                found.append(_impulsive(route, r, kind, sun_min))
+                horizon = min(horizon, 1.02 * (r[0][-1] - t0))
+    found.sort(key=lambda f: f["arrive"])
+    return found
+
+
+def _impulsive(route, r, kind, sun_min):
+    _, parts = route_cost(route, r[0], r[1], sun_min=sun_min, detail=True)
+    return dict(kind=kind, arrive=r[0][-1], depart=r[0][0], detail=parts, note="impulsive")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("origin", choices=BODIES)
+    p.add_argument("destination", choices=BODIES)
+    p.add_argument("date", help="YYYY-MM-DD")
+    p.add_argument("--dv", type=float, required=True, help="budget, km/s")
+    p.add_argument("--g", type=float, default=3.0, help="acceleration limit, g")
+    p.add_argument("--no-wait", action="store_true", help="leave on the date itself")
+    a = p.parse_args()
+    t0 = date(*map(int, a.date.split("-")))
+    res = plan(a.origin, a.destination, t0, a.dv * 1e3, a.g * G0, wait=not a.no_wait)
+    if not res:
+        print("no trip found within 15 years at this budget")
+    for f in res:
+        print("%-28s leave %s  arrive %s  %10.3f days after the date  (%s)" % (
+            f["kind"], calendar(f["depart"]), calendar(f["arrive"]), (f["arrive"] - t0) / DAY, f["note"]))
