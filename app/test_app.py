@@ -104,6 +104,19 @@ def check_trip(q, t):
         assert t["depart_day"] < 1e-3
 
 
+def check_long_routes():
+    """On the budgets of Cassini, Mariner 10 and Juno, trips must be about as quick as the real ones."""
+    for destination, date, dv, real in (("saturn", "1997-10-15", 10.23, 2451), ("mercury", "1973-11-03", 14.79, 147),
+                                        ("jupiter", "2011-08-05", 11.78, 1796)):
+        q = dict(Q, destination=destination, date=date, dv_km_s=dv)
+        best = solve(q)[0]
+        check_trip(q, best)
+        assert best["arrive_day"] < 1.005 * real and best["kind"] == "flyby", (destination, best["arrive_day"])
+        assert all(e["altitude_km"] > 200 for e in best["events"] if e["type"] == "flyby")
+        if destination == "saturn":
+            assert best["via"] == ["venus", "venus", "earth", "jupiter"]
+
+
 def test_trips():
     engines = "ship" in get("/api/catalog")["limits"]
     if not engines:
@@ -122,8 +135,12 @@ def test_trips():
     assert b["limited_by"] == "budget" and 0.98 < b["ship_days"] / b["arrive_day"] < 0.999
     c = found["top of both ranges"][0]
     assert abs(c["arrive_day"] * 24 - 4.6) < 0.1 and 0.9 < c["peak_speed_km_s"] / 299792.458 < 1
-    assert found["wait"][0]["kind"] == "window" and found["wait"][0]["depart_day"] > 600
+    # a long chain of flybys may arrive sooner still
+    waits = [next(t for t in found[name] if t["kind"] == "window") for name in ("wait", "ship, nuclear thermal")[:2 if engines else 1]]
+    assert waits[0]["depart_day"] > 600
     assert found["flyby"][0]["kind"] == "flyby" and found["flyby"][0]["events"][1]["altitude_km"] > 0
+    if get("/api/catalog")["solver"] == "rattle":
+        check_long_routes()
     assert found["burn on the way"][0]["kind"] == "midcourse"
     assert found["out of reach"] == []
     assert found["dwarf planet"] and found["asteroid"][0]["depart_day"] > 800
@@ -132,7 +149,6 @@ def test_trips():
         return
     assert found["burning all the way"][0]["model"] == "full-thrust"
     assert found["ship, fast model only"][0]["model"] == "estimate"
-    assert found["ship, nuclear thermal"][0]["kind"] == "window"
     assert found["ship, fusion"][0]["limited_by"] == "acceleration"
     # constant thrust uses propellant at a constant rate, so the burn times follow from it
     for name in ("ship, fission pulse", "ship, plasma"):

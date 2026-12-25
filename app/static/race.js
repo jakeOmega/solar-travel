@@ -1,6 +1,6 @@
 // Sends several drives on the same trip and plays them side by side.
 
-import { abilities, add, duration, getJSON, lines, num } from "./common.js";
+import { abilities, add, duration, getJSON, lines, list, num } from "./common.js";
 import { Course, finishers, ignoredBurn, pace } from "./course.js";
 import { DRIVES, GROUPS } from "./drives.js";
 import { SkyMap } from "./map.js";
@@ -272,7 +272,7 @@ function results() {
     add(li, "span", t ? duration(t.arrive_day) : s.result ? "Out" : "Solving…", "time");
     if (!t) { if (s.result) add(li, "small", s.result.problem); continue; }
     add(li, "small", t.depart_day >= 1 ? `Waits ${duration(t.depart_day)}, then flies ${duration(t.arrive_day - t.depart_day)}` : "Leaves at once");
-    if (t.via?.length) add(li, "small", `Flyby of ${t.via.map(b => names[b]).join(" and ")}`);
+    if (t.via?.length) add(li, "small", `Flyby of ${list(t.via.map(b => names[b]))}`);
     add(li, "small", `Arrives ${when(t.arrive_day)}`);
     const share = t.peak_speed_km_s / C_KM_S;
     add(li, "small", `Top speed ${num(t.peak_speed_km_s)} km/s${share > 0.01 ? `, ${num(100 * share, 2)}% of light speed` : ""}`);
