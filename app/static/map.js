@@ -39,13 +39,16 @@ export class SkyMap {
     return [this.w / 2 + (x - v.x) * v.scale, this.h / 2 - (y - v.y) * v.scale];
   }
 
+  /** The points a fitted view has to hold. */
+  toFit(s) {
+    if (s.trip) return [...s.trip.path.pos, bodyAt(s.eph, s.origin, 0), bodyAt(s.eph, s.destination, 0), [0, 0, 0]];
+    return [[0, 0, 0], ...s.orbits[s.origin], ...s.orbits[s.destination]];
+  }
+
   fit() {
     const s = this.scene;
     if (!s || !this.canvas.clientWidth) return;
-    let pts = [[0, 0, 0]];
-    if (s.trip) pts = [...s.trip.path.pos, bodyAt(s.eph, s.origin, 0), bodyAt(s.eph, s.destination, 0), [0, 0, 0]];
-    else pts.push(...s.orbits[s.origin], ...s.orbits[s.destination]);
-    pts = pts.map(p => this.flat(p));
+    const pts = this.toFit(s).map(p => this.flat(p));
     const [x0, x1] = extent(pts, 0), [y0, y1] = extent(pts, 1);
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
     const pad = Math.min(70, w * 0.13);
@@ -132,6 +135,7 @@ export class SkyMap {
         this.label(g, at, text, ink, bg, 13);
       }
     }
+    this.trails?.(g);                                // for pages that draw more than one trip
     for (const id of drawn) {
       const at = this.px(s.eph ? bodyAt(s.eph, id, s.day) : s.orbits[id][0]);
       const main = ends.includes(id);

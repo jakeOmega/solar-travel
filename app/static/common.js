@@ -39,3 +39,9 @@ export async function* lines(body) {
     for (const p of parts) if (p) yield JSON.parse(p);
   }
 }
+
+/** What a ship can do: exhaust speed and delta-v in km/s, acceleration at start and end in g. */
+export function abilities(s) {
+  const G0 = 9.80665, ve = s.isp_s * G0 / 1000, end = s.thrust_n / (s.dry_t * 1000 * G0);
+  return { ve, dv: ve * Math.log1p(s.propellant_ratio), start: end / (1 + s.propellant_ratio), end };
+}
