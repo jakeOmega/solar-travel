@@ -36,12 +36,14 @@ propellant; the Rattle version hides that choice. It needs Python 3.10 or later,
 
 ## Draw the travel-time map
 
-http://localhost:8000/times.html solves all 72 trips between the planets and Pluto, then draws them on
-a plane so that distances match travel times as well as a flat map can. This takes seconds, or
-minutes with the Python version.
+http://localhost:8000/times.html solves the trips between every two bodies you tick, both ways, then
+draws them on a plane so that distances match travel times as well as a flat map can. It starts with the
+Sun, the planets and Pluto. This takes seconds, or minutes with the Python version.
 
 - A trip can take longer one way than the other. The map aims for the mean of the two, which is
   also what a least-squares fit to both directions gives.
+- A ship can't stop at the Sun. Its distance is the time to or from a circular orbit 0.1 AU out, which
+  takes a budget of roughly 40 to 50 km/s to reach. The Python version doesn't offer the Sun.
 - The fit minimises the squared error in time, or in percent, which treats short trips as fairly
   as long ones. `app/static/fit.js` does this in the page, so a new backend needs nothing extra.
 

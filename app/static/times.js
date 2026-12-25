@@ -6,9 +6,9 @@ import { fitSlider } from "./sliders.js";
 const $ = id => document.getElementById(id);
 const FIELDS = { dv: "dv_km_s", accel: "accel_g" };
 const PARALLEL = Math.min(5, navigator.hardwareConcurrency || 4);   // browsers allow 6 connections per server
-const INNER = ["mercury", "venus", "earth", "mars"];
+const INNER = ["sun", "mercury", "venus", "earth", "mars"];
 
-let catalog, names, ids;
+let catalog, names, everyone, ids = [];      // everyone: all bodies on offer, outward; ids: those on the map
 let query, sky, trips = new Map(), drawn = null, center = "earth", request = null;
 const view = { x: 0, y: 0, scale: 1 };      // days at the middle, pixels per day
 let touched = false, moved = 0;       // moved: pixels dragged since the last press
@@ -31,6 +31,8 @@ function readForm() {
   return { q };
 }
 
+const picked = () => everyone.filter(id => $("show-" + id).checked);
+
 function status(text, error) { $("status").textContent = text; $("status").classList.toggle("error", !!error); }
 function stale(on) { for (const id of ["mapbox", "tablebox", "results"]) $(id).classList.toggle("stale", on); }
 
@@ -50,7 +52,7 @@ function changed(delay = 0) {
 function address() {
   const { date, dv_km_s, accel_g, may_wait } = query;
   const p = { date, dv_km_s, accel_g, may_wait };
-  history.replaceState(null, "", "#" + new URLSearchParams({ ...p, count: $("count").value, cost: $("cost").value, center }));
+  history.replaceState(null, "", "#" + new URLSearchParams({ ...p, count: $("count").value, cost: $("cost").value, center, bodies: ids.join() }));
   $("to-planner").href = "./#" + new URLSearchParams(p);
 }
 
@@ -68,42 +70,46 @@ async function solvePair(q, origin, destination, signal) {
   return { trip: best, error };
 }
 
+const same = (a, b) => ["date", "dv_km_s", "accel_g", "may_wait"].every(k => a[k] === b[k]);
+
 async function solveAll(q) {
   request?.abort();
   const mine = request = new AbortController(), signal = mine.signal, start = performance.now();
-  stale(true);
+  const want = picked();
+  if (want.length < 2) { stale(true); $("progress").hidden = true; return status("Tick at least two bodies.", true); }
+  // trips already solved for these settings still stand, so ticking a body solves only what it adds
+  const found = query && same(q, query) ? trips : new Map();
+  const missing = ([a, b]) => !found.has(key(a, b)) || found.get(key(a, b)).error;
   // one direction of every pair first, so a first map can be drawn at half time
   const there = [], back = [];
-  ids.forEach((a, i) => ids.slice(i + 1).forEach(b => { there.push([a, b]); back.push([b, a]); }));
-  const jobs = [...there, ...back], found = new Map();
-  let next = 0;
-  $("progress").hidden = false;
-  $("progress").value = 0;
+  want.forEach((a, i) => want.slice(i + 1).forEach(b => { there.push([a, b]); back.push([b, a]); }));
+  const jobs = [...there, ...back].filter(missing);
+  let next = 0, solved = 0, early = false;
+  stale(jobs.length > 0);
+  $("progress").hidden = !jobs.length;
   const tell = () => {
-    $("progress").value = found.size / jobs.length;
+    $("progress").value = solved / jobs.length;
     const s = Math.round((performance.now() - start) / 1000);
-    status(`${found.size} of ${jobs.length} trips solved${s > 1 ? `, ${s} s` : ""}.` + (s > 10 && q.dv_km_s < 200 ? " Low budgets can take several minutes." : ""));
+    status(`${solved} of ${jobs.length} trips solved${s > 1 ? `, ${s} s` : ""}.` + (s > 10 && q.dv_km_s < 200 ? " Low budgets take longer." : ""));
   };
+  const put = now => { ids = want; query = q; sky = now; trips = found; address(); refit(); stale(false); };
   const clock = setInterval(tell, 1000);
-  tell();
   try {
-    const now = (await getJSON(`/api/ephemeris?date=${q.date}&days=1`, signal)).bodies;
+    const now = query?.date === q.date ? sky : (await getJSON(`/api/ephemeris?date=${q.date}&days=1`, signal)).bodies;
+    if (jobs.length) tell();
     const worker = async () => {
       while (next < jobs.length) {
-        const [a, b] = jobs[next++];
-        found.set(key(a, b), await solvePair(q, a, b, signal));
+        const [a, b] = jobs[next++], answer = await solvePair(q, a, b, signal);
+        found.set(key(a, b), answer);
+        solved++;
         tell();
-        if (found.size === jobs.length || there.every(([x, y]) => found.has(key(x, y))) && !worker.half) {
-          worker.half = true;
-          query = q; sky = now; trips = found;
-          address();
-          refit();
-          stale(false);
-        } else if (trips === found) table();
+        if (!early && there.every(([x, y]) => found.has(key(x, y)) || found.has(key(y, x)))) { early = true; put(now); }
+        else if (early) table();
       }
     };
     await Promise.all(Array.from({ length: PARALLEL }, worker));
-    status(`All ${jobs.length} trips solved in ${num((performance.now() - start) / 1000, 2)} s.`);
+    put(now);
+    status(jobs.length ? `All ${jobs.length} trips solved in ${num((performance.now() - start) / 1000, 2)} s.` : `All ${2 * there.length} trips solved.`);
   } catch (e) {
     if (signal.aborted) return;
     mine.abort();
@@ -129,8 +135,8 @@ function target(a, b) {
 }
 
 function refit() {
-  drawn = fit(ids, target, id => sky[id].pos[0].slice(0, 2), $("cost").value);
-  if (drawn && !drawn.at[center]) center = Object.keys(drawn.at)[0];
+  drawn = fit(ids, target, id => id === "sun" ? [0, 0] : sky[id].pos[0].slice(0, 2), $("cost").value);
+  if (drawn && !drawn.at[center]) center = drawn.at.earth ? "earth" : Object.keys(drawn.at)[0];
   showAll();
   results();
   table();
@@ -217,14 +223,15 @@ function draw() {
   const order = Object.keys(spot).sort((a, b) => (b === center) - (a === center));
   const leaders = make(svg, "g", {});
   for (const id of order) {
-    const [x, y] = spot[id], g = make(svg, "g", { class: "body" + (id === center ? " center" : ""), tabindex: 0, role: "button", "data-id": id });
+    const [x, y] = spot[id], g = make(svg, "g", { class: "body" + (id === center ? " center" : "") + (id === "sun" ? " sun" : ""), tabindex: 0, role: "button", "data-id": id });
     g.setAttribute("aria-label", id === center ? `${names[id]}, center of the rings` : pairText(center, id));
     make(g, "circle", { class: "hit", cx: x, cy: y, r: 15 });
-    make(g, "circle", { class: "dot", cx: x, cy: y, r: id === center ? 8 : 6 });
+    make(g, "circle", { class: "dot", cx: x, cy: y, r: id === "sun" ? 8 : 6 });
+    if (id === center) make(g, "circle", { class: "halo", cx: x, cy: y, r: 11 });
     const text = make(g, "text", {}, names[id]), wide = text.getComputedTextLength() + 4;
     // nearest free place for the name: beside the dot, else farther out with a leader line
     let put = null;
-    search: for (const r of [13, 24, 38, 54, 72, 92]) for (const deg of [0, 180, 90, -90, 35, -35, 145, -145, 65, -65, 115, -115]) {
+    search: for (const r of [15, 24, 38, 54, 72, 92]) for (const deg of [0, 180, 90, -90, 35, -35, 145, -145, 65, -65, 115, -115]) {
       const ux = Math.cos(deg * Math.PI / 180), uy = -Math.sin(deg * Math.PI / 180);
       const ax = x + r * ux, ay = y + r * uy, left = ax - wide * (1 - ux) / 2;
       const box = [left, ay - 9 , left + wide, ay + 9];
@@ -232,7 +239,7 @@ function draw() {
       put = { box, r, ax, ay };
       break search;
     }
-    put ??= { box: [x + 13, y - 9, x + 13 + wide, y + 9], r: 0 };
+    put ??= { box: [x + 15, y - 9, x + 15 + wide, y + 9], r: 0 };
     taken.push(put.box);
     text.setAttribute("x", put.box[0] + 2);
     text.setAttribute("y", put.box[1] + 14);
@@ -286,7 +293,8 @@ function results() {
     add($("answer"), "p", `No two bodies can be linked on ${num(query.dv_km_s)} km/s. Try a larger budget.`, "how");
     return;
   }
-  const complete = trips.size === ids.length * (ids.length - 1);
+  const solved = ids.flatMap(a => ids.map(b => trips.get(key(a, b)))).filter(Boolean);
+  const complete = solved.length === ids.length * (ids.length - 1);
   const ranked = drawn.pairs.map(off).sort((a, b) => a - b), mid = ranked.length / 2;
   const typical = (ranked[Math.floor(mid)] + ranked[Math.ceil(mid) - 1]) / 2;
   const worst = drawn.pairs.reduce((a, b) => (off(b) > off(a) ? b : a));
@@ -304,7 +312,7 @@ function results() {
 
   add($("from"), "h2", `From ${names[center]}`);
   const t = add($("from"), "table"), head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
-  for (const h of ["", "Mean time", "On the map", "Error"]) add(head, "th", h);
+  for (const h of ["", "Mean time", "Drawn at", "Error"]) add(head, "th", h);
   for (const id of ids) {
     if (id === center) continue;
     const p = drawn.pairs.find(p => (p.a === center && p.b === id) || (p.b === center && p.a === id));
@@ -317,15 +325,16 @@ function results() {
 
   const lost = ids.filter(id => !drawn.at[id]);
   if (lost.length) note(`Not on the map, because no trip was found: ${lost.map(id => names[id]).join(", ")}.`, true);
-  const failed = [...trips.values()].filter(r => r.error).length;
-  if (failed) note(`Solves that stopped with an error: ${failed} of ${trips.size}. Those times may be missing or not the best.`, true);
-  const all = [...trips.values()].map(r => r.trip).filter(Boolean), total = all.length;
+  const failed = solved.filter(r => r.error).length;
+  if (failed) note(`Solves that stopped with an error: ${failed} of ${solved.length}. Those times may be missing or not the best.`, true);
+  const all = solved.map(r => r.trip).filter(Boolean), total = all.length;
   const sun = all.filter(t => t.inside_sun_limit).length, rough = all.filter(t => t.model === "estimate").length;
   if (sun) note(`Trips passing inside the ${catalog.sun_min_au} AU limit around the Sun: ${sun} of ${total}. The solver does not bend fast trips around it yet.`, true);
   if (rough) note(`Times that are only estimates, because the precise solve failed: ${rough} of ${total}.`, true);
   if (all.some(t => t.model === "impulsive")) note("Trips that wait, fly by a planet or burn on the way are the best the search found. They may not be the best possible.");
   const slow = all.filter(t => t.arrive_day > 15 * 365.25).length;
   if (slow) note(`Trips arriving more than 15 years after the date: ${slow} of ${total}. The search for flybys stops there, so faster ones may exist.`, true);
+  if (drawn.at.sun) note(`A ship can't stop at the Sun, so its distance is the time to or from a circular orbit ${catalog.sun_orbit_au} AU out, joined wherever suits the trip best.`);
   const uneven = drawn.pairs.map(({ a, b }) => [a, b, oneWay(a, b), oneWay(b, a)]).filter(r => r[2] != null && r[3] != null)
     .sort((r, s) => Math.abs(Math.log(s[2] / s[3])) - Math.abs(Math.log(r[2] / r[3])))[0];
   note("A map distance is the same both ways, so it aims for the mean of the two directions."
@@ -350,6 +359,7 @@ function table() {
     for (const b of ids) {
       const v = a === b ? null : oneWay(a, b);
       if (v == null) { add(tr, "td", a === b ? "" : trips.has(key(a, b)) ? "none" : "…", "none"); continue; }
+      if (a === "sun" || b === "sun") { add(tr, "td", num(v / per), "plain"); continue; }     // the planner has no Sun trips
       const link = add(add(tr, "td"), "a", num(v / per));
       link.href = "./#" + new URLSearchParams({ ...query, origin: a, destination: b });
       link.title = `Open ${names[a]} to ${names[b]} in the trip planner`;
@@ -358,6 +368,8 @@ function table() {
 }
 
 // ---- start ----
+
+const isMain = id => id === "sun" || catalog.bodies.find(b => b.id === id).major;
 
 function listen() {
   for (const id of ["date", "may-wait"]) $(id).addEventListener("change", () => changed());
@@ -371,6 +383,10 @@ function listen() {
       changed(900);
     });
   }
+  $("bodies").addEventListener("change", () => changed(400));
+  const tick = on => { for (const id of everyone) $("show-" + id).checked = on(id); changed(); };
+  $("main-bodies").onclick = () => tick(isMain);
+  $("all-bodies").onclick = () => tick(() => true);
   $("controls").addEventListener("submit", e => { e.preventDefault(); changed(); });
   $("zoom-in").onclick = () => zoom(1.6);
   $("zoom-out").onclick = () => zoom(1 / 1.6);
@@ -407,6 +423,8 @@ function fromAddress() {
   for (const k of ["dv_km_s", "accel_g"]) if (+p.get(k) > 0) q[k] = +p.get(k);
   if (/^\d{4}-\d\d-\d\d$/.test(p.get("date"))) q.date = p.get("date");
   for (const id of ["count", "cost"]) if ([...$(id).options].some(o => o.value === p.get(id))) $(id).value = p.get(id);
+  const chosen = p.get("bodies")?.split(",").filter(id => names[id]);
+  for (const id of everyone) $("show-" + id).checked = chosen?.length ? chosen.includes(id) : isMain(id);
   if (names[p.get("center")]) center = p.get("center");
   $("date").value = q.date;
   $("may-wait").checked = q.may_wait;
@@ -415,9 +433,18 @@ function fromAddress() {
 
 try {
   catalog = await getJSON("/api/catalog");
-  const major = catalog.bodies.filter(b => b.major);    // all bodies would mean hundreds of trips
-  names = Object.fromEntries(major.map(b => [b.id, b.name]));
-  ids = major.map(b => b.id);
+  const list = [...(catalog.sun_orbit_au ? [{ id: "sun", name: "Sun", group: "planet" }] : []), ...catalog.bodies];
+  names = Object.fromEntries(list.map(b => [b.id, b.name]));
+  everyone = list.map(b => b.id);
+  const groups = { planet: catalog.sun_orbit_au ? "Sun and planets" : "Planets", dwarf: "Dwarf planets and candidates", asteroid: "Asteroids" };
+  for (const [g, title] of Object.entries(groups)) {
+    add($("bodies"), "h2", title);
+    for (const b of list) if (b.group === g) {
+      const label = add($("bodies"), "label"), box = add(label, "input");
+      box.type = "checkbox"; box.id = "show-" + b.id;
+      add(label, "span", b.name);
+    }
+  }
   [$("date").min, $("date").max] = catalog.limits.date;
   for (const [id, k] of Object.entries(FIELDS)) fitSlider($(id + "-slide"), catalog.limits[k]);
   fromAddress();
