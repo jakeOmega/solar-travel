@@ -111,6 +111,8 @@ The launch window chart (`launch.html`) sends up to 4,800 of these with `may_wai
 
 A day may repeat in `path` where speed jumps, at an instant burn or a flyby.
 
+A `direct` or `window` trip in `full-thrust` has a `burn` too if it had to bend around the Sun.
+
 Events have `type` (`depart`, `burn`, `flyby`, `arrive`), `body` (null for a burn in open space),
 `day`, `dv_km_s`, `burn_days` and `altitude_km` (closest approach, flybys only). In `full-thrust`
 trips the first burn starts on its `day` and the last one ends on its `day`.

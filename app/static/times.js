@@ -413,7 +413,7 @@ function results() {
   if (failed) note(`Solves that stopped with an error: ${failed} of ${solved.length}. Those times may be missing or not the best.`, true);
   const all = solved.map(r => r.trip).filter(Boolean), total = all.length;
   const sun = all.filter(t => t.inside_sun_limit).length, rough = all.filter(t => t.model === "estimate").length;
-  if (sun) note(`Trips passing inside the ${catalog.sun_min_au} AU limit around the Sun: ${sun} of ${total}. The solver does not bend fast trips around it yet.`, true);
+  if (sun) note(`Trips passing inside the ${catalog.sun_min_au} AU limit around the Sun: ${sun} of ${total}. The solver could not bend them further out.`, true);
   if (rough) note(`Times that are only estimates, because the precise solve failed: ${rough} of ${total}.`, true);
   if (all.some(t => t.model === "impulsive")) note("Trips that wait, fly by a planet or burn on the way are the best the search found. They may not be the best possible.");
   const slow = all.filter(t => t.arrive_day > 15 * 365.25).length;
@@ -551,7 +551,7 @@ try {
   for (const [id, k] of Object.entries(FIELDS)) fitSlider($(id + "-slide"), catalog.limits[k]);
   fromAddress();
   strip = filmStrip({
-    names, last: catalog.limits.date[1], sunLimit: catalog.sun_min_au, parallel: PARALLEL, place, solve: solvePair, show: showFilm, close: closeFilm,
+    names, last: catalog.limits.date[1], parallel: PARALLEL, place, solve: solvePair, show: showFilm, close: closeFilm,
     now: () => query && !request ? { q: query, ids, cost: $("cost").value, days: daysOf } : null,
     aim: from => (a, b) => target(a, b, from),
     saved: address,

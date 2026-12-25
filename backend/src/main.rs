@@ -1,6 +1,7 @@
 //! Trip planner server.  Serves the pages in app/static and the JSON interface in app/API.md.
 //!
 //! A panic ends the whole program in Rattle, so nothing here or in the solver may panic on bad input.
+mod around;
 mod assist;
 mod bodies;
 mod flybys;

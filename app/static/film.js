@@ -21,7 +21,7 @@ export function dateRun(start, span, every, last) {
 
 /**
  * page: {
- *   names, last (latest date), sunLimit (closest the solver flies to the Sun, in AU), parallel,
+ *   names, last (latest date), parallel,
  *   now(): { q, ids, cost, days } or null while the page has no map to start from; q: solver settings,
  *     days(trip): the time a trip counts as,
  *   aim(trips): function (a, b) giving the time the map aims for,
@@ -96,7 +96,7 @@ export function filmStrip(page) {
         while (next < jobs.length && !enough) {
           const [date, a, b] = jobs[next++], { trip, error } = await page.solve({ ...ship, date }, a, b, signal);
           store.trips.set(name(date, a, b), { error, trip: trip && Object.fromEntries(
-            ["depart_day", "arrive_day", "kind", "model", "sun_min_au", "inside_sun_limit"].map(k => [k, trip[k]])) });
+            ["depart_day", "arrive_day", "kind", "model", "inside_sun_limit"].map(k => [k, trip[k]])) });
           solved++;
         }
       };
@@ -129,15 +129,9 @@ export function filmStrip(page) {
     }
   }
 
-  /**
-   * Whether a trip seems to have waited for the Sun to get out of its way: it leaves late, then just clears it.
-   * Only for budgets that make trips nearly straight; slower ones wait for launch windows.
-   */
-  const blocked = t => !!t && t.depart_day > 0 && t.sun_min_au < 1.1 * page.sunLimit;
-
   /** Lay out every date and find the jumps.  False if some date has no map. */
   async function fitAll(made, signal) {
-    const { q, cost, days } = page.now(), n = made.dates.length;
+    const { cost, days } = page.now(), n = made.dates.length;
     const maps = await sequence(made.ids, made.trips.map(page.aim), made.skies.map(sky => id => page.place(id, sky)), cost, async k => {
       $("film-progress").value = k / n;
       say(`Lining up map ${k + 1} of ${n}.`);
@@ -156,8 +150,7 @@ export function filmStrip(page) {
         const list = made.jumps[j.step], twin = list.findIndex(o => o.a === b && o.b === a);
         if (twin >= 0 && list[twin].size >= size) continue;
         if (twin >= 0) list.splice(twin, 1);
-        const [before, after] = [made.trips[j.step], made.trips[j.step + 1]].map(m => m.get(pair).trip);
-        list.push({ ...j, a, b, size, sun: q.dv_km_s > 1000 && blocked(before) !== blocked(after) });
+        list.push({ ...j, a, b, size });
       }
     }
     for (const list of made.jumps) list.sort((x, y) => y.size - x.size);
@@ -204,9 +197,6 @@ export function filmStrip(page) {
       add(b, "small", `${sayDate(film.dates[j.step + 1])}: ${change(j)}`);
       b.onclick = () => { pause(); put(j.step + 1); };
     }
-    const sun = all.filter(j => j.sun).length;
-    if (sun) add(box, "p", `In ${sun === all.length ? "all" : sun} of these the Sun seems to be in the way: the solver waits for a straight path past it. `
-      + "A real ship could bend around it, so those jumps look bigger here than they need to be.", "warn");
     if (film.rearranged.length) add(box, "p", `The best layout itself changed on ${film.rearranged.length === 1 ? "one date" : `${film.rearranged.length} dates`} `
       + `(${film.rearranged.slice(0, 6).map(k => sayDate(film.dates[k])).join(", ")}${film.rearranged.length > 6 ? " and later" : ""}). `
       + "Bodies move more than their travel times do there, so those dates are not marked as jumps.", "hint");

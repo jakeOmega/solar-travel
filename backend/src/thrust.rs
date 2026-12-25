@@ -17,7 +17,7 @@ use crate::vector::{geomspace, linspace, solve_linear, vec3, Vec3};
 /// About 330 years; the position tables end in 2470.
 pub const LONGEST: f64 = 120000.0 * DAY;
 /// Smallest coast as a share of the trip, the time to turn the ship over.
-const FLIP: f64 = 0.01;
+pub const FLIP: f64 = 0.01;
 /// Integration steps in the coast.
 pub const COAST_STEPS: usize = 300;
 
@@ -36,11 +36,11 @@ pub struct Setting {
 pub struct Flight {
     pub r: Vec3,
     pub u: Vec3,
-    p: Vec3,
-    q: Vec3,
+    pub p: Vec3,
+    pub q: Vec3,
     pub dv: f64,
     pub ship: f64,
-    m: f64,
+    pub m: f64,
 }
 
 impl Flight {
@@ -60,7 +60,7 @@ impl Flight {
         }
     }
 
-    fn switch(&self, c: f64) -> f64 {
+    pub fn switch(&self, c: f64) -> f64 {
         let qu = self.q.dot(self.u);
         (self.q.dot(self.q) + qu * qu / (c * c)).sqrt()
     }
@@ -111,6 +111,21 @@ impl Flight {
     }
 }
 
+impl Flight {
+    /// The costate p with which q goes from one value to another along a coast.
+    pub fn primer(self, from: Vec3, to: Vec3, time: f64, steps: &[f64], on: &Setting) -> Option<Vec3> {
+        let across = |x: Flight| x.fly(time, steps, 0.0, on, |_| {}).q;
+        let mut slopes = [[0.0; 3]; 3];
+        for (i, axis) in [vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0)].into_iter().enumerate() {
+            let q = across(Flight { p: axis, ..self });
+            (slopes[0][i], slopes[1][i], slopes[2][i]) = (q.x, q.y, q.z);
+        }
+        let right = to - across(Flight { q: from, ..self });
+        let p = solve_linear(slopes, [right.x, right.y, right.z])?;
+        Some(vec3(p[0], p[1], p[2]))
+    }
+}
+
 /// Integral of exp(-a y) for y from 0 to x.
 fn grow(a: f64, x: f64) -> f64 {
     if (a * x).abs() < 1e-12 { x } else { -(-a * x).exp_m1() / a }
@@ -124,7 +139,7 @@ pub fn burn_up(rapidity: f64, a: f64, exhaust: f64) -> (f64, f64) {
 }
 
 /// The same from a rapidity to rest.
-fn burn_down(rapidity: f64, a: f64, exhaust: f64) -> (f64, f64) {
+pub fn burn_down(rapidity: f64, a: f64, exhaust: f64) -> (f64, f64) {
     let k = C / exhaust;
     let (p, m) = (rapidity.exp() * grow(k + 1.0, rapidity), (-rapidity).exp() * grow(k - 1.0, rapidity));
     (C / a * 0.5 * (p + m), C * C / a * 0.5 * (p - m))
@@ -150,7 +165,7 @@ pub struct Seed {
     e2: Vec3,
     pub w1: Vec3,
     pub r1: Vec3,
-    sun: f64,
+    pub sun: f64,
 }
 
 /// Where and when a trip goes, and what the ship can do.
@@ -254,7 +269,7 @@ fn seed_among(sky: &Sky, task: &Task, sun_min: f64, points: usize, ways: &[Way])
 
 /// The seed that arrives first among departures up to `window` from t0, with its delay.
 fn best_seed(sky: &Sky, task: &Task, window: f64, stop: &Stop) -> Option<(f64, Seed)> {
-    let step = (25.0 * DAY).max(window / 60.0);
+    let step = if window < 300.0 * DAY { window / 40.0 } else { (25.0 * DAY).max(window / 60.0) };
     let later = |delay: f64| Task { t0: task.t0 + delay, ..*task };
     let mut best: Option<(f64, Seed)> = None;
     for i in 0..=(window / step) as usize {
@@ -316,27 +331,37 @@ pub struct Direct {
     pub full: Option<Full>,
 }
 
+/// A burn or a coast.
+pub struct Phase {
+    pub time: f64,
+    pub dv: f64,
+    pub burns: bool,
+    /// Points of the path in it
+    pub steps: usize,
+}
+
 /// The refined optimum, in SI units.
 pub struct Full {
     /// Departure after t0
     pub delay: f64,
     /// From departure to arrival
     pub tof: f64,
-    pub burn1: f64,
-    pub coast: f64,
-    pub burn2: f64,
-    pub dv: f64,
-    pub dv1: f64,
+    pub phases: Vec<Phase>,
     pub ship_time: f64,
     pub accel_limited: bool,
     /// The first guess failed and a longer search found this answer, which may not be the best there is.
     pub searched: bool,
     /// Above 1, another burn on the way would help.
     pub most_coast_switch: f64,
-    /// Points of the path in each burn
-    pub burn_steps: usize,
     /// After each step: position, gamma v, ship time
     pub path: Vec<(Vec3, Vec3, f64)>,
+}
+
+impl Full {
+    /// Least distance from the Sun, m
+    pub fn closest(&self) -> f64 {
+        self.path.iter().map(|x| x.0.norm()).fold(f64::INFINITY, f64::min)
+    }
 }
 
 /// Costates p and q at departure, lengths of the three phases, budget multiplier m at departure.
@@ -347,9 +372,9 @@ const CLOSE: f64 = 1e-6;
 
 /// Where Newton's method ended, and its largest miss.
 #[derive(Clone, Copy)]
-struct Answer {
-    z: Unknowns,
-    end: Flight,
+pub struct Answer {
+    pub z: Unknowns,
+    pub end: Flight,
     err: f64,
 }
 
@@ -363,7 +388,7 @@ fn even(n: usize) -> Vec<f64> {
     vec![1.0 / n as f64; n]
 }
 
-fn costates(z: &Unknowns) -> (Vec3, Vec3) {
+pub fn costates(z: &[f64]) -> (Vec3, Vec3) {
     (vec3(z[0], z[1], z[2]), vec3(z[3], z[4], z[5]))
 }
 
@@ -378,8 +403,10 @@ struct Found {
 /// How far to go when the first guess doesn't lead to an answer.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Effort {
-    /// For comparing many trips
+    /// For comparing many trips.  Doesn't bend a path around the Sun.
     Light,
+    /// Bends a path around the Sun, but searches no longer than Light.
+    Bend,
     /// Tries every starting point there is, which can take seconds.
     Full,
 }
@@ -388,29 +415,29 @@ pub enum Effort {
 const MOST_ROUNDS: usize = 500;
 
 /// The boundary-value problem in units where the trip is about 1 long and the thrust is 1.
-struct Shooting<'a> {
-    sky: &'a Sky,
-    stop: &'a Stop,
-    task: &'a Task,
+pub struct Shooting<'a> {
+    pub sky: &'a Sky,
+    pub stop: &'a Stop,
+    pub task: &'a Task,
     /// How long after t0 it may leave, if the best departure date is wanted
     wait: Option<f64>,
-    length: f64,
-    speed: f64,
-    time: f64,
-    on: Setting,
-    budget: f64,
+    pub length: f64,
+    pub speed: f64,
+    pub time: f64,
+    pub on: Setting,
+    pub budget: f64,
     /// Step shares for burns and coasts: fine, then coarse for following an answer to low thrust
-    burn: [Vec<f64>; 2],
-    coast: [Vec<f64>; 2],
+    pub burn: [Vec<f64>; 2],
+    pub coast: [Vec<f64>; 2],
     rough: bool,
     /// Thrust multiplier
     power: f64,
     /// The engine, not the budget, is the limit.
-    limited: bool,
+    pub limited: bool,
     /// Fixes the scale of the costates
     unit: [f64; 6],
-    delay: f64,
-    start: Flight,
+    pub delay: f64,
+    pub start: Flight,
     effort: Effort,
     /// Rounds of Newton's method so far
     rounds: usize,
@@ -432,16 +459,8 @@ impl Shooting<'_> {
         let gam = 1.0 / (1.0 - seed.w1.dot(seed.w1) / (C * C)).sqrt();
         let after = Flight::coasting(seed.r1 / self.length, seed.w1 / self.speed * gam);
         self.coast = [COAST_STEPS, COAST_STEPS / 3].map(|n| coast_grid(after.r, after.u, tc, n, self.on.mu));
-        let across = |from: Flight| from.fly(tc, &self.coast[0], 0.0, &self.on, |_| {}).q;
-        let mut slopes = [[0.0; 3]; 3];
-        for (i, axis) in [vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0)].into_iter().enumerate() {
-            let q = across(Flight { p: axis, ..after });
-            (slopes[0][i], slopes[1][i], slopes[2][i]) = (q.x, q.y, q.z);
-        }
         // W = m = 1 at both ends of the coast
-        let right = seed.e2 / gam - across(Flight { q: seed.e1 / gam, ..after });
-        let p = solve_linear(slopes, [right.x, right.y, right.z])?;
-        let p = vec3(p[0], p[1], p[2]);
+        let p = after.primer(seed.e1 / gam, seed.e2 / gam, tc, &self.coast[0], &self.on)?;
         let q = seed.e1 + p * (b1 / (seed.dv1 / C).cosh());
         let size = (p.dot(p) + q.dot(q)).sqrt();
         let (p, q) = (p / size, q / size);
@@ -451,8 +470,19 @@ impl Shooting<'_> {
         Some([p.x, p.y, p.z, q.x, q.y, q.z, b1, tc, b2, 1.0 / size])
     }
 
+    /// Position and velocity relative to the destination, `total` after departure.
+    pub fn gap(&self, x: &Flight, total: f64) -> (Vec3, Vec3) {
+        let (r, v) = self.sky.state(self.task.destination, self.task.t0 + self.delay + total * self.time);
+        (x.r - r / self.length, x.u - v / (self.speed * (1.0 - v.dot(v) / (C * C)).sqrt()))
+    }
+
+    /// Position, gamma v and ship time in SI units.
+    pub fn point(&self, x: &Flight) -> (Vec3, Vec3, f64) {
+        (x.r * self.length, x.u * self.speed, x.ship * self.time)
+    }
+
     /// How far the flight with these unknowns misses its conditions.
-    fn miss(&self, z: &Unknowns, mut keep: impl FnMut(&Flight)) -> (Unknowns, Flight) {
+    pub fn miss(&self, z: &Unknowns, mut keep: impl FnMut(&Flight)) -> (Unknowns, Flight) {
         let c = self.on.c;
         let (burn, coast) = (&self.burn[self.rough as usize], &self.coast[self.rough as usize]);
         let (p, q) = costates(z);
@@ -461,9 +491,7 @@ impl Shooting<'_> {
         let x2 = x1.fly(z[7], coast, 0.0, &self.on, &mut keep);
         let x3 = x2.fly(z[8], burn, self.power, &self.on, &mut keep);
         let total = z[6] + z[7] + z[8];
-        let (r, v) = self.sky.state(self.task.destination, self.task.t0 + self.delay + total * self.time);
-        let dr = x3.r - r / self.length;
-        let du = x3.u - v / (self.speed * (1.0 - v.dot(v) / (C * C)).sqrt());
+        let (dr, du) = self.gap(&x3, total);
         // spare budget is worth nothing
         let (first, last) = if self.limited {
             (x3.m, z[7] - FLIP * total)
@@ -754,7 +782,7 @@ impl Shooting<'_> {
         self.power = 1.0;
         let got = got.map(|got| self.settle(got.z)).filter(Answer::good);
         let mut best = got.map(|got| self.found(got));
-        if self.effort == Effort::Light {
+        if self.effort != Effort::Full {
             return best;
         }
         // near the Sun the steps have to be finer, or an answer gets lost that is there
@@ -848,7 +876,7 @@ impl Shooting<'_> {
 }
 
 /// The largest size among the values, or infinity if one isn't finite.
-fn largest(f: &Unknowns) -> f64 {
+pub fn largest(f: &[f64]) -> f64 {
     f.iter().fold(0.0, |most: f64, v| if v.is_finite() { most.max(v.abs()) } else { f64::INFINITY })
 }
 
@@ -863,9 +891,18 @@ pub fn solve(sky: &Sky, task: &Task, wait: Option<f64>, effort: Effort, stop: &S
         },
         None => {
             let kept = seed(sky, task, task.sun_min, 600);
-            // A fast trip whose straight path merely grazes the keep-out sphere needs a small bend, not
-            // another orbit.  Fly the unconstrained path; the trip says how close to the Sun it came.
+            // A fast trip whose straight path passes too close to the Sun needs a bend, not another orbit.
+            // Start from the unconstrained path; if it can't be bent, the trip says how close it came.
             let free = seed(sky, task, 0.0, 600);
+            // On a longer trip, only if the path does bend.
+            if let (Effort::Full, Some(k), Some(f)) = (effort, kept, free) {
+                if f.tof >= 30.0 * DAY && f.tof < 0.95 * k.tof {
+                    let full = refine(sky, task, wait, Effort::Bend, stop, 0.0, &f, false);
+                    if let Some(full) = full.filter(|b| b.tof < k.tof && b.closest() > 0.99 * task.sun_min * AU) {
+                        return Some(Direct { seed: f, full: Some(full) });
+                    }
+                }
+            }
             (0.0, match (kept, free) {
                 (kept, Some(f)) if f.tof < 30.0 * DAY && kept.is_none_or(|k| f.tof < 0.95 * k.tof) => Some(f),
                 (kept, _) => kept,
@@ -926,25 +963,33 @@ fn refine(
         shooting.go_to(&found);
         answer = Some(found.answer);
     }
-    let Answer { z, end, .. } = answer?;
+    let answer = answer?;
+    let Answer { z, end, .. } = answer;
     let steps = shooting.burn[0].len();
     let mut points = Vec::with_capacity(2 * steps + COAST_STEPS);
     shooting.miss(&z, |x| points.push(*x));
+    let sun = points.iter().map(|x| x.r.norm()).fold(f64::INFINITY, f64::min) * length;
+    // The limit doesn't bind a path to or from a place inside it.
+    let limit = (task.sun_min * AU).min(0.999 * r0.norm()).min(0.999 * r1.norm());
+    if effort != Effort::Light && sun < 0.999 * limit {
+        if let Some(bent) = shooting.bend(&answer, limit) {
+            return Some(bent);
+        }
+    }
     // from the end of the first burn to the end of the coast
     let switches: Vec<f64> = points[steps - 1..steps + COAST_STEPS].iter().map(|x| x.switch(shooting.on.c)).collect();
+    let dv1 = points[steps - 1].dv * speed;
+    let phase = |i: usize, dv: f64, burns: bool| Phase {
+        time: z[6 + i] * time, dv, burns, steps: if burns { steps } else { COAST_STEPS },
+    };
     Some(Full {
         delay: shooting.delay,
         tof: (z[6] + z[7] + z[8]) * time,
-        burn1: z[6] * time,
-        coast: z[7] * time,
-        burn2: z[8] * time,
-        dv: end.dv * speed,
-        dv1: points[steps - 1].dv * speed,
+        phases: vec![phase(0, dv1, true), phase(1, 0.0, false), phase(2, end.dv * speed - dv1, true)],
         ship_time: end.ship * time,
         accel_limited: shooting.limited,
         searched,
         most_coast_switch: switches.iter().copied().fold(0.0, f64::max) / switches[0],
-        burn_steps: steps,
-        path: points.iter().map(|x| (x.r * length, x.u * speed, x.ship * time)).collect(),
+        path: points.iter().map(|x| shooting.point(x)).collect(),
     })
 }
