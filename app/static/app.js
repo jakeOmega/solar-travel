@@ -1,3 +1,4 @@
+import { add, duration, getJSON, lines, num } from "./common.js";
 import { SkyMap, locate } from "./map.js";
 import { fitSlider } from "./sliders.js";
 
@@ -9,18 +10,6 @@ let query, trips = [], shown = null, picked = false, day = 0, playing = 0, reque
 
 // ---- text ----
 
-const num = (x, digits = 3) => {
-  const size = Math.abs(x);
-  return x.toLocaleString("en", size >= 10 ** (digits - 1) ? { maximumFractionDigits: 0 } : { maximumSignificantDigits: digits });
-};
-const plural = (n, unit) => `${n} ${unit}${n === "1" ? "" : "s"}`;
-function duration(days) {
-  if (days < 1 / 1440) return plural(num(days * 86400, 2), "second");
-  if (days < 1 / 24) return plural(num(days * 1440, 2), "minute");
-  if (days < 2) return plural(num(days * 24), "hour");
-  if (days < 1000) return plural(num(days), "day");
-  return plural(num(days / 365.25), "year");
-}
 function when(d, fine) {
   const t = new Date(Date.parse(query.date + "T00:00Z") + d * DAY_MS);
   const o = { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" };
@@ -37,14 +26,6 @@ function how(t) {
   if (t.kind === "window") return t.depart_day < 1 ? "Direct" : "Wait, then go direct";
   return "Direct, leaving on the date";
 }
-function add(parent, tag, text, cls) {
-  const e = document.createElement(tag);
-  if (text != null) e.textContent = text;
-  if (cls) e.className = cls;
-  parent.append(e);
-  return e;
-}
-
 // ---- inputs ----
 
 const FIELDS = { dv: "dv_km_s", accel: "accel_g" };
@@ -89,16 +70,12 @@ function status(text, error) { $("status").textContent = text; $("status").class
 
 // ---- solving ----
 
-async function getJSON(url, signal) {
-  const r = await fetch(url, { signal }), body = await r.json();
-  if (!r.ok) throw new Error(body.error);
-  return body;
-}
-
 async function solve(q) {
   request?.abort();
   const mine = request = new AbortController(), signal = mine.signal, start = performance.now();
   history.replaceState(null, "", "#" + new URLSearchParams(q));
+  const { date, dv_km_s, accel_g, may_wait } = q;
+  $("to-times").href = "times.html#" + new URLSearchParams({ date, dv_km_s, accel_g, may_wait });
   $("results").classList.add("stale");
   let first = true, searching = "Solving…";
   const clock = setInterval(() => {
@@ -140,18 +117,6 @@ async function solve(q) {
   } finally {
     clearInterval(clock);
     if (request === mine) request = null;
-  }
-}
-
-async function* lines(body) {
-  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
-  let rest = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    const parts = (rest + value).split("\n");
-    rest = parts.pop();
-    for (const p of parts) if (p) yield JSON.parse(p);
   }
 }
 

@@ -1,6 +1,6 @@
 # Solver interface
 
-The page talks to the solver only through these four HTTP endpoints. A backend in another
+The pages talk to the solver only through these four HTTP endpoints. A backend in another
 language replaces the Python one by serving them, plus the files in `static/`. No page change
 is needed.
 
@@ -60,6 +60,9 @@ page can show a quick answer while a long search goes on.
 | `{"error": "..."}` | Last line, if the solve failed. Trips already sent still stand |
 
 If the client closes the connection, the solve should stop.
+
+The travel-time map (`times.html`) sends 72 of these requests, up to five at a time. Keeping recent
+replies in memory makes a reload instant.
 
 ### Trip
 
