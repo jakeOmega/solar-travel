@@ -67,12 +67,13 @@ function descend(X, pairs, V) {
 
 /**
  * The turn, flip and shift (never a stretch) that brings points X closest to the points `like`, as a
- * function on points.  Weights say how much each pair of points counts.
+ * function on points.  Weights say how much each pair of points counts.  With `pivot`, that point of X
+ * lands exactly on its partner and the rest only turn or flip around it.
  */
-export function motion(X, like, weights = X.map(() => 1)) {
+export function motion(X, like, weights = X.map(() => 1), pivot = -1) {
   const all = weights.reduce((s, w) => s + w, 0);
   const mean = P => [0, 1].map(k => P.reduce((s, p, i) => s + weights[i] * p[k], 0) / all);
-  const a = mean(X), b = mean(like);
+  const [a, b] = pivot < 0 ? [mean(X), mean(like)] : [X[pivot], like[pivot]];
   let best = null;
   for (const flip of [1, -1]) {
     let c = 0, s = 0;

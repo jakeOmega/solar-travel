@@ -2,6 +2,7 @@
 import { add, duration, getJSON, lines, num } from "./common.js";
 import { filmStrip } from "./film.js";
 import { fit } from "./fit.js";
+import { around } from "./series.js";
 import { fitSlider } from "./sliders.js";
 
 const $ = id => document.getElementById(id);
@@ -155,18 +156,24 @@ function refit() {
 
 // ---- animation ----
 
+/** The animation's maps with the chosen body held still, worked out once for each body. */
+function steadyMaps(film) {
+  if (film.held?.id !== center || film.held.from !== film.maps) film.held = { id: center, from: film.maps, maps: around(film.maps, center) };
+  return film.held.maps;
+}
+
 /** Draws the animation at time t, counted in dates.  Numbers come from the nearest date, positions from between. */
 function showFilm(film, t, newDate) {
   const first = !single, k = Math.round(t), low = Math.min(Math.floor(t), film.maps.length - 2), f = t - low;
   single ??= { trips, sky, drawn, center };
-  const [p, q] = [film.maps[low].at, film.maps[low + 1].at], near = film.maps[k];
+  if (!film.maps[k].at[center]) center = film.maps[k].at.earth ? "earth" : Object.keys(film.maps[k].at)[0];
+  const maps = steadyMaps(film), [p, q] = [maps[low].at, maps[low + 1].at], near = maps[k];
   const at = Object.fromEntries(Object.keys(near.at).map(id => {
     const [a, b] = [p[id] ?? q[id], q[id] ?? p[id]];
     return [id, [0, 1].map(i => a[i] + f * (b[i] - a[i]))];
   }));
   trips = film.trips[k]; sky = film.skies[k]; shownDate = film.dates[k];
-  drawn = { ...near, at, pairs: near.pairs.map(p => ({ ...p, d: Math.hypot(at[p.a][0] - at[p.b][0], at[p.a][1] - at[p.b][1]) })), film, time: t };
-  centerOnMap();
+  drawn = { ...near, at, pairs: near.pairs.map(p => ({ ...p, d: Math.hypot(at[p.a][0] - at[p.b][0], at[p.a][1] - at[p.b][1]) })), film, maps, time: t };
   if (first) showAll(); else draw();
   if (!newDate) return;
   drawn.pairs = near.pairs;
@@ -199,11 +206,15 @@ function px([x, y]) {
 }
 
 function frame(which) {
-  const maps = drawn?.film?.maps ?? [drawn];       // the animation keeps one view that holds every date
+  const maps = drawn?.maps ?? [drawn];       // the animation keeps one view that holds every date
   const pts = maps.flatMap(m => which.map(id => m?.at[id])).filter(Boolean), [w, h] = size();
   if (!pts.length || !w) return;
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  if (drawn.film) {        // with the chosen body, at [0, 0], in the middle
+    x1 = Math.max(-x0, x1); x0 = -x1;
+    y1 = Math.max(-y0, y1); y0 = -y1;
+  }
   view.x = (x0 + x1) / 2; view.y = (y0 + y1) / 2;
   const wide = (w - Math.min(200, w * 0.36)) / (x1 - x0), tall = (h - Math.min(170, h * 0.4)) / (y1 - y0);
   const scale = Math.min(wide, tall);
@@ -309,16 +320,25 @@ function draw() {
 
 const PLACES = [15, 24, 38, 54, 72, 92].flatMap(r => [0, 180, 90, -90, 35, -35, 145, -145, 65, -65, 115, -115].map(deg => [r, deg]));
 
-function choose(id) { center = id; address(); draw(); results(); table(); }
+function choose(id) {
+  center = id;
+  address();
+  if (drawn.film) {
+    showFilm(drawn.film, drawn.time, true);
+    if (touched) { view.x = view.y = 0; draw(); } else showAll();
+    return;
+  }
+  draw(); results(); table();
+}
 
 const TRAIL = 7;      // dates a trail reaches back, fading
 /** The last stretch of each body's way across the map, and the pairs whose time has just jumped. */
 function trailsAndJumps(svg, spot) {
-  const { film, time } = drawn, from = Math.max(0, Math.ceil(time - TRAIL)), g = make(svg, "g", { class: "trails" });
+  const { film, maps, time } = drawn, from = Math.max(0, Math.ceil(time - TRAIL)), g = make(svg, "g", { class: "trails" });
   for (const id in spot) {
     let last = null;
     for (let k = from; k <= Math.floor(time) + 1; k++) {
-      const p = k > time ? spot[id] : film.maps[k].at[id] && px(film.maps[k].at[id]);
+      const p = k > time ? spot[id] : maps[k].at[id] && px(maps[k].at[id]);
       if (p && last) make(g, "line", { x1: last[0], y1: last[1], x2: p[0], y2: p[1], opacity: Math.max(0.1, 1 - (time - k + 1) / TRAIL).toFixed(2) });
       last = p;
     }
@@ -405,7 +425,7 @@ function results() {
     + (uneven && Math.abs(Math.log(uneven[2] / uneven[3])) > 0.01
       ? ` They differ most for ${names[uneven[0]]} to ${names[uneven[1]]}: ${duration(uneven[2])} there, ${duration(uneven[3])} back.` : ""));
   note("Only distances carry meaning. " + (drawn.film
-    ? "Each map is turned and mirrored to sit as close as it can to the one before, starting from the bodies' rough real directions on the first date."
+    ? `${names[center]} is held still, and each map is turned and mirrored around it to match the one before, starting from the bodies' rough real directions on the first date.`
     : "The map is turned to put bodies roughly in their real directions from the Sun on the date."));
 }
 function note(text, warn) { add($("notes"), "p", text, warn ? "warn" : ""); }

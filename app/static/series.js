@@ -65,13 +65,35 @@ function distance(p, X, q, Y) {
  */
 function follow(p, X, q, Y) {
   const [A, B] = shared(p, X, q, Y);
-  if (!A.length) return Y;
+  return A.length ? Y.map(steady(B, A, q.unit)) : Y;
+}
+
+/** The motion that does this for points B and A.  `pivot`: see motion(). */
+function steady(B, A, unit, pivot) {
   let weights = A.map(() => 1), move;
   for (let i = 0; i < 12; i++) {
-    move = motion(B, A, weights);
-    weights = B.map(move).map((b, k) => 1 / Math.max(Math.hypot(b[0] - A[k][0], b[1] - A[k][1]), 1e-3 * q.unit));
+    move = motion(B, A, weights, pivot);
+    weights = B.map(move).map((b, k) => 1 / Math.max(Math.hypot(b[0] - A[k][0], b[1] - A[k][1]), 1e-3 * unit));
   }
-  return Y.map(move);
+  return move;
+}
+
+/**
+ * The maps of a run of dates with body `id` held at [0, 0]: each is turned or mirrored around it to
+ * match the one before.  Where the body is missing, the others are matched without it.
+ */
+export function around(maps, id) {
+  let last = null;
+  return maps.map(map => {
+    const ids = Object.keys(map.at), both = last ? ids.filter(b => last[b]) : [], unit = map.rms / map.share || 1;
+    let move;
+    if (both.length) move = steady(both.map(b => map.at[b]), both.map(b => last[b]), unit, both.indexOf(id));
+    else { const c = map.at[id] ?? [0, 0]; move = p => [p[0] - c[0], p[1] - c[1]]; }
+    const at = Object.fromEntries(ids.map(b => [b, move(map.at[b])]));
+    if (at[id]) at[id] = [0, 0];
+    last = { ...last, ...at };          // a body that comes back is matched to where it was last seen
+    return { ...map, at };
+  });
 }
 
 /** Root mean square change of the times both maps aim for. */
