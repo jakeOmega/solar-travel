@@ -8,7 +8,7 @@ use crate::lambert::lambert_turns;
 use crate::plan::{plan, Found};
 use crate::stop::Stop;
 use crate::sun;
-use crate::thrust::{burn_up, coast_grid, Direct, Flight, Full, Seed, Setting, Task, COAST_STEPS};
+use crate::thrust::{burn_up, coast_grid, Direct, Flight, Full, Phase, Seed, Setting, Task};
 use crate::vector::{linspace, vec3, Vec3};
 
 const FIRST_DATE: &str = "1950-01-01";
@@ -385,9 +385,20 @@ fn full_thrust(sky: &Sky, task: &Task, full: &Full) -> Trip {
     let mut before = (1.0 / (1.0 - v0.dot(v0) / (C * C)).sqrt(), 0.0);
     let mut start = full.delay;
     let mut rest = &full.path[..];
-    for (steps, length, powered) in
-        [(full.burn_steps, full.burn1, true), (COAST_STEPS, full.coast, false), (full.burn_steps, full.burn2, true)]
-    {
+    let mut events: Vec<Event> = Vec::new();
+    let mut burning = false;
+    for &Phase { time: length, dv, burns: powered, steps } in &full.phases {
+        if powered {
+            // a burn may come in two parts
+            match events.last_mut().filter(|_| burning) {
+                Some(event) => {
+                    event.dv += dv;
+                    event.burn += length;
+                }
+                None => events.push(Event { kind: "burn", body: None, day: start / DAY, dv, burn: length, altitude: None }),
+            }
+        }
+        burning = powered;
         // the path stores ship time; dt = gamma ds, then pin each phase to its exact length
         let (phase, after) = rest.split_at(steps.min(rest.len()));
         rest = after;
@@ -405,13 +416,17 @@ fn full_thrust(sky: &Sky, task: &Task, full: &Full) -> Trip {
         }
         start += length;
     }
+    if let [first, .., last] = &mut events[..] {
+        (first.kind, first.body) = ("depart", Some(task.origin));
+        (last.kind, last.body, last.day) = ("arrive", Some(task.destination), start / DAY);
+    }
     Trip {
         kind: if full.delay < 0.5 * DAY { "direct" } else { "window" },
         via: Vec::new(),
         model: "full-thrust",
         by_acceleration: full.accel_limited,
         ship_days: full.ship_time / DAY,
-        events: ends(task, (full.delay / DAY, start / DAY), (full.dv1, full.dv - full.dv1), (full.burn1, full.burn2)),
+        events,
         path,
         thrust,
     }

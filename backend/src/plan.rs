@@ -48,9 +48,21 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop:
         }
     }
     let arrives = |d: &Direct| d.full.as_ref().map_or(f64::INFINITY, |f| f.delay + f.tof);
-    if found.as_ref().is_none_or(|d| d.full.as_ref().is_some_and(|f| f.searched)) {
+    // The search for the best date keeps to dates when the Sun is out of the way, but bending the path
+    // around the Sun may be sooner than waiting.
+    let sooner_now = |d: &Direct| {
+        d.full.as_ref().is_some_and(|f| f.delay > 0.0) && seed(sky, task, 0.0, 600).is_some_and(|s| s.tof < arrives(d))
+    };
+    if found.as_ref().is_none_or(|d| d.full.as_ref().is_some_and(|f| f.searched) || sooner_now(d)) {
         let now = solve(sky, task, None, Effort::Full, stop);
-        if found.as_ref().is_none_or(|d| now.as_ref().is_some_and(|n| arrives(n) < arrives(d))) {
+        let clear = |d: &Direct| d.full.as_ref().is_some_and(|f| f.closest() > 0.99 * sun_min * AU);
+        // A short trip whose path had to bend, or couldn't: waiting a few days for a clear way may be sooner.
+        let blocked = wait && now.as_ref().is_some_and(|d| arrives(d) < 100.0 * DAY && d.seed.sun < 1.01 * sun_min * AU);
+        if blocked && found.is_none() {
+            let window = now.as_ref().map_or(0.0, |d| if clear(d) { arrives(d) } else { 2.0 * arrives(d) });
+            found = solve(sky, task, Some(window), Effort::Full, stop).filter(clear);
+        }
+        if found.as_ref().is_none_or(|d| now.as_ref().is_some_and(|n| arrives(n) < arrives(d) && (clear(n) || !clear(d)))) {
             found = now;
         }
     }
