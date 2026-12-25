@@ -1,6 +1,7 @@
 //! One entry point for every budget.  The method is the one in prototype/plan.py.
-use crate::assist::{best_on_route, midcourse, Plan, Search};
+use crate::assist::{best_window, midcourse, Plan, Search};
 use crate::bodies::*;
+use crate::flybys::best_flybys;
 use crate::stop::Stop;
 use crate::thrust::{burn_up, seed, solve, Direct, Task, LONGEST};
 
@@ -11,32 +12,6 @@ pub enum Found {
     Patched { route: Vec<usize>, plan: Plan },
 }
 
-/// Flyby bodies worth trying: everything between Venus and the farther end.
-const INNER: [usize; 3] = [VENUS, EARTH, MARS];
-const PASSED: [usize; 7] = [VENUS, EARTH, MARS, JUPITER, SATURN, URANUS, NEPTUNE];
-
-fn routes(origin: usize, destination: usize) -> Vec<Vec<usize>> {
-    let axis = |b: usize| facts(b).axis;
-    let top = axis(origin).max(axis(destination));
-    let mut out = vec![vec![origin, destination]];
-    for b in PASSED {
-        if b != origin && b != destination && axis(b) <= top {
-            out.push(vec![origin, b, destination]);
-        }
-    }
-    if axis(destination) > 5.0 && INNER.contains(&origin) {
-        if origin != VENUS {
-            out.push(vec![origin, VENUS, EARTH, destination]);
-        }
-        for b in [SATURN, URANUS] {
-            if axis(b) < axis(destination) {
-                out.push(vec![origin, JUPITER, b, destination]);
-            }
-        }
-    }
-    out
-}
-
 /// Time between repeats of the two bodies' relative position, s.
 fn synodic(a: usize, b: usize) -> f64 {
     let rate = (facts(a).axis.powf(-1.5) - facts(b).axis.powf(-1.5)).abs();
@@ -44,11 +19,11 @@ fn synodic(a: usize, b: usize) -> f64 {
 }
 
 /// Reports each trip as it is found; the earliest arrival is the answer.
-/// `latest` bounds the search, as the length of a trip already in hand, s.
+/// `latest` bounds the search, as the length of a trip already in hand, s.  `flybys` allows them.
 ///
 /// The direct trip is solved with full thrust and relativity.  Its arrival caps the search: waiting,
 /// a burn on the way or a flyby is worth trying only if it can arrive sooner.
-pub fn plan(sky: &Sky, task: &Task, wait: bool, latest: f64, stop: &Stop, report: &mut dyn FnMut(Found)) {
+pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop: &Stop, report: &mut dyn FnMut(Found)) {
     let Task { origin, destination, t0, accel, exhaust, budget, sun_min } = *task;
     let axis = |b: usize| facts(b).axis;
     let burning = burn_up(budget / C, accel, exhaust).0; // time to spend the whole budget
@@ -96,7 +71,7 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, latest: f64, stop: &Stop, report
     // leaving at practically the same time.
     let worth_it = |route: &[usize], plan: &Plan| {
         solved.is_none_or(|(depart, arrive)| {
-            let same = route.len() == 2 && plan.burn.is_none() && (plan.dates[0] - depart).abs() < burning.max(DAY);
+            let same = route.len() == 2 && plan.burns.is_empty() && (plan.dates[0] - depart).abs() < burning.max(DAY);
             let lead = burning.max(if same { 0.05 } else { 1e-3 } * (arrive - t0));
             plan.arrive() <= arrive - lead
         })
@@ -106,7 +81,7 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, latest: f64, stop: &Stop, report
     if horizon < 30.0 * DAY || burning > 0.1 * horizon {
         return;
     }
-    let on = Search { sky, stop, budget, earliest: t0, sun_min };
+    let on = Search { sky, stop, budget, accel, earliest: t0, sun_min };
     if extra_burn {
         if let Some(plan) = midcourse(&on, origin, destination, horizon, wait) {
             horizon = horizon.min(1.02 * (plan.arrive() - t0));
@@ -125,20 +100,21 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, latest: f64, stop: &Stop, report
         // keeps the date grid fine when that is enough to cover every window
         horizon = horizon.min((5.0 * YEAR).max(1.3 * again + 1.5 * hohmann));
     }
-    for route in routes(origin, destination) {
-        if stop.asked() {
-            return;
+    let step = (horizon / DAY / 250.0).max(6.0);
+    let steps = (step.min(10.0) * DAY, step * DAY);
+    let route = [origin, destination];
+    if let Some(plan) = best_window(&on, &route, window.min(0.8 * horizon), horizon, steps) {
+        horizon = horizon.min(1.02 * (plan.arrive() - t0));
+        if worth_it(&route, &plan) {
+            report(Found::Patched { route: route.to_vec(), plan });
         }
-        if route.len() > 2 {
-            horizon = horizon.min(15.0 * YEAR); // flybys need a fine grid of dates
-        }
-        let step = (horizon / DAY / 250.0).max(6.0);
-        let steps = (step.min(10.0) * DAY, step * DAY);
-        if let Some(plan) = best_on_route(&on, &route, window.min(0.8 * horizon), horizon, steps) {
-            horizon = horizon.min(1.02 * (plan.arrive() - t0));
-            if worth_it(&route, &plan) {
-                report(Found::Patched { route, plan });
-            }
+    }
+    if stop.asked() || !flybys {
+        return;
+    }
+    if let Some((route, plan)) = best_flybys(&on, origin, destination, window, horizon.min(15.0 * YEAR)) {
+        if worth_it(&route, &plan) {
+            report(Found::Patched { route, plan });
         }
     }
 }

@@ -10,7 +10,9 @@ a server for your own computer, not a public one.
 | File | What it does |
 |---|---|
 | `src/thrust.rs` | Direct trips with continuous thrust and relativity |
-| `src/assist.rs` | Waiting, flybys and burns on the way, with instant burns |
+| `src/assist.rs` | Waiting and a burn on the way, with instant burns, and what any route costs |
+| `src/flybys.rs` | Routes past any number of planets, on a grid of dates |
+| `src/polish.rs` | Moves such a route off the grid, to its earliest arrival |
 | `src/plan.rs` | Decides which of those to try |
 | `src/sun.rs` | Trips to and from the Sun, over the places on the orbit where they may end |
 | `src/lambert.rs`, `src/bodies.rs`, `src/vector.rs` | Coasting arcs, body positions, small maths |
@@ -44,5 +46,6 @@ To compare it with the Python version on random trips, also start `.venv/bin/pyt
 
     .venv/bin/python backend/compare.py http://localhost:8100 http://localhost:8000
 
-Trips normally agree in kind, and in arrival to better than 0.01%. Slow trips with a burn on the way
-can arrive sooner here, because this version restarts that search and tries more starting points.
+Trips without flybys normally agree in kind, and in arrival to better than 0.01%. Slow trips with a burn on the way
+can arrive sooner here, because this version restarts that search and tries more starting points. So can trips on
+small budgets, or only this version finds one, because it looks for longer chains of flybys.

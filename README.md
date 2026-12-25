@@ -22,7 +22,7 @@ installed.
 ### Python version
 
 The solver was first written in Python, and that version stays as the reference. It gives the same
-trips, more slowly. It needs Python 3.10 or later, and the install includes JPL's DE440 positions, about
+trips, more slowly, except that it tries at most two flybys. It needs Python 3.10 or later, and the install includes JPL's DE440 positions, about
 120 MB.
 
     python3 -m venv .venv
@@ -32,6 +32,18 @@ trips, more slowly. It needs Python 3.10 or later, and the install includes JPL'
 - **Ubuntu or Debian:** if the first line fails, run `sudo apt install python3-venv` and repeat it.
 - **WSL with a Windows browser:** add `--host 0.0.0.0` to the last line.
 - **Windows without WSL:** use `py` for `python3`, and `.venv\Scripts\python` for `.venv/bin/python`.
+
+## Flybys
+
+On small budgets the planner looks for routes past other planets. It tries any number of flybys in any order,
+including several of the same planet, with burns on the way where they help. `backend/src/flybys.rs`
+explains how.
+
+- Seeing these routes can take a few seconds. Simpler trips show up first.
+- The search looks at dates some days apart and then refines the best routes. It can still miss a better one, most
+  of all when a budget is only just enough.
+- A ship may burn close to a planet it passes, where a burn does the most good. It gets no such bonus at the planet
+  it leaves until it has been to another, because leaving is counted from outside that planet's gravity.
 
 ## Onboard view
 
@@ -52,7 +64,7 @@ The page works this out from the trip's path (`app/static/onboard.js`), so a bac
 
 "Find" in the planner can look for the lowest delta-v, the lowest acceleration, or with an engine the
 least propellant that arrives by the end of a date. The page does this by solving about 60 trips
-(`app/static/arrive.js`), so a backend needs nothing extra. That takes seconds, or from half a minute to
+(`app/static/arrive.js`), so a backend needs nothing extra. That takes seconds, longer on small budgets, or from half a minute to
 many minutes with the Python version. Slow trips are not always solved to the best answer, so it checks a range of
 values below each answer instead of only closing in on one.
 
@@ -65,8 +77,8 @@ solver's best trip from the same launch date.
   real craft's leaving speed, its burns on the way and the speed it had left on arrival.
 - The real paths are rebuilt from the dates at each body, not from tracking data. The page shows how flyby distances and
   speeds from that compare with published ones. `prototype/missions.py` does this and writes `app/static/mission-paths.js`.
-- Most budgets allow no margin, so they test the solver hard. It misses Mariner 10's trip, and Cassini's
-  four flybys are more than it tries.
+- Most budgets allow no margin, so they test the solver hard. It matches or beats all eight, and finds Cassini's own
+  route past Venus twice, Earth and Jupiter by itself. The Python version misses that one and Mariner 10's.
 - The list fills in within seconds, or many minutes with the Python version.
 - Dawn is left out: its rocket and its ion engine did very different jobs, and the planner's ships have one engine.
 

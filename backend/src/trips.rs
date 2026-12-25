@@ -4,7 +4,7 @@
 use crate::assist::{route_cost, Part, Plan, Search};
 use crate::bodies::*;
 use crate::json::{Value, Writer};
-use crate::lambert::lambert;
+use crate::lambert::lambert_turns;
 use crate::plan::{plan, Found};
 use crate::stop::Stop;
 use crate::sun;
@@ -365,7 +365,7 @@ pub fn trips(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)
     if task.origin == SUN || task.destination == SUN {
         sun::plan(sky, task, query.may_wait, stop, &mut report);
     } else {
-        plan(sky, task, query.may_wait, f64::INFINITY, stop, &mut |found| report(task, found));
+        plan(sky, task, query.may_wait, true, f64::INFINITY, stop, &mut |found| report(task, found));
     }
     if failed { Err("the solver failed: a trip came out with values that aren't numbers".into()) } else { Ok(()) }
 }
@@ -457,7 +457,7 @@ fn coast(r: Vec3, v: Vec3, time: f64) -> Vec<Point> {
 
 /// Waiting, flyby and mid-course trips: coasting arcs joined by instant burns.
 fn patched(sky: &Sky, task: &Task, stop: &Stop, route: &[usize], plan: &Plan) -> Option<Trip> {
-    let on = Search { sky, stop, budget: task.budget, earliest: task.t0, sun_min: task.sun_min };
+    let on = Search { sky, stop, budget: task.budget, accel: task.accel, earliest: task.t0, sun_min: task.sun_min };
     let mut parts: Vec<Part> = Vec::new();
     route_cost(&on, route, plan, |p| parts.push(p));
     let (first, last) = (*parts.first()?, *parts.last()?);
@@ -485,7 +485,7 @@ fn patched(sky: &Sky, task: &Task, stop: &Stop, route: &[usize], plan: &Plan) ->
         });
         if let Some(next) = parts.get(i + 1) {
             let time = next.t - part.t;
-            let (v, _) = lambert(part.place, next.place, time, MU_SUN, false)?;
+            let (v, _) = lambert_turns(part.place, next.place, time, MU_SUN, false, part.turns)?;
             // the jump in speed at a stop is a burn, except at a flyby, where it is gravity
             for (j, (t, r, v)) in coast(part.place, v, time).into_iter().enumerate() {
                 path.push((day(part.t + t), r, v));
@@ -496,7 +496,7 @@ fn patched(sky: &Sky, task: &Task, stop: &Stop, route: &[usize], plan: &Plan) ->
     path.push((day(last.t), last.place, last.speed));
     thrust.push(true);
     Some(Trip {
-        kind: if plan.burn.is_some() { "midcourse" } else if route.len() > 2 { "flyby" } else { "window" },
+        kind: if route.len() > 2 { "flyby" } else if plan.burns.is_empty() { "window" } else { "midcourse" },
         via: route[1..route.len() - 1].to_vec(),
         model: "impulsive",
         by_acceleration: false,

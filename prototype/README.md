@@ -54,4 +54,4 @@ They are too light to help as flybys, so the search never uses them that way.
   `plan.py` then reports the fast model's answer and labels it an estimate, or finds nothing.
 - Ion engines are taken to run at full thrust at any distance from the Sun.
 - Coasts are under one revolution, with at most one burn between bodies. Two flybys at most
-  are tried, from a fixed list of routes.
+  are tried, from a fixed list of routes. The Rattle version tries any number.

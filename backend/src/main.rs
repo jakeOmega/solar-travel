@@ -3,9 +3,11 @@
 //! A panic ends the whole program in Rattle, so nothing here or in the solver may panic on bad input.
 mod assist;
 mod bodies;
+mod flybys;
 mod json;
 mod lambert;
 mod plan;
+mod polish;
 mod stop;
 mod sun;
 mod thrust;
