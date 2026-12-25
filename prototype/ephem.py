@@ -1,9 +1,11 @@
 """Body positions: heliocentric, ICRF axes, SI units, time in seconds TDB from J2000.
 
-Source is JPL DE440. For Pluto and the giant planets the point is the system
+Source is JPL DE440 for the planets and Pluto, and small-bodies.bin (built by
+small_bodies.py) for everything else, from 1950 to 2470. For Pluto and the giant planets the point is the system
 barycentre (their moons shift the planet itself by at most ~2,100 km for Pluto).
 """
 import math
+import pathlib
 import numpy as np
 
 AU = 1.495978707e11
@@ -25,7 +27,27 @@ BODIES = {
     "pluto":   ([(0, 9)], 9.755e11, 1.1883e6, 1.3e6),
 }
 
-_seg = None
+# name: (equatorial or mean radius m, semi-major axis AU). Too light to be worth a flyby.
+SMALL = {
+    "vesta":    (2.627e5, 2.362),
+    "ceres":    (4.697e5, 2.767),
+    "pallas":   (2.565e5, 2.769),
+    "psyche":   (1.11e5, 2.924),
+    "hygiea":   (2.17e5, 3.142),
+    "orcus":    (4.55e5, 39.1),
+    "haumea":   (7.98e5, 42.9),
+    "quaoar":   (5.55e5, 43.5),
+    "makemake": (7.15e5, 45.3),
+    "gonggong": (6.15e5, 67.4),
+    "eris":     (1.163e6, 68.1),
+    "sedna":    (5.0e5, 521.2),
+}
+MAJOR = tuple(BODIES)
+AXIS = dict(zip(MAJOR, (0.387, 0.723, 1.0, 1.524, 5.203, 9.54, 19.2, 30.1, 39.5)))
+AXIS.update({b: a for b, (_, a) in SMALL.items()})
+BODIES.update({b: (None, None, r, None) for b, (r, _) in SMALL.items()})
+
+_seg = _small = None
 
 
 def _segments():
@@ -40,6 +62,12 @@ def _segments():
 
 def state(body, t):
     """Heliocentric position and velocity, arrays of shape (3, ...)."""
+    if body in SMALL:
+        global _small
+        if _small is None:
+            from table import Table
+            _small = Table(pathlib.Path(__file__).with_name("small-bodies.bin"))
+        return _small.state(body, t)
     s = _segments()
     jd, frac = 2451545.0, np.asarray(t, float) / DAY
     r = v = 0.0

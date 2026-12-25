@@ -1,7 +1,7 @@
 # solar-travel
 
 Plans trips between bodies in the Solar System, from a delta-v budget, an acceleration limit and
-a date.
+a date. It covers the planets, nine dwarf planets and likely candidates, and four asteroids.
 
 ## Run the trip planner
 

@@ -11,7 +11,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "prototype"))
-from ephem import AU, BODIES, C, DAY, G0, MU_SUN, date as j2000_seconds, state  # noqa: E402
+from ephem import AU, AXIS, BODIES, C, DAY, G0, MAJOR, MU_SUN, date as j2000_seconds, state  # noqa: E402
 from lambert import lambert  # noqa: E402
 from plan import plan  # noqa: E402
 from thrust import coast_grid, rk4  # noqa: E402
@@ -19,6 +19,7 @@ from thrust import coast_grid, rk4  # noqa: E402
 NAME = "python-prototype"
 LIMITS = {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1e6], "accel_g": [0.01, 1e5]}
 SUN_MIN_AU = 0.1
+DWARFS = ("ceres", "orcus", "haumea", "quaoar", "makemake", "gonggong", "eris", "sedna")
 
 _eps = np.radians(84381.448 / 3600)
 ECLIPTIC = np.array([[1, 0, 0], [0, np.cos(_eps), np.sin(_eps)], [0, -np.sin(_eps), np.cos(_eps)]])
@@ -79,22 +80,32 @@ def _ellipse(body, t):
     return a, ecc, p, np.cross(h / np.linalg.norm(h), p)
 
 
-def _period_days(body, t=0.0):
-    return 2 * np.pi * np.sqrt(_ellipse(body, t)[0]**3 / MU_SUN) / DAY
+def _sample_days(body, t=0.0):
+    """Spacing for cubic Hermite samples: 1/24 of a circular orbit at perihelion distance."""
+    a, e, _, _ = _ellipse(body, t)
+    step = 2 * np.pi * np.sqrt((a * (1 - e))**3 / MU_SUN) / DAY / 24
+    return min(step, 400.0)               # follows the Sun's own 12-year wobble
+
+
+def _group(body):
+    if body == "pluto" or body in DWARFS:
+        return "dwarf"
+    return "planet" if body in MAJOR else "asteroid"
 
 
 def catalog():
     return dict(solver=NAME, limits=LIMITS, sun_min_au=SUN_MIN_AU,
-                bodies=[dict(id=b, name=b.capitalize(), radius_km=BODIES[b][2] / 1e3)
-                        for b in BODIES])
+                bodies=[dict(id=b, name=b.capitalize(), radius_km=BODIES[b][2] / 1e3,
+                             group=_group(b), major=b in MAJOR)
+                        for b in sorted(BODIES, key=AXIS.get)])
 
 
-def orbits(day, n=240):
+def orbits(day):
     t = parse_date(day)
-    E = np.linspace(0, 2 * np.pi, n + 1)
     out = {}
     for b in BODIES:
         a, e, p, q = _ellipse(b, t)
+        E = np.linspace(0, 2 * np.pi, int(240 / (1 - e)) + 1)    # long ellipses need more points
         r = a * (np.outer(np.cos(E) - e, p) + np.outer(np.sqrt(1 - e * e) * np.sin(E), q))
         out[b] = np.round(r @ ECLIPTIC.T / AU, 6).tolist()
     return dict(orbits=out)
@@ -107,7 +118,7 @@ def ephemeris(day, days):
         raise BadRequest("days must be above 0 and at most 120000")
     out = {}
     for b in BODIES:
-        n = int(np.ceil(days / (_period_days(b) / 24))) + 1
+        n = int(np.ceil(days / _sample_days(b))) + 1
         x = np.linspace(0, days, n)
         r, v = state(b, t + x * DAY)
         out[b] = dict(step=days / (n - 1),

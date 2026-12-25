@@ -7,17 +7,17 @@ heliocentric ICRF. Velocity is the derivative of the position series.
 """
 import struct, sys
 import numpy as np
-from ephem import DAY, date, state, BODIES
+from ephem import DAY, date, state
 
 SPEC = {"mercury": (8, 11), "venus": (32, 12), "earth": (16, 13), "mars": (32, 10),
         "jupiter": (64, 9), "saturn": (64, 9), "uranus": (64, 9), "neptune": (64, 9),
         "pluto": (64, 9)}
 
 
-def build(path, t0, t1):
-    names, blocks, metas = list(SPEC), [], []
+def build(path, t0, t1, spec=SPEC, state=state):
+    names, blocks, metas = list(spec), [], []
     for b in names:
-        days, n = SPEC[b]
+        days, n = spec[b]
         L = days * DAY
         m = int(np.ceil((t1 - t0) / L))
         k = np.arange(n)
@@ -49,24 +49,27 @@ class Table:
                 n, m, s, L, np.frombuffer(d, "<f8", 3 * n * m, off).reshape(m, 3, n))
 
     def state(self, body, t):
+        """Position and velocity, shape (3, ...); nan outside the table's dates."""
         n, m, s, L, c = self.b[body]
+        t = np.asarray(t, float)
         q = (t - s) / L
-        i = int(q)
-        if not 0 <= i < m:
-            raise ValueError("date outside table")
-        x = 2 * (q - i) - 1
-        T, D = [1.0, x], [0.0, 1.0]
+        inside = (q >= 0) & (q < m)
+        i = np.where(inside, q, 0).astype(int)
+        x = np.where(inside, 2 * (q - i) - 1, np.nan)
+        T, D = [np.ones_like(x), x], [np.zeros_like(x), np.ones_like(x)]
         for k in range(2, n):
             T.append(2 * x * T[-1] - T[-2])
             D.append(2 * T[k - 1] + 2 * x * D[-1] - D[-2])
-        return c[i] @ np.array(T), c[i] @ np.array(D) * 2 / L
+        c = c[i]                                    # (..., 3, n)
+        f = lambda B: np.moveaxis((c * np.stack(B, -1)[..., None, :]).sum(-1), -1, 0)
+        return f(T), f(D) * 2 / L
 
 
 if __name__ == "__main__":
     a, z = date(1950, 1, 1), date(2150, 1, 1)
     build(sys.argv[1], a, z)
     tab, rng = Table(sys.argv[1]), np.random.default_rng(0)
-    for b in BODIES:
+    for b in SPEC:
         e = [(np.linalg.norm(tab.state(b, t)[0] - state(b, t)[0]) / 1e3,
               np.linalg.norm(tab.state(b, t)[1] - state(b, t)[1])) for t in rng.uniform(a, z, 1500)]
         print("%-8s max error %8.4f km  %.2e m/s" % ((b,) + tuple(np.max(e, 0))))
