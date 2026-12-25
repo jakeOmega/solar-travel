@@ -1,0 +1,37 @@
+/* Reachability map; style.css has the shared layout. */
+#by-ship .slider:has(input:disabled) { display: none; }
+#key { position: absolute; left: 14px; bottom: 14px; flex-direction: column; gap: 3px; pointer-events: none; }
+#key :is(.reached, .waiting) { width: 12px; height: 12px; border-radius: 50%; margin: 0 9px 0 3px; border: 2px solid var(--soft); }
+#key .reached { background: var(--coast); border-color: var(--coast); }
+#mapbox.stale #map, #timebox.stale { opacity: .45; }
+
+#timebox { min-width: 0; }
+#arrivals { display: block; width: 100%; height: 84px; }
+#arrivals line { stroke: var(--orbit); }
+#arrivals text { fill: var(--soft); font-size: 12px; cursor: pointer; }
+#arrivals circle { fill: var(--panel); stroke: var(--soft); stroke-width: 1.5; }
+#arrivals .reached circle { fill: var(--coast); stroke: var(--coast); }
+#arrivals .reached line { stroke: var(--coast); }
+#arrivals .reached text { fill: var(--ink); }
+#arrivals .picked text { font-weight: 650; }
+#timebox #time { margin: 0; width: 100%; }
+#ticks { position: relative; height: 16px; margin: 0 8px; font-size: 11.5px; color: var(--soft); font-variant-numeric: tabular-nums; }
+#ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+#ticks span:first-child { transform: none; margin-left: -8px; }
+#ticks .last { transform: translateX(calc(8px - 100%)); }
+
+#bodies { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+#bodies li { border-top: 1px solid var(--line); }
+#bodies button { display: grid; grid-template-columns: 14px 1fr auto; gap: 0 8px; width: 100%; text-align: left; border: 0; border-radius: 0; padding: 7px 4px; }
+#bodies i { width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--soft); align-self: center; }
+#bodies .reached i { background: var(--coast); border-color: var(--coast); }
+#bodies .none i { border-style: dotted; }
+#bodies button > span { color: var(--soft); font-variant-numeric: tabular-nums; }
+#bodies li.reached button > span { color: var(--ink); }
+#bodies .more { padding: 0 4px 10px 26px; font-size: 13px; color: var(--soft); }
+#bodies .more p { margin: 0 0 4px; }
+#bodies .more a { color: var(--coast); }
+
+@media (max-width: 720px) {
+  #key { bottom: 58px; }
+}

@@ -237,6 +237,7 @@ async function solve(q) {
   const { date, dv_km_s, accel_g, may_wait } = q;
   $("to-times").href = "times.html#" + new URLSearchParams({ date, dv_km_s, accel_g, may_wait });
   $("to-race").href = "race.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, may_wait });
+  $("to-reach").href = "reach.html" + location.hash;
   $("results").classList.add("stale");
   let first = true, searching = q.ship && abilities(q.ship).start < 0.01 ? "Solving. Weak engines can take a few minutes…" : "Solving…";
   const clock = setInterval(() => {
