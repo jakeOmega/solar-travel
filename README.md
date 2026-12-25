@@ -55,6 +55,17 @@ on a four-core computer. The Python version takes hours to finish, though the co
 - A ship can leave fuel unused. Where the search did worse with a larger budget, the chart uses the trip for a
   smaller one, and says so when you click it.
 
+## See what a ship can reach
+
+http://localhost:8000/reach.html takes a ship, a starting body and a date, and finds the earliest arrival at
+every other body. Slide or play through time to see which are within reach by then, on a map of where the
+bodies really are.
+
+- Each body has its own best trip from the start, waiting first if that arrives sooner. Click a body for its trip.
+- The date stays put when you change the ship, so ships can be compared at the same moment.
+- Distances from the Sun are squeezed so that Mercury and Eris fit on one map. **True scale** turns that off.
+- The slider runs faster toward the end, because first arrivals can be days apart and last ones years apart.
+
 ## Draw the travel-time map
 
 http://localhost:8000/times.html solves the trips between every two bodies you tick, both ways, then
@@ -107,5 +118,6 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     node app/test_arrive.mjs
     node app/test_series.mjs
     node app/test_windows.mjs
+    node app/test_reach.mjs
     .venv/bin/python -m pip install scipy
     .venv/bin/python prototype/test_solver.py
