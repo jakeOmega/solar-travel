@@ -27,6 +27,9 @@ CASES = {
     "flyby": dict(Q, destination="mercury", dv_km_s=15),
     "burn on the way": dict(Q, destination="saturn", dv_km_s=30, may_wait=False),
     "fast model only": dict(Q, destination="neptune", dv_km_s=100000, accel_g=0.05, may_wait=False),
+    "dwarf planet": dict(Q, destination="eris"),
+    "centuries": dict(Q, origin="eris", destination="sedna", dv_km_s=8, may_wait=False),
+    "asteroid": dict(Q, origin="mars", destination="psyche", dv_km_s=9),
     "out of reach": dict(Q, destination="saturn", dv_km_s=5),
 }
 
@@ -100,12 +103,15 @@ def test_trips():
     assert found["burn on the way"][0]["kind"] == "midcourse"
     assert found["fast model only"][0]["model"] == "estimate"
     assert found["out of reach"] == []
+    assert found["dwarf planet"] and found["asteroid"][0]["depart_day"] > 800
+    assert all(t["arrive_day"] < 120001 for ts in found.values() for t in ts)
 
 
 def test_catalog_and_orbits():
     c, o = get("/api/catalog"), get("/api/orbits?date=2026-12-24")["orbits"]
     e = get("/api/ephemeris?date=2026-12-24&days=1")
-    assert [b["id"] for b in c["bodies"]] == list(o)
+    assert {b["id"] for b in c["bodies"]} == set(o) == set(e["bodies"])
+    assert sum(b["major"] for b in c["bodies"]) == 9 and len(o) == 21
     for b, ring in o.items():
         ring, p = np.array(ring), np.array(e["bodies"][b]["pos"][0])
         assert np.allclose(ring[0], ring[-1], atol=1e-5)

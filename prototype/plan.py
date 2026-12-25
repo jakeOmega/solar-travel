@@ -1,9 +1,9 @@
 """One entry point for every budget: python plan.py earth neptune 2026-12-24 --dv 50 --g 3"""
 import argparse
 import numpy as np
-from ephem import AU, BODIES, DAY, G0, calendar, date
-from assist import best_on_route, midcourse, route_cost
-from thrust import solve
+from ephem import AU, AXIS, BODIES, DAY, G0, calendar, date, state
+from assist import best_on_route, midcourse, norm, route_cost
+from thrust import LONGEST, solve
 
 YEAR = 365.25 * DAY
 # flyby bodies worth trying, by destination: everything between Venus and the target
@@ -12,18 +12,23 @@ OUTER = ("jupiter", "saturn", "uranus", "neptune")
 
 
 def routes(org, dst):
-    order = list(BODIES)
-    top = max(order.index(org), order.index(dst))
-    mids = [b for b in INNER + OUTER if b not in (org, dst) and order.index(b) <= top]
+    top = max(AXIS[org], AXIS[dst])
+    mids = [b for b in INNER + OUTER if b not in (org, dst) and AXIS[b] <= top]
     out = [[org, dst]] + [[org, b, dst] for b in mids]
-    if dst in order[4:] and org in INNER:
+    if AXIS[dst] > 5 and org in INNER:
         out += [[org, "venus", "earth", dst]] if org != "venus" else []
         out += [[org, "jupiter", b, dst] for b in ("saturn", "uranus")
-                if order.index(b) < order.index(dst)]
+                if AXIS[b] < AXIS[dst]]
     return out
 
 
-def plan(org, dst, t0, budget, accel, wait=True, horizon=15 * YEAR, sun_min=0.1,
+def synodic(a, b):
+    """Time between repeats of the two bodies' relative position, s."""
+    rate = abs(AXIS[a]**-1.5 - AXIS[b]**-1.5)
+    return YEAR / max(rate, 1e-3)
+
+
+def plan(org, dst, t0, budget, accel, wait=True, sun_min=0.1,
          report=None):
     """Earliest arrival found.  Returns a list of candidates, best first.
 
@@ -33,12 +38,15 @@ def plan(org, dst, t0, budget, accel, wait=True, horizon=15 * YEAR, sun_min=0.1,
     report: called with each candidate as soon as it is found.
     """
     found = []
+    # an economical trip to the edge of the system takes far longer than 15 years
+    size = 0.5 * (norm(state(org, t0)[0]) + norm(state(dst, t0)[0])) / AU
+    horizon = min(max(15 * YEAR, 1.3 * 0.5 * size**1.5 * YEAR), LONGEST)
 
     def add(f):
         # Instant burns flatter a trip by up to its burn time, so a smaller lead over a
-        # fully solved trip means nothing.
+        # fully solved trip means nothing.  Nor does one under 0.1%.
         if f["note"] == "impulsive" and any(
-                x["detail"]["converged"] and f["arrive"] > x["arrive"] - budget / accel
+                x["detail"]["converged"] and f["arrive"] > x["arrive"] - max(budget / accel, 1e-3 * (x["arrive"] - t0))
                 for x in found if x["kind"] == "direct"):
             return
         found.append(f)
@@ -66,11 +74,20 @@ def plan(org, dst, t0, budget, accel, wait=True, horizon=15 * YEAR, sun_min=0.1,
             add(_impulsive([org, dst], r, "burn on the way", sun_min))
             horizon = min(horizon, 1.02 * (r[0][-1] - t0))
     if wait:
-        if dst not in OUTER + ("pluto",) and org not in OUTER + ("pluto",):
-            horizon = min(horizon, 5 * YEAR)      # covers every window, and keeps the date grid fine
-        step = max(6.0, horizon / DAY / 250)
+        window = 2.2 * YEAR
+        if max(AXIS[org], AXIS[dst]) < 5:
+            # good dates recur each synodic period: 2 years or less between inner planets,
+            # but up to decades between two asteroids
+            again = min(synodic(org, dst), 15 * YEAR)
+            window = max(window, 1.1 * again)
+            hohmann = 0.5 * ((AXIS[org] + AXIS[dst]) / 2)**1.5 * YEAR
+            # keeps the date grid fine when that is enough to cover every window
+            horizon = min(horizon, max(5 * YEAR, 1.3 * again + 1.5 * hohmann))
         for route in routes(org, dst):
-            r = best_on_route(route, t0, budget, min(2.2 * YEAR, 0.8 * horizon), horizon,
+            if len(route) > 2:
+                horizon = min(horizon, 15 * YEAR)     # flybys need a fine grid of dates
+            step = max(6.0, horizon / DAY / 250)
+            r = best_on_route(route, t0, budget, min(window, 0.8 * horizon), horizon,
                               steps=(min(10.0, step), step), sun_min=sun_min)
             if r:
                 kind = "flyby of " + ", ".join(route[1:-1]) if len(route) > 2 else "wait, then direct"
@@ -98,7 +115,7 @@ if __name__ == "__main__":
     t0 = date(*map(int, a.date.split("-")))
     res = plan(a.origin, a.destination, t0, a.dv * 1e3, a.g * G0, wait=not a.no_wait)
     if not res:
-        print("no trip found within 15 years at this budget")
+        print("no trip found at this budget")
     for f in res:
         print("%-28s leave %s  arrive %s  %10.3f days after the date  (%s)" % (
             f["kind"], calendar(f["depart"]), calendar(f["arrive"]), (f["arrive"] - t0) / DAY, f["note"]))

@@ -16,10 +16,13 @@ Errors are `{"error": "message"}` with status 400 for a bad request and 404 for 
 {"solver": "python-prototype",
  "limits": {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1000000], "accel_g": [0.01, 100000]},
  "sun_min_au": 0.1,
- "bodies": [{"id": "mercury", "name": "Mercury", "radius_km": 2439.7}]}
+ "bodies": [{"id": "mercury", "name": "Mercury", "radius_km": 2439.7,
+             "group": "planet", "major": true}]}
 ```
 
-Bodies are listed outward from the Sun. The page takes the ends of its sliders and the range of its
+Bodies are listed outward from the Sun. `group` is `planet`, `dwarf` (which includes likely
+candidates) or `asteroid`. `major` marks the eight planets and Pluto, for anything that should not
+grow with the list. The page takes the ends of its sliders and the range of its
 boxes from `limits`.
 
 ## GET /api/orbits?date=2026-12-24
@@ -32,8 +35,10 @@ for drawing. The osculating ellipse is enough.
 `{"bodies": {"mercury": {"step": 3.66, "pos": [[x, y, z], ...], "vel": [[x, y, z], ...]}}}`
 
 Samples from day 0 to `days`, `step` days apart, for cubic Hermite interpolation. Velocities are
-AU per day. A step of 1/24 of the orbit keeps the error near 1 part in 100,000. `days` may be up
-to 120,000, because slow direct trips to Pluto can take more than a century.
+AU per day. A step of 1/24 of an orbit at perihelion distance, and at most 400 days,
+keeps the error near 1 part in 100,000. `days` may be up
+to 120,000, because slow direct trips to the outermost bodies can take centuries. No trip
+is longer than that.
 
 ## POST /api/trips
 

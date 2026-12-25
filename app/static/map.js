@@ -105,10 +105,11 @@ export class SkyMap {
     g.font = "13px " + getComputedStyle(document.body).fontFamily;
     g.lineJoin = g.lineCap = "round";
     const ends = [s.origin, s.destination];
+    const drawn = Object.keys(s.orbits).filter(id => s.major.has(id) || ends.includes(id));   // others would clutter
     this.labels = [];
 
-    for (const [id, ring] of Object.entries(s.orbits)) {
-      this.line(g, ring, ends.includes(id) ? soft : orbit, ends.includes(id) ? 1.3 : 1);
+    for (const id of drawn) {
+      this.line(g, s.orbits[id], ends.includes(id) ? soft : orbit, ends.includes(id) ? 1.3 : 1);
     }
     const sun = this.px([0, 0, 0]);
     this.dot(g, sun, 6, css("--sun"));
@@ -130,7 +131,7 @@ export class SkyMap {
         this.label(g, at, text, ink, bg, 13);
       }
     }
-    for (const id of Object.keys(s.orbits)) {
+    for (const id of drawn) {
       const at = this.px(s.eph ? bodyAt(s.eph, id, s.day) : s.orbits[id][0]);
       const main = ends.includes(id);
       this.dot(g, at, main ? 5.5 : 4, main ? ink : soft);

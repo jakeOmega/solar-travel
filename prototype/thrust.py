@@ -9,6 +9,8 @@ import numpy as np
 from ephem import AU, DAY, MU_SUN, C, state
 from lambert import lambert, min_sun_distance
 
+LONGEST = 120000 * DAY     # about 330 years; the small-body table ends in 2470
+
 
 def rhs(x, A, mu, c):
     r, u, p, q = x[0:3], x[3:6], x[6:9], x[9:12]
@@ -92,6 +94,7 @@ def seed(org, dst, t0, A, budget, sun_min=0.1, flip=0.01, n=600, tmax=None):
     d = np.linalg.norm(r2 - r1)
     lo = 0.3 * np.sqrt(d / A + (d / C)**2)
     hi = tmax or 4 * np.pi * np.sqrt((0.5 * (np.linalg.norm(r2) + np.linalg.norm(r1)))**3 / MU_SUN)
+    hi = min(hi, LONGEST)
     best = None
     for retro in (False, True):
         def score(e):

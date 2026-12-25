@@ -4,7 +4,7 @@ import { fitSlider } from "./sliders.js";
 const $ = id => document.getElementById(id);
 const DAY_MS = 86400000, C_KM_S = 299792.458;
 const map = new SkyMap($("map"));
-let catalog, names, orbits, eph;
+let catalog, names, major, orbits, eph;
 let query, trips = [], shown = null, picked = false, day = 0, playing = 0, request = null;
 
 // ---- text ----
@@ -161,7 +161,7 @@ function show(trip) {
   shown = trip;
   day = trip ? trip.depart_day : 0;
   stop();
-  map.scene = { orbits, eph, trip, day, names, origin: query.origin, destination: query.destination };
+  map.scene = { orbits, eph, trip, day, names, major, origin: query.origin, destination: query.destination };
   map.fit();
   $("timebox").hidden = !trip;
   $("time").max = trip ? trip.arrive_day : 1;
@@ -177,7 +177,7 @@ function results() {
     add($("answer"), "p", "No trip found", "big");
     add($("answer"), "p", `${route} on ${num(query.dv_km_s)} km/s. Try a larger budget`
       + (query.may_wait ? "." : ", or let the ship wait for a better date."), "how");
-    note("Searches look about 15 years ahead and cover direct trips, one extra burn and up to two flybys.");
+    note("Searches look 15 years ahead, or longer for distant bodies. They cover direct trips, one extra burn and up to two flybys.");
     return;
   }
   const fine = short(t);
@@ -387,7 +387,13 @@ function fromAddress() {
 try {
   catalog = await getJSON("/api/catalog");
   names = Object.fromEntries(catalog.bodies.map(b => [b.id, b.name]));
-  for (const id of ["origin", "destination"]) for (const b of catalog.bodies) $(id).add(new Option(b.name, b.id));
+  const groups = { planet: "Planets", dwarf: "Dwarf planets and candidates", asteroid: "Asteroids" };
+  for (const id of ["origin", "destination"]) for (const [g, label] of Object.entries(groups)) {
+    const box = add($(id), "optgroup");
+    box.label = label;
+    for (const b of catalog.bodies) if (b.group === g) box.append(new Option(b.name, b.id));
+  }
+  major = new Set(catalog.bodies.filter(b => b.major).map(b => b.id));
   [$("date").min, $("date").max] = catalog.limits.date;
   for (const [id, key] of Object.entries(FIELDS)) fitSlider($(id + "-slide"), catalog.limits[key]);
   listen();

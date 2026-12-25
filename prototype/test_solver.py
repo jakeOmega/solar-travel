@@ -139,6 +139,24 @@ def test_instant_burns_never_beat_the_acceleration_limit():
     assert r and all(f["arrive"] - T0 > 0.98 * 2 * np.sqrt(d / A) for f in r)
 
 
+def test_small_bodies():
+    """Distances from the Sun that do not come from the orbits used to build the table."""
+    dist = lambda b, t: norm(state(b, t)[0]) / AU
+    t = T0 + np.arange(-70, 200, 0.25) * 365.25 * DAY
+    # Dawn reached Vesta in July 2011 and Ceres in March 2015: aphelion and near aphelion
+    assert abs(dist("ceres", date(2015, 3, 6)) - 2.86) < 0.03
+    # perihelion passages: Sedna 2076, Haumea 2133
+    y = 2000 + t / DAY / 365.25
+    assert abs(y[dist("sedna", t).argmin()] - 2076) < 1.5 and abs(dist("sedna", t).min() - 76.2) < 0.4
+    assert abs(y[dist("haumea", t).argmin()] - 2133) < 2
+    # velocity is the slope of position
+    for b in ("vesta", "eris"):
+        h = 3600.0
+        v = (state(b, T0 + h)[0] - state(b, T0 - h)[0]) / (2 * h)
+        assert norm(v - state(b, T0)[1]) < 0.01
+    assert np.isnan(state("eris", date(2500, 1, 1))[0]).all()
+
+
 if __name__ == "__main__":
     import sys, time
     for k, f in list(globals().items()):
