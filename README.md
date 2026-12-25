@@ -41,6 +41,15 @@ least propellant that arrives by the end of a date. The page does this by solvin
 many minutes with the Python version. Slow trips are not always solved to the best answer, so it checks a range of
 values below each answer instead of only closing in on one.
 
+## Race drives side by side
+
+http://localhost:8000/race.html sends up to six drives on the same trip and plays them together. Each ship
+starts with its drive's own usual mass, so change the ships to compare engines pushing equal payloads.
+
+- Finishing order counts from the date, so a ship that waits for a launch window loses that time.
+- The clock normally speeds up as it goes. On a steady clock a fusion ship that takes days would be over in
+  an instant next to a nuclear thermal one that takes years. "Steady" turns that off.
+
 ## Draw the travel-time map
 
 http://localhost:8000/times.html solves the trips between every two bodies you tick, both ways, then
@@ -92,5 +101,6 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     node app/test_fit.mjs
     node app/test_arrive.mjs
     node app/test_series.mjs
+    node app/test_course.mjs
     .venv/bin/python -m pip install scipy
     .venv/bin/python prototype/test_solver.py
