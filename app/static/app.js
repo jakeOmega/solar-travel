@@ -119,7 +119,7 @@ function setBox(id, v, text = num) {
 function fillForm({ q, ship, count, drive, mode, goal, arriveBy }) {
   $("origin").value = q.origin; $("destination").value = q.destination; $("date").value = q.date;
   $("may-wait").checked = q.may_wait;
-  for (const [id, [key]] of Object.entries(NUMBERS)) setBox(id, q[key]);
+  for (const [id, [key]] of Object.entries(NUMBERS)) setBox(id, q[key], exact);
   for (const [id, [key]] of Object.entries(SHIP)) setBox(id, ship[key], exact);
   setBox("count", count, exact);
   $("drive").value = drive;

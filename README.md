@@ -41,6 +41,20 @@ least propellant that arrives by the end of a date. The page does this by solvin
 many minutes with the Python version. Slow trips are not always solved to the best answer, so it checks a range of
 values below each answer instead of only closing in on one.
 
+## Compare with real missions
+
+http://localhost:8000/missions.html sets eight real missions, from Pioneer 10 to Perseverance, beside the
+solver's best trip from the same launch date.
+
+- Most of them flew past their destination, but the solver's trips end by stopping. So the solver gets the
+  real craft's leaving speed, its burns on the way and the speed it had left on arrival.
+- The real paths are rebuilt from the dates at each body, not from tracking data. The page shows how flyby distances and
+  speeds from that compare with published ones. `prototype/missions.py` does this and writes `app/static/mission-paths.js`.
+- Most budgets allow no margin, so they test the solver hard. It misses Mariner 10's trip, and Cassini's
+  four flybys are more than it tries.
+- The list fills in within seconds, or many minutes with the Python version.
+- Dawn is left out: its rocket and its ion engine did very different jobs, and the planner's ships have one engine.
+
 ## Draw the travel-time map
 
 http://localhost:8000/times.html solves the trips between every two bodies you tick, both ways, then
@@ -91,6 +105,7 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     .venv/bin/python app/test_app.py
     node app/test_fit.mjs
     node app/test_arrive.mjs
+    node app/test_missions.mjs
     node app/test_series.mjs
     .venv/bin/python -m pip install scipy
     .venv/bin/python prototype/test_solver.py
