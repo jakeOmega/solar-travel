@@ -1,5 +1,6 @@
 // Travel-time map: solves every ordered pair of bodies through /api/trips, then fits the map.
 import { add, duration, getJSON, lines, num } from "./common.js";
+import { filmStrip } from "./film.js";
 import { fit } from "./fit.js";
 import { fitSlider } from "./sliders.js";
 
@@ -12,6 +13,8 @@ let catalog, names, everyone, ids = [];      // everyone: all bodies on offer, o
 let query, sky, trips = new Map(), drawn = null, center = "earth", request = null;
 const view = { x: 0, y: 0, scale: 1 };      // days at the middle, pixels per day
 let touched = false, moved = 0;       // moved: pixels dragged since the last press
+let strip, single = null, shownDate;  // single: the map for the chosen date, kept while the animation shows
+const labels = {};                    // where each name last sat, so that names hold still in the animation
 
 const key = (a, b) => a + ">" + b;
 
@@ -52,7 +55,8 @@ function changed(delay = 0) {
 function address() {
   const { date, dv_km_s, accel_g, may_wait } = query;
   const p = { date, dv_km_s, accel_g, may_wait };
-  history.replaceState(null, "", "#" + new URLSearchParams({ ...p, count: $("count").value, cost: $("cost").value, center, bodies: ids.join() }));
+  history.replaceState(null, "", "#" + new URLSearchParams({ ...p, count: $("count").value, cost: $("cost").value, center, bodies: ids.join(),
+    span: $("span").value, every: $("every").value }));
   $("to-planner").href = "./#" + new URLSearchParams(p);
 }
 
@@ -76,6 +80,7 @@ async function solveAll(q) {
   request?.abort();
   const mine = request = new AbortController(), signal = mine.signal, start = performance.now();
   const want = picked();
+  strip.reset();
   if (want.length < 2) { stale(true); $("progress").hidden = true; return status("Tick at least two bodies.", true); }
   // trips already solved for these settings still stand, so ticking a body solves only what it adds
   const found = query && same(q, query) ? trips : new Map();
@@ -92,7 +97,7 @@ async function solveAll(q) {
     const s = Math.round((performance.now() - start) / 1000);
     status(`${solved} of ${jobs.length} trips solved${s > 1 ? `, ${s} s` : ""}.` + (s > 10 && q.dv_km_s < 200 ? " Low budgets take longer." : ""));
   };
-  const put = now => { ids = want; query = q; sky = now; trips = found; address(); refit(); stale(false); };
+  const put = now => { ids = want; query = q; shownDate = q.date; sky = now; trips = found; address(); refit(); stale(false); };
   const clock = setInterval(tell, 1000);
   try {
     const now = query?.date === q.date ? sky : (await getJSON(`/api/ephemeris?date=${q.date}&days=1`, signal)).bodies;
@@ -109,6 +114,8 @@ async function solveAll(q) {
     };
     await Promise.all(Array.from({ length: PARALLEL }, worker));
     put(now);
+    if (request === mine) request = null;
+    strip.offer();
     status(jobs.length ? `All ${jobs.length} trips solved in ${num((performance.now() - start) / 1000, 2)} s.` : `All ${2 * there.length} trips solved.`);
   } catch (e) {
     if (signal.aborted) return;
@@ -117,26 +124,59 @@ async function solveAll(q) {
       : `The solve failed: ${e.message}`, true);
   } finally {
     clearInterval(clock);
-    if (request === mine) { request = null; $("progress").hidden = true; }
+    if (!request || request === mine) { request = null; $("progress").hidden = true; }
   }
 }
 
 // ---- times ----
 
+const daysOf = t => t.arrive_day - ($("count").value === "underway" ? t.depart_day : 0);
 /** Days from a to b, or null when no trip was found. */
-function oneWay(a, b) {
-  const t = trips.get(key(a, b))?.trip;
-  return t ? t.arrive_day - ($("count").value === "underway" ? t.depart_day : 0) : null;
+function oneWay(a, b, from = trips) {
+  const t = from.get(key(a, b))?.trip;
+  return t ? daysOf(t) : null;
 }
 /** The time the map aims for: the mean of the two directions, or the only one found. */
-function target(a, b) {
-  const both = [oneWay(a, b), oneWay(b, a)].filter(t => t != null);
+function target(a, b, from = trips) {
+  const both = [oneWay(a, b, from), oneWay(b, a, from)].filter(t => t != null);
   return both.length ? both.reduce((s, t) => s + t, 0) / both.length : null;
 }
 
+const place = (id, from = sky) => id === "sun" ? [0, 0] : from[id].pos[0].slice(0, 2);
+function centerOnMap() { if (drawn && !drawn.at[center]) center = drawn.at.earth ? "earth" : Object.keys(drawn.at)[0]; }
+
 function refit() {
-  drawn = fit(ids, target, id => id === "sun" ? [0, 0] : sky[id].pos[0].slice(0, 2), $("cost").value);
-  if (drawn && !drawn.at[center]) center = drawn.at.earth ? "earth" : Object.keys(drawn.at)[0];
+  drawn = fit(ids, (a, b) => target(a, b), id => place(id), $("cost").value);
+  centerOnMap();
+  showAll();
+  results();
+  table();
+}
+
+// ---- animation ----
+
+/** Draws the animation at time t, counted in dates.  Numbers come from the nearest date, positions from between. */
+function showFilm(film, t, newDate) {
+  const first = !single, k = Math.round(t), low = Math.min(Math.floor(t), film.maps.length - 2), f = t - low;
+  single ??= { trips, sky, drawn, center };
+  const [p, q] = [film.maps[low].at, film.maps[low + 1].at], near = film.maps[k];
+  const at = Object.fromEntries(Object.keys(near.at).map(id => {
+    const [a, b] = [p[id] ?? q[id], q[id] ?? p[id]];
+    return [id, [0, 1].map(i => a[i] + f * (b[i] - a[i]))];
+  }));
+  trips = film.trips[k]; sky = film.skies[k]; shownDate = film.dates[k];
+  drawn = { ...near, at, pairs: near.pairs.map(p => ({ ...p, d: Math.hypot(at[p.a][0] - at[p.b][0], at[p.a][1] - at[p.b][1]) })), film, time: t };
+  centerOnMap();
+  if (first) showAll(); else draw();
+  if (!newDate) return;
+  drawn.pairs = near.pairs;
+  results();
+  table();
+}
+function closeFilm() {
+  ({ trips, sky, drawn } = single);
+  if (drawn && !drawn.at[center]) center = single.center;
+  single = null; shownDate = query.date;
   showAll();
   results();
   table();
@@ -159,7 +199,8 @@ function px([x, y]) {
 }
 
 function frame(which) {
-  const pts = which.map(id => drawn?.at[id]).filter(Boolean), [w, h] = size();
+  const maps = drawn?.film?.maps ?? [drawn];       // the animation keeps one view that holds every date
+  const pts = maps.flatMap(m => which.map(id => m?.at[id])).filter(Boolean), [w, h] = size();
   if (!pts.length || !w) return;
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
@@ -199,10 +240,12 @@ function draw() {
 
   // rings of equal time around the chosen body, out to the far corner
   const reach = Math.hypot(Math.max(c[0], w - c[0]), Math.max(c[1], h - c[1])) / view.scale;
-  const step = ringStep(Math.min(reach, Math.min(w, h) / view.scale)), rings = make(svg, "g", { class: "rings" });
+  const step = ringStep(drawn.film ? Math.min(w, h) / view.scale : Math.min(reach, Math.min(w, h) / view.scale)), rings = make(svg, "g", { class: "rings" });
   const count = Math.min(60, Math.floor(reach / step)), taken = [];
   for (let k = 1; k <= count; k++) make(rings, "circle", { cx: c[0], cy: c[1], r: k * step * view.scale });
   $("ring-key").textContent = `Every ${ringLabel(step, step)} from ${names[center]}`;
+
+  if (drawn.film) trailsAndJumps(svg, spot);
 
   // from the chosen body: a line to each other body, and how far its true time falls from the map
   const near = drawn.pairs.filter(p => p.a === center || p.b === center);
@@ -231,25 +274,25 @@ function draw() {
     const text = make(g, "text", {}, names[id]), wide = text.getComputedTextLength() + 4;
     // nearest free place for the name: beside the dot, else farther out with a leader line
     let put = null;
-    search: for (const r of [15, 24, 38, 54, 72, 92]) for (const deg of [0, 180, 90, -90, 35, -35, 145, -145, 65, -65, 115, -115]) {
+    const places = PLACES.slice();
+    if (drawn.film && labels[id]) places.unshift(labels[id]);
+    for (const [r, deg] of places) {
       const ux = Math.cos(deg * Math.PI / 180), uy = -Math.sin(deg * Math.PI / 180);
       const ax = x + r * ux, ay = y + r * uy, left = ax - wide * (1 - ux) / 2;
       const box = [left, ay - 9 , left + wide, ay + 9];
       if (box[0] < 2 || box[2] > w - 2 || hits(box, taken) || hits(box, dots)) continue;
       put = { box, r, ax, ay };
-      break search;
+      labels[id] = [r, deg];
+      break;
     }
     put ??= { box: [x + 15, y - 9, x + 15 + wide, y + 9], r: 0 };
     taken.push(put.box);
     text.setAttribute("x", put.box[0] + 2);
     text.setAttribute("y", put.box[1] + 14);
     if (put.r > 24) make(leaders, "line", { class: "leader", x1: x, y1: y, x2: put.ax, y2: put.ay });
-    const go = () => { if (moved > 4) return; center = id; address(); draw(); results(); table(); };
-    g.addEventListener("click", go);
-    g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); moved = 0; go(); } });
-    g.addEventListener("pointerenter", () => readout(id));
+    g.addEventListener("click", e => { if (!e.detail) choose(id); });      // assistive technology; listen() has the pointer
+    g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(id); } });
     g.addEventListener("focus", () => readout(id));
-    g.addEventListener("pointerleave", () => readout(null));
     g.addEventListener("blur", () => readout(null));
   }
   // ring times sit straight above and below the center, wherever there is room
@@ -262,6 +305,27 @@ function draw() {
     svg.insertBefore(t, leaders);
   }
   if (focus) svg.querySelector(`[data-id="${focus}"]`)?.focus();
+}
+
+const PLACES = [15, 24, 38, 54, 72, 92].flatMap(r => [0, 180, 90, -90, 35, -35, 145, -145, 65, -65, 115, -115].map(deg => [r, deg]));
+
+function choose(id) { center = id; address(); draw(); results(); table(); }
+
+const TRAIL = 7;      // dates a trail reaches back, fading
+/** The last stretch of each body's way across the map, and the pairs whose time has just jumped. */
+function trailsAndJumps(svg, spot) {
+  const { film, time } = drawn, from = Math.max(0, Math.ceil(time - TRAIL)), g = make(svg, "g", { class: "trails" });
+  for (const id in spot) {
+    let last = null;
+    for (let k = from; k <= Math.floor(time) + 1; k++) {
+      const p = k > time ? spot[id] : film.maps[k].at[id] && px(film.maps[k].at[id]);
+      if (p && last) make(g, "line", { x1: last[0], y1: last[1], x2: p[0], y2: p[1], opacity: Math.max(0.1, 1 - (time - k + 1) / TRAIL).toFixed(2) });
+      last = p;
+    }
+  }
+  for (const { a, b, fade } of film.marked) if (spot[a] && spot[b]) {
+    make(svg, "line", { class: "jump", x1: spot[a][0], y1: spot[a][1], x2: spot[b][0], y2: spot[b][1], opacity: fade.toFixed(2) });
+  }
 }
 
 function pairText(a, b) {
@@ -340,7 +404,9 @@ function results() {
   note("A map distance is the same both ways, so it aims for the mean of the two directions."
     + (uneven && Math.abs(Math.log(uneven[2] / uneven[3])) > 0.01
       ? ` They differ most for ${names[uneven[0]]} to ${names[uneven[1]]}: ${duration(uneven[2])} there, ${duration(uneven[3])} back.` : ""));
-  note("Only distances carry meaning. The map is turned to put bodies roughly in their real directions from the Sun on the date.");
+  note("Only distances carry meaning. " + (drawn.film
+    ? "Each map is turned and mirrored to sit as close as it can to the one before, starting from the bodies' rough real directions on the first date."
+    : "The map is turned to put bodies roughly in their real directions from the Sun on the date."));
 }
 function note(text, warn) { add($("notes"), "p", text, warn ? "warn" : ""); }
 
@@ -361,7 +427,7 @@ function table() {
       if (v == null) { add(tr, "td", a === b ? "" : trips.has(key(a, b)) ? "none" : "…", "none"); continue; }
       if (a === "sun" || b === "sun") { add(tr, "td", num(v / per), "plain"); continue; }     // the planner has no Sun trips
       const link = add(add(tr, "td"), "a", num(v / per));
-      link.href = "./#" + new URLSearchParams({ ...query, origin: a, destination: b });
+      link.href = "./#" + new URLSearchParams({ ...query, date: shownDate, origin: a, destination: b });
       link.title = `Open ${names[a]} to ${names[b]} in the trip planner`;
     }
   }
@@ -371,9 +437,20 @@ function table() {
 
 const isMain = id => id === "sun" || catalog.bodies.find(b => b.id === id).major;
 
+/** The times count or the errors weigh differently: the trips stand, but every map is fitted again. */
+async function recount() {
+  if (!query) return;
+  address();
+  if (single) {
+    ({ trips, sky } = single);
+    single.drawn = fit(ids, (a, b) => target(a, b), id => place(id), $("cost").value);
+    await strip.refit();
+  } else refit();
+}
+
 function listen() {
   for (const id of ["date", "may-wait"]) $(id).addEventListener("change", () => changed());
-  for (const id of ["count", "cost"]) $(id).addEventListener("change", () => { if (query) { address(); refit(); } });
+  for (const id of ["count", "cost"]) $(id).addEventListener("change", recount);
   for (const id of Object.keys(FIELDS)) {
     const slide = $(id + "-slide");
     slide.addEventListener("input", () => { $(id).value = num(+(10 ** slide.value).toPrecision(3)); changed(700); });
@@ -393,9 +470,13 @@ function listen() {
   $("fit").onclick = showAll;
   $("inner").onclick = () => { frame(INNER); touched = true; draw(); };
 
-  const svg = $("plane"), fingers = new Map();
+  const svg = $("plane"), fingers = new Map(), under = e => e.target.closest("[data-id]")?.dataset.id;
+  let pressed = null;        // the animation redraws bodies all the time, so a press is matched by id, not element
+  svg.addEventListener("pointerover", e => readout(under(e)));
+  svg.addEventListener("pointerleave", () => readout(null));
   svg.addEventListener("wheel", e => { e.preventDefault(); zoom(Math.exp(-e.deltaY * 0.0015), e.offsetX, e.offsetY); }, { passive: false });
-  svg.addEventListener("pointerdown", e => { fingers.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; });
+  svg.addEventListener("pointerdown", e => { fingers.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; pressed = under(e); });
+  svg.addEventListener("pointerup", () => { if (pressed && moved < 4) choose(pressed); pressed = null; });
   addEventListener("pointermove", e => {
     const was = fingers.get(e.pointerId);
     if (!was) return;
@@ -425,6 +506,7 @@ function fromAddress() {
   for (const id of ["count", "cost"]) if ([...$(id).options].some(o => o.value === p.get(id))) $(id).value = p.get(id);
   const chosen = p.get("bodies")?.split(",").filter(id => names[id]);
   for (const id of everyone) $("show-" + id).checked = chosen?.length ? chosen.includes(id) : isMain(id);
+  for (const id of ["span", "every"]) if ([...$(id).options].some(o => o.value === p.get(id))) $(id).value = p.get(id);
   if (names[p.get("center")]) center = p.get("center");
   $("date").value = q.date;
   $("may-wait").checked = q.may_wait;
@@ -448,6 +530,12 @@ try {
   [$("date").min, $("date").max] = catalog.limits.date;
   for (const [id, k] of Object.entries(FIELDS)) fitSlider($(id + "-slide"), catalog.limits[k]);
   fromAddress();
+  strip = filmStrip({
+    names, last: catalog.limits.date[1], sunLimit: catalog.sun_min_au, parallel: PARALLEL, place, solve: solvePair, show: showFilm, close: closeFilm,
+    now: () => query && !request ? { q: query, ids, cost: $("cost").value, days: daysOf } : null,
+    aim: from => (a, b) => target(a, b, from),
+    saved: address,
+  });
   listen();
   changed();
 } catch {

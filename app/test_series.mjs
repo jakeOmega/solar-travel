@@ -1,0 +1,77 @@
+// Checks the animation's maths: node app/test_series.mjs
+import assert from "node:assert/strict";
+import { dateRun } from "./static/film.js";
+import { fit, motion } from "./static/fit.js";
+import { jumps, sequence, useLaterTrips } from "./static/series.js";
+
+const gap = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+const ids = [..."abcdefgh"];
+const spots = Object.fromEntries(ids.map((id, i) => [id, [40 * Math.sin(5 * i + 1), 30 * Math.cos(3 * i)]]));
+const moving = k => id => (id === "b" ? [spots.b[0] + 1.5 * k, spots.b[1] - k] : spots[id]);
+const times = at => (a, b) => gap(at(a), at(b));
+const trip = (arrive_day, depart_day = 0) => ({ trip: { depart_day, arrive_day } });
+
+const tests = {
+  "dates run evenly, across leap days, and stop where the solver does"() {
+    assert.deepEqual(dateRun("2028-02-27", 4, 2, "2470-01-01"), ["2028-02-27", "2028-02-29", "2028-03-02"]);
+    assert.deepEqual(dateRun("2028-02-27", 100, 2, "2028-03-01"), ["2028-02-27", "2028-02-29"]);
+  },
+  "a missed trip is replaced by waiting for a later date's"() {
+    const frames = [["2027-01-01", trip(90, 5)], ["2027-01-11", trip(100, 3)], ["2027-01-21", trip(30, 2)], ["2027-01-31", { trip: null }]];
+    const out = useLaterTrips(frames.map(([date, t]) => ({ date, trips: new Map([["a>b", t]]) }))).map(m => m.get("a>b").trip);
+    assert.deepEqual(out[0], { depart_day: 22, arrive_day: 50 });      // through the second date, to the third's
+    assert.deepEqual(out[1], { depart_day: 12, arrive_day: 40 });
+    assert.deepEqual(out.slice(2), [{ depart_day: 2, arrive_day: 30 }, null]);
+    assert.equal(frames[1][1].trip.arrive_day, 100);                   // what was passed in stays as it was
+  },
+  "jumps are sudden changes, not steady or small ones"() {
+    const steady = Array.from({ length: 30 }, (_, k) => 100 + 12 * k), wave = steady.map((_, k) => 100 + 30 * Math.sin(k / 4));
+    assert.deepEqual(jumps(steady), []);
+    assert.deepEqual(jumps(wave), []);
+    assert.deepEqual(jumps(wave.map((t, k) => t + (k > 9 ? 80 : 0))).map(j => j.step), [9]);
+    assert.deepEqual(jumps(wave.map((t, k) => 100 + (k > 9 ? 8 : 0))), []);
+    assert.deepEqual(jumps([5, 5, null, null, 6]).map(j => [j.step, j.from, j.to]), [[1, 5, null], [3, null, 6]]);
+  },
+  async "bodies that keep their distances hold still, whatever way each map is turned"() {
+    const ks = [0, 1, 2, 3, 4, 5];
+    // the real directions turn and flip from date to date, and must not matter after the first
+    const likes = ks.map(k => id => { const [x, y] = spots[id]; return k % 2 ? [-y, -x] : [x * Math.cos(k) - y * Math.sin(k), x * Math.sin(k) + y * Math.cos(k)]; });
+    const maps = await sequence(ids, ks.map(k => times(moving(k))), likes, "days");
+    for (const k of ks.slice(1)) {
+      assert(!maps[k].rearranged);
+      for (const id of ids) {
+        const step = gap(maps[k].map.at[id], maps[k - 1].map.at[id]);
+        assert(Math.abs(step - (id === "b" ? Math.hypot(1.5, 1) : 0)) < 0.05, `${id} moved ${step}`);
+      }
+    }
+  },
+  async "maps fit about as well as each date's own best map, and no layout is dropped without cause"() {
+    // times no flat map can match, with several layouts nearly as good as each other
+    const at = k => (a, b) => 10 + 3 * Math.sin(7 * (a.charCodeAt() + b.charCodeAt()) + a.charCodeAt() * b.charCodeAt() + 0.05 * k);
+    const ks = [0, 1, 2, 3, 4, 5, 6, 7];
+    for (const cost of ["days", "share"]) {
+      const maps = await sequence(ids, ks.map(at), ks.map(() => id => spots[id]), cost);
+      ks.forEach(k => {
+        const own = fit(ids, at(k), id => spots[id], cost);
+        assert(Math.sqrt(maps[k].map.cost / own.cost) < 1.16);
+        // times change by about 0.1 a date
+        if (k) assert(maps[k].rearranged || ids.every(id => gap(maps[k].map.at[id], maps[k - 1].map.at[id]) < 2));
+      });
+      // taking each date's best map alone moves bodies more, even when lined up afterwards
+      const alone = ks.map(k => fit(ids, at(k), id => spots[id], cost).at), points = m => ids.map(id => m[id]);
+      const moves = list => list.slice(1).reduce((sum, m, k) => {
+        const to = motion(points(m), points(list[k]));
+        return sum + ids.reduce((s, id) => s + gap(to(m[id]), list[k][id]) ** 2, 0);
+      }, 0);
+      assert(moves(maps.map(m => m.map.at)) <= moves(alone) * 1.001, `${moves(maps.map(m => m.map.at))} against ${moves(alone)}`);
+    }
+  },
+  async "a body with no trips for a while leaves the map and comes back"() {
+    const t = times(id => spots[id]), without = (a, b) => (a === "c" || b === "c" ? null : t(a, b));
+    const maps = await sequence(ids, [t, without, t], [0, 1, 2].map(() => id => spots[id]), "days");
+    assert(maps[0].map.at.c && !maps[1].map.at.c && maps[2].map.at.c);
+    for (const id of ids) assert(gap(maps[0].map.at[id], maps[2].map.at[id]) < 0.05);
+    assert.deepEqual(await sequence(ids, [() => null], [id => spots[id]], "days"), [null]);
+  },
+};
+for (const [name, f] of Object.entries(tests)) { await f(); console.log("ok ", name); }

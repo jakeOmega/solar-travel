@@ -6,7 +6,7 @@
 use crate::bodies::*;
 use crate::plan::{plan as plan_one, Found};
 use crate::stop::Stop;
-use crate::thrust::{burn_up, solve, Direct, Task};
+use crate::thrust::{burn_up, seed, solve, Direct, Task};
 
 /// Every how many places to look first, before the ones next to the best
 const COARSE: usize = 3;
@@ -42,31 +42,70 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, stop: &Stop, report: &mut dyn Fn
         return;
     }
     let mut best: Option<(f64, usize)> = None;
-    let mut look = |spot: usize| {
-        if let Some(direct) = solve(sky, &at(spot), None, stop) {
-            if length(&direct) < best.map_or(f64::INFINITY, |b| b.0) {
-                best = Some((length(&direct), spot));
+    // The fast model picks the place, which it does as well as a full solve and far quicker.  It fails at
+    // very low thrust, where only the full solve will do.
+    let mut look = |spot: usize, fully: bool| {
+        let one = at(spot);
+        let time = if fully {
+            solve(sky, &one, None, stop).map(|direct| length(&direct))
+        } else {
+            seed(sky, &one, one.sun_min, 150).map(|s| s.tof)
+        };
+        if let Some(time) = time {
+            if time < best.map_or(f64::INFINITY, |b| b.0) {
+                best = Some((time, spot));
             }
         }
         best
     };
     let mut found = None;
-    for spot in (0..SPOTS).step_by(COARSE) {
-        found = look(spot);
-    }
-    if let Some((_, middle)) = found {
-        for near in 1..COARSE {
-            look(middle + near);
-            found = look(middle + SPOTS - near);
+    for fully in [false, true] {
+        for spot in (0..SPOTS).step_by(COARSE) {
+            found = look(spot, fully);
         }
+        if let Some((_, middle)) = found {
+            for near in 1..COARSE {
+                look(middle + near, fully);
+                found = look(middle + SPOTS - near, fully);
+            }
+            break;
+        }
+    }
+
+    // The fast model is a little off about the best place when burns are a real share of the trip.
+    let burning = burn_up(task.budget / C, task.accel, task.exhaust).0;
+    if let Some((time, middle)) = found.filter(|b| burning > 0.01 * b.0) {
+        let full = |spot: usize| solve(sky, &at(spot), None, stop).map_or(f64::INFINITY, |d| length(&d));
+        let mut here = (full(middle), middle);
+        if here.0.is_infinite() {
+            here.0 = time;
+        }
+        for stride in [COARSE, 1] {
+            for way in [stride, SPOTS - stride] {
+                let start = here.1;
+                while !stop.asked() {
+                    let next = (here.1 + way) % SPOTS;
+                    let there = full(next);
+                    if there >= here.0 || next == start {
+                        break;
+                    }
+                    here = (there, next);
+                }
+                if here.1 != start {
+                    break;
+                }
+            }
+        }
+        found = Some(here);
     }
 
     // Then everything else that may arrive sooner, from the best place on.
     let first = found.map_or(0, |b| b.1);
     let mut soonest = f64::INFINITY;
-    let burning = burn_up(task.budget / C, task.accel, task.exhaust).0;
-    // A wait or a flyby seldom helps when there is a direct trip, since the orbit is open on any date.
-    let turns = if found.is_some() { 4 } else { 12 };
+    // A wait or a flyby seldom helps when there is a direct trip, since the orbit is open on any date,
+    // and only if the budget is little more than the burn to join the orbit from far away.
+    let ample = task.budget > 2.0 * round * (std::f64::consts::SQRT_2 - 1.0);
+    let turns = if found.is_none() { 12 } else if ample { 1 } else { 4 };
     for step in (0..SPOTS).step_by(SPOTS / turns) {
         if stop.asked() {
             return;
