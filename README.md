@@ -41,6 +41,20 @@ least propellant that arrives by the end of a date. The page does this by solvin
 many minutes with the Python version. Slow trips are not always solved to the best answer, so it checks a range of
 values below each answer instead of only closing in on one.
 
+## See launch windows
+
+http://localhost:8000/launch.html colors every departure date and delta-v budget by travel time, so windows
+show up as they open and close. The first view takes a second or two, and all 4,800 trips about 45 seconds
+on a four-core computer. The Python version takes hours to finish, though the coarse view comes sooner.
+
+- Click a spot to see that trip, then open it in the planner. The line below the chart is the row under the
+  pointer, and the best departure dates for the chosen budget are listed on the right.
+- Each trip leaves on its date, direct or with one extra burn on the way. Flybys are not searched, though
+  on small budgets they can win.
+- The range of budgets and years is set to suit the route, until you type your own.
+- A ship can leave fuel unused. Where the search did worse with a larger budget, the chart uses the trip for a
+  smaller one, and says so when you click it.
+
 ## Draw the travel-time map
 
 http://localhost:8000/times.html solves the trips between every two bodies you tick, both ways, then
@@ -92,5 +106,6 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     node app/test_fit.mjs
     node app/test_arrive.mjs
     node app/test_series.mjs
+    node app/test_windows.mjs
     .venv/bin/python -m pip install scipy
     .venv/bin/python prototype/test_solver.py

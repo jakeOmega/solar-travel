@@ -242,6 +242,7 @@ async function solve(q) {
   history.replaceState(null, "", "#" + address(q));
   const { date, dv_km_s, accel_g, may_wait } = q;
   $("to-times").href = "times.html#" + new URLSearchParams({ date, dv_km_s, accel_g, may_wait });
+  $("to-launch").href = "launch.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, ...(accel_g && { accel_g }) });
   $("results").classList.add("stale");
   let first = true, searching = q.ship && abilities(q.ship).start < 0.01 ? "Solving. Weak engines can take a few minutes…" : "Solving…";
   const clock = setInterval(() => {
