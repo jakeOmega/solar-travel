@@ -1,0 +1,47 @@
+# Solver and server in Rattle
+
+A port of `prototype/` and `app/server.py`. It serves the interface in `app/API.md` and the pages in
+`app/static/`, using only the standard library. `../run.sh` starts it.
+
+The code is in Rattle's Rust dialect, which is close to ordinary Rust, so the same files build with
+either compiler. Nothing in it is formally proved. Rattle is a research preview, so treat this as
+a server for your own computer, not a public one.
+
+| File | What it does |
+|---|---|
+| `src/thrust.rs` | Direct trips with continuous thrust and relativity |
+| `src/assist.rs` | Waiting, flybys and burns on the way, with instant burns |
+| `src/plan.rs` | Decides which of those to try |
+| `src/lambert.rs`, `src/bodies.rs`, `src/vector.rs` | Coasting arcs, body positions, small maths |
+| `src/trips.rs`, `src/json.rs`, `src/main.rs` | Requests, replies and the web server |
+| `data/planets.bin` | Planet positions from JPL's DE440, 1950 to 2470, made by `make_planets.py` |
+| `bin/solar-travel` | The program, ready to run |
+
+## Changing it
+
+A panic ends the whole program in Rattle, so code that handles requests must return errors instead.
+Threads can't be killed either, so long loops check `Stop`.
+
+With Rust, from the repository's top folder:
+
+    rustc -O --edition 2024 backend/src/main.rs -o backend/bin/solar-travel-rust
+    backend/bin/solar-travel-rust
+
+With Rattle, using the toolchain that `rattle/build-toolchain.sh` on the `rattle-probe` branch makes. Building
+that compiler takes about five hours, but a program then takes under a minute:
+
+    rattle-build backend/src/main.rs backend/bin/solar-travel
+    strip backend/bin/solar-travel
+
+## Checking it
+
+These need the Python version's setup from the main README. With `./run.sh` going:
+
+    BASE_URL=http://localhost:8000 .venv/bin/python app/test_app.py
+
+To compare it with the Python version on random trips, also start `.venv/bin/python app/server.py --port 8100`:
+
+    .venv/bin/python backend/compare.py http://localhost:8100 http://localhost:8000
+
+Trips normally agree in kind, and in arrival to better than 0.001%. Slow trips with a burn on the way
+can arrive sooner here, because this version restarts that search and tries more starting points.
