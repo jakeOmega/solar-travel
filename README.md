@@ -22,8 +22,7 @@ installed.
 ### Python version
 
 The solver was first written in Python, and that version stays as the reference. It gives the same
-trips, more slowly. For now it is also the only one that can describe a ship by its engine and
-propellant; the Rattle version hides that choice. It needs Python 3.10 or later, and the install includes JPL's DE440 positions, about
+trips, more slowly. It needs Python 3.10 or later, and the install includes JPL's DE440 positions, about
 120 MB.
 
     python3 -m venv .venv
