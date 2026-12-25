@@ -44,5 +44,5 @@ To compare it with the Python version on random trips, also start `.venv/bin/pyt
 
     .venv/bin/python backend/compare.py http://localhost:8100 http://localhost:8000
 
-Trips normally agree in kind, and in arrival to better than 0.001%. Slow trips with a burn on the way
+Trips normally agree in kind, and in arrival to better than 0.01%. Slow trips with a burn on the way
 can arrive sooner here, because this version restarts that search and tries more starting points.
