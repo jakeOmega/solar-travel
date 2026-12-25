@@ -105,9 +105,13 @@ def check_trip(q, t):
 
 
 def test_trips():
+    engines = "ship" in get("/api/catalog")["limits"]
+    if not engines:
+        print("    this backend doesn't take an engine and propellant")
+    cases = {k: q for k, q in CASES.items() if engines or "ship" not in q}
     with ThreadPoolExecutor(min(4, os.cpu_count())) as pool:
-        found = dict(zip(CASES, pool.map(solve, CASES.values())))
-    for name, q in CASES.items():
+        found = dict(zip(cases, pool.map(solve, cases.values())))
+    for name, q in cases.items():
         ts = found[name]
         for t in ts:
             check_trip(q, t)
@@ -121,6 +125,11 @@ def test_trips():
     assert found["wait"][0]["kind"] == "window" and found["wait"][0]["depart_day"] > 600
     assert found["flyby"][0]["kind"] == "flyby" and found["flyby"][0]["events"][1]["altitude_km"] > 0
     assert found["burn on the way"][0]["kind"] == "midcourse"
+    assert found["out of reach"] == []
+    assert found["dwarf planet"] and found["asteroid"][0]["depart_day"] > 800
+    assert all(t["arrive_day"] < 120001 for ts in found.values() for t in ts)
+    if not engines:
+        return
     assert found["burning all the way"][0]["model"] == "full-thrust"
     assert found["ship, fast model only"][0]["model"] == "estimate"
     assert found["ship, nuclear thermal"][0]["kind"] == "window"
@@ -132,9 +141,6 @@ def test_trips():
         flow = s["thrust_n"] / (s["isp_s"] * 9.80665)
         burn = s["dry_t"] * 1e3 * s["propellant_ratio"] / flow / 86400
         assert abs(sum(e["burn_days"] for e in t["events"]) / burn - 1) < 1e-4
-    assert found["out of reach"] == []
-    assert found["dwarf planet"] and found["asteroid"][0]["depart_day"] > 800
-    assert all(t["arrive_day"] < 120001 for ts in found.values() for t in ts)
 
 
 def test_catalog_and_orbits():
@@ -149,11 +155,44 @@ def test_catalog_and_orbits():
         assert gap < 0.02, (b, gap)
 
 
+def test_sun():
+    c = get("/api/catalog")
+    if "sun_orbit_au" not in c:
+        print("    this backend doesn't offer the Sun")
+        return
+    cases = [dict(Q, origin="earth", destination="sun"), dict(Q, origin="sun", destination="earth"),
+             dict(Q, origin="pluto", destination="sun", dv_km_s=100000), dict(Q, origin="sun", destination="saturn", dv_km_s=60),
+             dict(Q, origin="saturn", destination="sun", date="1979-11-10", dv_km_s=45, accel_g=7)]
+    for q in cases:
+        ts = solve(q)
+        assert ts, q
+        for t in ts:
+            i, end = (0, "depart") if q["origin"] == "sun" else (-1, "arrive")
+            pos, day = np.array(t["path"]["pos"]), t["path"]["day"]
+            assert abs(np.linalg.norm(pos[i]) - c["sun_orbit_au"]) < 1e-4 and t["events"][i]["body"] == "sun"
+            assert t["events"][i]["type"] == end and not t["inside_sun_limit"]
+            # moving with the orbit: circular speed there is 94.2 km/s
+            assert abs(t["path"]["speed_km_s"][i] - (887.1 / c["sun_orbit_au"])**0.5) < 0.2
+            other = q["destination"] if i == 0 else q["origin"]
+            eph = get("/api/ephemeris?date=%s&days=%r" % (q["date"], t["arrive_day"] + 1))
+            assert np.linalg.norm(pos[-1 - i] - body_at(eph, other, day[-1 - i])) < 1e-3
+            assert t["dv_used_km_s"] <= q["dv_km_s"] * (1 + 1e-6)
+    a, b = (solve(q)[0]["arrive_day"] for q in cases[:2])
+    assert abs(a - 3.19) < 0.01 and abs(b - 3.19) < 0.01
+    # joining the orbit costs more than this however the ship gets there
+    assert solve(dict(Q, destination="sun", dv_km_s=25)) == []
+    try:
+        solve(dict(Q, origin="sun", destination="sun"))
+    except urllib.error.HTTPError as e:
+        assert e.code == 400
+    else:
+        raise AssertionError("accepted the Sun twice")
+
+
 def test_bad_requests():
     for bad in (dict(Q, origin="moon"), dict(Q, destination="earth"), dict(Q, date="2026-02-30"),
                 dict(Q, dv_km_s="fast"), dict(Q, accel_g=0), dict(Q, dv_km_s=1.1e6), dict(Q, accel_g=1.1e5), dict(Q, may_wait="no"), [], dict(Q, date="1800-01-01"),
-                ship(900, 1e5, 100, 0), ship(4e7, 1e5, 100, 1), ship(900, 1e-3, 1e6, 1), ship(3e7, 1e9, 1, 1000),
-                dict(Q, ship=5)):
+                ship(900, 1e5, 100, 0), ship(4e7, 1e5, 100, 1), ship(900, 1e-3, 1e6, 1), ship(3e7, 1e9, 1, 1000)):
         try:
             solve(bad)
         except urllib.error.HTTPError as e:

@@ -7,6 +7,7 @@ use crate::json::{Value, Writer};
 use crate::lambert::lambert;
 use crate::plan::{plan, Found};
 use crate::stop::Stop;
+use crate::sun;
 use crate::thrust::{burn_up, coast_grid, Direct, Flight, Full, Seed, Setting, Task, COAST_STEPS};
 use crate::vector::{linspace, vec3, Vec3};
 
@@ -109,8 +110,8 @@ impl Query {
             _ => None,
         };
         let body = |key: &str| {
-            text(key).and_then(find).ok_or_else(|| {
-                let names: Vec<&str> = BODIES.iter().map(|b| b.name).collect();
+            text(key).and_then(|name| if name == "sun" { Some(SUN) } else { find(name) }).ok_or_else(|| {
+                let names: Vec<&str> = BODIES.iter().map(|b| b.name).chain(["sun"]).collect();
                 format!("{key} must be one of: {}", names.join(", "))
             })
         };
@@ -198,8 +199,8 @@ pub fn catalog() -> String {
     }
     w.raw("\"start_g\":");
     range(&mut w, START);
-    w.raw("}");
-    w.raw("},\"sun_min_au\":").number(SUN_MIN).raw(",\"bodies\":");
+    w.raw("}},\"sun_min_au\":").number(SUN_MIN);
+    w.raw(",\"sun_orbit_au\":").number(SUN_ORBIT).raw(",\"bodies\":");
     let mut order: Vec<&Facts> = BODIES.iter().collect();
     order.sort_by(|a, b| a.axis.total_cmp(&b.axis));
     w.list(order, |w, b| {
@@ -293,7 +294,7 @@ impl Trip {
         let mut w = Writer::new();
         w.raw("{\"trip\":{\"kind\":").text(self.kind).raw(",\"via\":");
         w.list(&self.via, |w, &b| {
-            w.text(BODIES[b].name);
+            w.text(facts(b).name);
         });
         w.raw(",\"model\":").text(self.model);
         w.raw(",\"limited_by\":").text(if self.by_acceleration { "acceleration" } else { "budget" });
@@ -305,7 +306,7 @@ impl Trip {
         w.list(&self.events, |w, e| {
             w.raw("{\"type\":").text(e.kind).raw(",\"body\":");
             match e.body {
-                Some(b) => w.text(BODIES[b].name),
+                Some(b) => w.text(facts(b).name),
                 None => w.raw("null"),
             };
             w.raw(",\"day\":").number(e.day).raw(",\"dv_km_s\":").number(e.dv / 1e3);
@@ -339,20 +340,26 @@ impl Trip {
 /// Err says why the solver failed.  After `stop` is asked, the answer means nothing.
 pub fn trips(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)) -> Result<(), String> {
     let mut failed = false;
-    plan(sky, &query.task, query.may_wait, stop, &mut |found| {
+    let mut report = |task: &Task, found: Found| {
         if stop.asked() {
             return;
         }
         let trip = match &found {
-            Found::Direct(Direct { full: Some(full), .. }) => Some(full_thrust(sky, &query.task, full)),
-            Found::Direct(Direct { seed, .. }) => Some(estimate(sky, &query.task, seed)),
-            Found::Patched { route, plan } => patched(sky, &query.task, stop, route, plan),
+            Found::Direct(Direct { full: Some(full), .. }) => Some(full_thrust(sky, task, full)),
+            Found::Direct(Direct { seed, .. }) => Some(estimate(sky, task, seed)),
+            Found::Patched { route, plan } => patched(sky, task, stop, route, plan),
         };
         match trip.and_then(|t| t.line()) {
             Some(line) => emit(line),
             None => failed = true,
         }
-    });
+    };
+    let task = &query.task;
+    if task.origin == SUN || task.destination == SUN {
+        sun::plan(sky, task, query.may_wait, stop, &mut report);
+    } else {
+        plan(sky, task, query.may_wait, f64::INFINITY, stop, &mut |found| report(task, found));
+    }
     if failed { Err("the solver failed: a trip came out with values that aren't numbers".into()) } else { Ok(()) }
 }
 
@@ -467,7 +474,7 @@ fn patched(sky: &Sky, task: &Task, stop: &Stop, route: &[usize], plan: &Plan) ->
             day: day(part.t).max(0.0),
             dv: part.dv,
             burn,
-            altitude: part.body.and_then(|b| part.periapsis.map(|p| p - BODIES[b].radius)),
+            altitude: part.body.and_then(|b| part.periapsis.map(|p| p - facts(b).radius)),
         });
         if let Some(next) = parts.get(i + 1) {
             let time = next.t - part.t;

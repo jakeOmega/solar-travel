@@ -16,7 +16,7 @@ const INNER: [usize; 3] = [VENUS, EARTH, MARS];
 const PASSED: [usize; 7] = [VENUS, EARTH, MARS, JUPITER, SATURN, URANUS, NEPTUNE];
 
 fn routes(origin: usize, destination: usize) -> Vec<Vec<usize>> {
-    let axis = |b: usize| BODIES[b].axis;
+    let axis = |b: usize| facts(b).axis;
     let top = axis(origin).max(axis(destination));
     let mut out = vec![vec![origin, destination]];
     for b in PASSED {
@@ -39,23 +39,25 @@ fn routes(origin: usize, destination: usize) -> Vec<Vec<usize>> {
 
 /// Time between repeats of the two bodies' relative position, s.
 fn synodic(a: usize, b: usize) -> f64 {
-    let rate = (BODIES[a].axis.powf(-1.5) - BODIES[b].axis.powf(-1.5)).abs();
+    let rate = (facts(a).axis.powf(-1.5) - facts(b).axis.powf(-1.5)).abs();
     YEAR / rate.max(1e-3)
 }
 
 /// Reports each trip as it is found; the earliest arrival is the answer.
+/// `latest` bounds the search, as the length of a trip already in hand, s.
 ///
-/// The direct trip is solved with full thrust and relativity.  Its arrival caps the search: waiting, a burn on the way or a flyby is worth trying only if it can arrive sooner.
-pub fn plan(sky: &Sky, task: &Task, wait: bool, stop: &Stop, report: &mut dyn FnMut(Found)) {
+/// The direct trip is solved with full thrust and relativity.  Its arrival caps the search: waiting,
+/// a burn on the way or a flyby is worth trying only if it can arrive sooner.
+pub fn plan(sky: &Sky, task: &Task, wait: bool, latest: f64, stop: &Stop, report: &mut dyn FnMut(Found)) {
     let Task { origin, destination, t0, accel, exhaust, budget, sun_min } = *task;
-    let axis = |b: usize| BODIES[b].axis;
+    let axis = |b: usize| facts(b).axis;
     let burning = burn_up(budget / C, accel, exhaust).0; // time to spend the whole budget
     // about how long good departure dates take to come round again: 2 years or less between inner
     // planets, but up to decades between two asteroids
     let again = synodic(origin, destination).min(15.0 * YEAR);
     // an economical trip to the edge of the system takes far longer than 15 years
     let size = 0.5 * (sky.place(origin, t0).norm() + sky.place(destination, t0).norm()) / AU;
-    let mut horizon = (15.0 * YEAR).max(1.3 * 0.5 * size.powf(1.5) * YEAR).min(LONGEST);
+    let mut horizon = (15.0 * YEAR).max(1.3 * 0.5 * size.powf(1.5) * YEAR).min(LONGEST).min(1.02 * latest);
 
     let mut found = None;
     if wait {
@@ -90,12 +92,13 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, stop: &Stop, report: &mut dyn Fn
         report(Found::Direct(direct));
     }
     // Instant burns flatter a trip by up to its burn time, so a smaller lead over a fully solved
-    // trip means nothing.  Nor does one under 0.1%, or the same trip again: direct, and leaving at
-    // practically the same time.
+    // trip means nothing.  Nor does one under 0.1%, or under 5% for the same trip again: direct, and
+    // leaving at practically the same time.
     let worth_it = |route: &[usize], plan: &Plan| {
         solved.is_none_or(|(depart, arrive)| {
             let same = route.len() == 2 && plan.burn.is_none() && (plan.dates[0] - depart).abs() < burning.max(DAY);
-            plan.arrive() <= arrive - burning.max(1e-3 * (arrive - t0)) && !same
+            let lead = burning.max(if same { 0.05 } else { 1e-3 } * (arrive - t0));
+            plan.arrive() <= arrive - lead
         })
     };
     // The searches below treat burns as instant, which would break the acceleration limit when
