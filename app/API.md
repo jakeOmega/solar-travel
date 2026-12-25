@@ -1,0 +1,83 @@
+# Solver interface
+
+The page talks to the solver only through these four HTTP endpoints. A backend in another
+language replaces the Python one by serving them, plus the files in `static/`. No page change
+is needed.
+
+Units are AU, km/s and days unless a name says otherwise. Axes are the J2000 ecliptic, centred
+on the Sun. A day count of 0 is 00:00 on the requested date. The prototype treats that as TDB,
+about a minute from UTC.
+
+Errors are `{"error": "message"}` with status 400 for a bad request and 404 for an unknown path.
+
+## GET /api/catalog
+
+```json
+{"solver": "python-prototype",
+ "limits": {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1000000], "accel_g": [0.01, 100000]},
+ "sun_min_au": 0.1,
+ "bodies": [{"id": "mercury", "name": "Mercury", "radius_km": 2439.7,
+             "group": "planet", "major": true}]}
+```
+
+Bodies are listed outward from the Sun. `group` is `planet`, `dwarf` (which includes likely
+candidates) or `asteroid`. `major` marks the eight planets and Pluto, for anything that should not
+grow with the list. The page takes the ends of its sliders and the range of its
+boxes from `limits`.
+
+## GET /api/orbits?date=2026-12-24
+
+`{"orbits": {"mercury": [[x, y, z], ...]}}`. A closed outline of each body's orbit on that date,
+for drawing. The osculating ellipse is enough.
+
+## GET /api/ephemeris?date=2026-12-24&days=400
+
+`{"bodies": {"mercury": {"step": 3.66, "pos": [[x, y, z], ...], "vel": [[x, y, z], ...]}}}`
+
+Samples from day 0 to `days`, `step` days apart, for cubic Hermite interpolation. Velocities are
+AU per day. A step of 1/24 of an orbit at perihelion distance, and at most 400 days,
+keeps the error near 1 part in 100,000. `days` may be up
+to 120,000, because slow direct trips to the outermost bodies can take centuries. No trip
+is longer than that.
+
+## POST /api/trips
+
+```json
+{"origin": "earth", "destination": "saturn", "date": "2026-12-24",
+ "dv_km_s": 14, "accel_g": 3, "may_wait": true}
+```
+
+`dv_km_s` is proper delta-v (c times rapidity), so it can exceed the speed of light. `accel_g` is what the crew feels. With
+`may_wait` false the ship leaves on the date itself.
+
+The reply is `application/x-ndjson`: one JSON object per line, sent as soon as it is known, so the
+page can show a quick answer while a long search goes on.
+
+| Line | Meaning |
+|---|---|
+| `{"trip": {...}}` | A trip was found. They come in any order; the earliest `arrive_day` is best |
+| `{"done": true, "seconds": 3.1}` | Last line. No trip lines before it means none was found |
+| `{"error": "..."}` | Last line, if the solve failed. Trips already sent still stand |
+
+If the client closes the connection, the solve should stop.
+
+### Trip
+
+| Field | Meaning |
+|---|---|
+| `kind` | `direct` (leaves on the date), `window` (waits, then direct), `midcourse` (extra burn on the way), `flyby` |
+| `via` | Flyby body ids in order |
+| `model` | `full-thrust` (continuous thrust, relativity), `impulsive` (instant burns), `estimate` (fast model only) |
+| `limited_by` | `budget` or `acceleration` |
+| `depart_day`, `arrive_day` | Days after the requested date |
+| `ship_days` | Trip length on the ship's clock |
+| `dv_used_km_s`, `peak_speed_km_s` | Peak speed is relative to the Sun |
+| `sun_min_au`, `inside_sun_limit` | Closest approach to the Sun, and whether it breaks `sun_min_au` |
+| `events` | In time order, see below |
+| `path` | `day`, `pos`, `speed_km_s`: one entry per point. `thrust`: one flag per segment, so one shorter |
+
+A day may repeat in `path` where speed jumps, at an instant burn or a flyby.
+
+Events have `type` (`depart`, `burn`, `flyby`, `arrive`), `body` (null for a burn in open space),
+`day`, `dv_km_s`, `burn_days` and `altitude_km` (closest approach, flybys only). In `full-thrust`
+trips the first burn starts on its `day` and the last one ends on its `day`.

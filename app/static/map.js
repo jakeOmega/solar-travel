@@ -1,0 +1,194 @@
+// Canvas map: orbits, bodies at a moment, and the selected trip. Positions are ecliptic AU.
+
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const TILT = 62 * Math.PI / 180;
+
+export function bodyAt(eph, id, day) {
+  const { step, pos, vel } = eph.bodies[id];
+  const i = Math.max(0, Math.min(Math.floor(day / step), pos.length - 2));
+  const s = day / step - i, q = 1 - s;
+  const a = (1 + 2 * s) * q * q, b = s * q * q * step, c = s * s * (3 - 2 * s), d = s * s * (s - 1) * step;
+  return [0, 1, 2].map(k => a * pos[i][k] + b * vel[i][k] + c * pos[i + 1][k] + d * vel[i + 1][k]);
+}
+
+// Index of the segment holding `day`, and how far along it is.
+export function locate(days, day) {
+  let lo = 0, hi = days.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (days[m] <= day) lo = m; else hi = m; }
+  const span = days[hi] - days[lo];
+  return [lo, span > 0 ? Math.min(1, Math.max(0, (day - days[lo]) / span)) : 0];
+}
+
+export class SkyMap {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.view = { x: 0, y: 0, scale: 100 };
+    this.tilted = false;
+    this.touched = false;      // the person has moved the view since the last fit
+    this.scene = null;
+    new ResizeObserver(() => { if (this.touched) this.draw(); else this.fit(); }).observe(canvas);
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.draw());
+    this.listen();
+  }
+
+  flat([x, y, z]) {            // AU on the drawing plane, y up
+    return this.tilted ? [x, y * Math.cos(TILT) + z * Math.sin(TILT)] : [x, y];
+  }
+  px(p) {
+    const [x, y] = this.flat(p), v = this.view;
+    return [this.w / 2 + (x - v.x) * v.scale, this.h / 2 - (y - v.y) * v.scale];
+  }
+
+  fit() {
+    const s = this.scene;
+    if (!s || !this.canvas.clientWidth) return;
+    let pts = [[0, 0, 0]];
+    if (s.trip) pts = [...s.trip.path.pos, bodyAt(s.eph, s.origin, 0), bodyAt(s.eph, s.destination, 0), [0, 0, 0]];
+    else pts.push(...s.orbits[s.origin], ...s.orbits[s.destination]);
+    pts = pts.map(p => this.flat(p));
+    const [x0, x1] = extent(pts, 0), [y0, y1] = extent(pts, 1);
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    const pad = Math.min(70, w * 0.13);
+    this.view = {
+      x: (x0 + x1) / 2, y: (y0 + y1) / 2,
+      scale: Math.min((w - 2 * pad) / (x1 - x0 || 1), (h - 2 * 70) / (y1 - y0 || 1)),
+    };
+    this.touched = false;
+    this.draw();
+  }
+
+  zoom(factor, cx = this.w / 2, cy = this.h / 2) {
+    const v = this.view, scale = Math.min(1e6, Math.max(2, v.scale * factor));
+    const ax = (cx - this.w / 2), ay = -(cy - this.h / 2);
+    v.x += ax / v.scale - ax / scale;
+    v.y += ay / v.scale - ay / scale;
+    v.scale = scale;
+    this.touched = true;
+    this.draw();
+  }
+
+  listen() {
+    const c = this.canvas, held = new Map();
+    c.addEventListener("wheel", e => {
+      e.preventDefault();
+      this.zoom(Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0016)), e.offsetX, e.offsetY);
+    }, { passive: false });
+    c.addEventListener("pointerdown", e => { c.setPointerCapture(e.pointerId); held.set(e.pointerId, [e.offsetX, e.offsetY]); });
+    for (const n of ["pointerup", "pointercancel"]) c.addEventListener(n, e => held.delete(e.pointerId));
+    c.addEventListener("pointermove", e => {
+      const was = held.get(e.pointerId);
+      if (!was) return;
+      const now = [e.offsetX, e.offsetY], share = 1 / held.size;
+      this.view.x -= (now[0] - was[0]) * share / this.view.scale;
+      this.view.y += (now[1] - was[1]) * share / this.view.scale;
+      this.touched = true;
+      held.set(e.pointerId, now);
+      if (held.size === 2) {
+        const other = [...held].find(([id]) => id !== e.pointerId)[1];
+        const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+        this.zoom(d(now, other) / (d(was, other) || 1), (now[0] + other[0]) / 2, (now[1] + other[1]) / 2);
+      } else this.draw();
+    });
+  }
+
+  draw() {
+    const c = this.canvas, dpr = devicePixelRatio || 1;
+    this.w = c.clientWidth; this.h = c.clientHeight;
+    if (c.width !== Math.round(this.w * dpr) || c.height !== Math.round(this.h * dpr)) {
+      c.width = Math.round(this.w * dpr); c.height = Math.round(this.h * dpr);
+    }
+    const g = c.getContext("2d"), s = this.scene;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, this.w, this.h);
+    if (!s) return;
+    const ink = css("--ink"), soft = css("--soft"), orbit = css("--orbit"), bg = css("--bg");
+    g.font = "13px " + getComputedStyle(document.body).fontFamily;
+    g.lineJoin = g.lineCap = "round";
+    const ends = [s.origin, s.destination];
+    const drawn = Object.keys(s.orbits).filter(id => s.major.has(id) || ends.includes(id));   // others would clutter
+    this.labels = [];
+
+    for (const id of drawn) {
+      this.line(g, s.orbits[id], ends.includes(id) ? soft : orbit, ends.includes(id) ? 1.3 : 1);
+    }
+    const sun = this.px([0, 0, 0]);
+    this.dot(g, sun, 6, css("--sun"));
+
+    if (s.trip) {
+      const p = s.trip.path;
+      for (let i = 0; i < p.thrust.length;) {        // one stroke per run of burning or coasting
+        let j = i;
+        while (j < p.thrust.length && p.thrust[j] === p.thrust[i]) j++;
+        this.line(g, p.pos.slice(i, j + 1), css(p.thrust[i] ? "--burn" : "--coast"), p.thrust[i] ? 5 : 2);
+        i = j;
+      }
+      for (const e of s.trip.events) {               // where each event happens
+        const at = this.px(this.shipAt(e.day)), name = e.body ? s.names[e.body] : "";
+        g.beginPath(); g.arc(...at, 7, 0, 7);
+        g.fillStyle = bg; g.fill();
+        g.strokeStyle = e.type === "flyby" ? css("--coast") : css("--burn"); g.lineWidth = 2; g.stroke();
+        const text = { depart: `Leave ${name}`, arrive: `Reach ${name}`, flyby: `Pass ${name}`, burn: "Burn" }[e.type];
+        this.label(g, at, text, ink, bg, 13);
+      }
+    }
+    for (const id of drawn) {
+      const at = this.px(s.eph ? bodyAt(s.eph, id, s.day) : s.orbits[id][0]);
+      const main = ends.includes(id);
+      this.dot(g, at, main ? 5.5 : 4, main ? ink : soft);
+      this.label(g, at, s.names[id], main ? ink : soft, bg, 9);
+    }
+    this.label(g, sun, "Sun", soft, bg, 10);
+    if (s.trip) {
+      const at = this.px(this.shipAt(s.day));
+      g.beginPath();
+      g.moveTo(at[0], at[1] - 9); g.lineTo(at[0] + 8, at[1] + 6); g.lineTo(at[0] - 8, at[1] + 6); g.closePath();
+      g.fillStyle = ink; g.fill(); g.strokeStyle = bg; g.lineWidth = 2; g.stroke();
+    }
+    this.ruler(g, soft);
+  }
+
+  shipAt(day) {
+    const { trip, eph, origin } = this.scene, p = trip.path;
+    if (day <= p.day[0]) return bodyAt(eph, origin, day);
+    const [i, f] = locate(p.day, day);
+    return p.pos[i].map((v, k) => v + f * (p.pos[i + 1][k] - v));
+  }
+
+  line(g, pts, color, width) {
+    g.beginPath();
+    pts.forEach((p, i) => { const q = this.px(p); if (i) g.lineTo(...q); else g.moveTo(...q); });
+    g.strokeStyle = color; g.lineWidth = width; g.stroke();
+  }
+  dot(g, at, r, color) { g.beginPath(); g.arc(...at, r, 0, 7); g.fillStyle = color; g.fill(); }
+
+  // Put a label at the first free spot around its point; leave it out when there is none.
+  label(g, [x, y], text, color, bg, gap) {
+    const w = g.measureText(text).width, h = 15;
+    const spots = [[x + gap, y - h / 2], [x - gap - w, y - h / 2], [x - w / 2, y - gap - h], [x - w / 2, y + gap]];
+    for (const [a, b] of spots) {
+      const hit = this.labels.some(l => a < l[2] + 3 && a + w > l[0] - 3 && b < l[3] && b + h > l[1]);
+      if (hit || a < 4 || a + w > this.w - 4 || b < 4 || b + h > this.h - 4) continue;
+      this.labels.push([a, b, a + w, b + h]);
+      g.textBaseline = "middle";
+      g.globalAlpha = 0.85; g.fillStyle = bg; g.fillRect(a - 2, b, w + 4, h); g.globalAlpha = 1;
+      g.fillStyle = color; g.fillText(text, a, b + h / 2);
+      return;
+    }
+  }
+
+  ruler(g, color) {
+    const raw = 110 / this.view.scale, ten = 10 ** Math.floor(Math.log10(raw));
+    const au = [5, 2, 1].map(k => k * ten).find(k => k <= raw), w = au * this.view.scale, y = this.h - 18;
+    g.strokeStyle = g.fillStyle = color; g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(14, y - 4); g.lineTo(14, y); g.lineTo(14 + w, y); g.lineTo(14 + w, y - 4); g.stroke();
+    g.textBaseline = "alphabetic";
+    const km = au * 149.6;
+    g.fillText(au >= 0.05 ? `${+au.toPrecision(1)} AU` : `${+km.toPrecision(2)} million km`, 14, y - 9);
+  }
+}
+
+function extent(pts, k) {
+  let lo = Infinity, hi = -Infinity;
+  for (const p of pts) { if (p[k] < lo) lo = p[k]; if (p[k] > hi) hi = p[k]; }
+  return [lo, hi];
+}
