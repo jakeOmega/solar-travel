@@ -189,9 +189,19 @@ def test_sun():
         raise AssertionError("accepted the Sun twice")
 
 
+def test_start_day():
+    whole = solve(dict(Q, date="2027-01-03", dv_km_s=100))
+    assert solve(dict(Q, date="2026-12-24", start_day=10, dv_km_s=100)) == whole
+    q = dict(Q, date="2027-01-03", start_day=0.4, may_wait=False, dv_km_s=1000)
+    t = solve(q)[0]
+    at = get("/api/ephemeris?date=2027-01-03&days=10")
+    assert np.linalg.norm(np.array(t["path"]["pos"][0]) - body_at(at, q["origin"], 0.4)) < 1e-6
+
+
 def test_bad_requests():
     for bad in (dict(Q, origin="moon"), dict(Q, destination="earth"), dict(Q, date="2026-02-30"),
-                dict(Q, dv_km_s="fast"), dict(Q, accel_g=0), dict(Q, dv_km_s=1.1e6), dict(Q, accel_g=1.1e5), dict(Q, may_wait="no"), [], dict(Q, date="1800-01-01"),
+                dict(Q, dv_km_s="fast"), dict(Q, accel_g=0), dict(Q, dv_km_s=1.1e6), dict(Q, accel_g=1.1e5), dict(Q, may_wait="no"), [],
+                dict(Q, start_day=-1), dict(Q, start_day="1"), dict(Q, date="2130-12-31", start_day=1.5), dict(Q, date="1800-01-01"),
                 ship(900, 1e5, 100, 0), ship(4e7, 1e5, 100, 1), ship(900, 1e-3, 1e6, 1), ship(3e7, 1e9, 1, 1000)):
         try:
             solve(bad)

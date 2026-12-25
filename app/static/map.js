@@ -107,7 +107,7 @@ export class SkyMap {
     const ink = css("--ink"), soft = css("--soft"), orbit = css("--orbit"), bg = css("--bg");
     g.font = "13px " + getComputedStyle(document.body).fontFamily;
     g.lineJoin = g.lineCap = "round";
-    const ends = [s.origin, s.destination];
+    const ends = s.stops ?? [s.origin, s.destination];
     const drawn = Object.keys(s.orbits).filter(id => s.major.has(id) || ends.includes(id));   // others would clutter
     this.labels = [];
 
@@ -122,7 +122,8 @@ export class SkyMap {
       for (let i = 0; i < p.thrust.length;) {        // one stroke per run of burning or coasting
         let j = i;
         while (j < p.thrust.length && p.thrust[j] === p.thrust[i]) j++;
-        this.line(g, p.pos.slice(i, j + 1), css(p.thrust[i] ? "--burn" : "--coast"), p.thrust[i] ? 5 : 2);
+        // null marks time spent at a body, which has its orbit drawn already
+        if (p.thrust[i] !== null) this.line(g, p.pos.slice(i, j + 1), css(p.thrust[i] ? "--burn" : "--coast"), p.thrust[i] ? 5 : 2);
         i = j;
       }
       for (const e of s.trip.events) {               // where each event happens
@@ -130,7 +131,7 @@ export class SkyMap {
         g.beginPath(); g.arc(...at, 7, 0, 7);
         g.fillStyle = bg; g.fill();
         g.strokeStyle = e.type === "flyby" ? css("--coast") : css("--burn"); g.lineWidth = 2; g.stroke();
-        const text = { depart: `Leave ${name}`, arrive: `Reach ${name}`, flyby: `Pass ${name}`, burn: "Burn" }[e.type];
+        const text = e.label ?? { depart: `Leave ${name}`, arrive: `Reach ${name}`, flyby: `Pass ${name}`, burn: "Burn" }[e.type];
         this.label(g, at, text, ink, bg, 13);
       }
     }

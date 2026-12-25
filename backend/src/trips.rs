@@ -119,7 +119,14 @@ impl Query {
         if origin == destination {
             return Err("origin and destination must differ".into());
         }
-        let t0 = parse_date(text("date"))?;
+        let mut t0 = parse_date(text("date"))?;
+        if let Some(value) = q.get("start_day") {
+            let last = parse_date(Some(LAST_DATE))? + DAY;
+            match value {
+                &Value::Number(day) if day >= 0.0 && t0 + day * DAY <= last => t0 += day * DAY,
+                _ => return Err(format!("start_day must be a number of days from 0 to the end of {LAST_DATE}")),
+            }
+        }
         let may_wait = match q.get("may_wait") {
             None => true,
             Some(&Value::Bool(b)) => b,

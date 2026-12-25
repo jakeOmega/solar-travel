@@ -72,6 +72,10 @@ are sent, `ship` is used. The replies have the same form either way.
 `dv_km_s` is proper delta-v (c times rapidity), so it can exceed the speed of light. `accel_g` is what the crew feels. With
 `may_wait` false the ship leaves on the date itself.
 
+`start_day` is optional: the trip starts that many days after 00:00 on `date`, and may be a fraction. Days in the
+reply then count from that moment. The start has to be within the limits on `date`. The grand tour (`tour.html`) uses
+it to leave a body as soon as a stay is over.
+
 The reply is `application/x-ndjson`: one JSON object per line, sent as soon as it is known, so the
 page can show a quick answer while a long search goes on.
 

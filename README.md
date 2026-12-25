@@ -135,6 +135,19 @@ plays the maps in order. With ten bodies each date takes one to three seconds on
   separately, because no travel time jumped.
 - A ship can wait for a later date's trip, so where the search missed one, the earlier dates use it too.
 
+## Plan a grand tour
+
+http://localhost:8000/tour.html takes a set of bodies, up to 10, with a stay at each, and finds the order that
+finishes soonest. A tour ends when its last stay is over, or back at the start if you ask for that.
+
+- **Budget for each leg** (the default): the ship refuels at every stop. The search compares every order, or
+  rules it out because it can't be faster, supposing no leg is over 10% quicker than the quickest one seen for it. The seven other
+  planets take a few seconds, and ten bodies about a minute. The Python version takes many times longer.
+- **Budget for the whole tour:** the search also splits the budget between the legs. It improves the order and
+  the split step by step, so a slightly faster tour may exist. With seven bodies this takes up to a minute or so.
+
+The page does the search (`app/static/tour-search.js`), so a backend only has to solve single trips.
+
 ## What is here
 
 | Folder | What it is |
@@ -156,6 +169,7 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     node app/test_arrive.mjs
     node app/test_missions.mjs
     node app/test_series.mjs
+    node app/test_tour.mjs
     node app/test_onboard.mjs
     node app/test_course.mjs
     node app/test_windows.mjs
