@@ -8,6 +8,7 @@ mod json;
 mod lambert;
 mod plan;
 mod polish;
+mod spiral;
 mod stop;
 mod sun;
 mod thrust;

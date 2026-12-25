@@ -141,6 +141,7 @@ def test_trips():
     assert found["flyby"][0]["kind"] == "flyby" and found["flyby"][0]["events"][1]["altitude_km"] > 0
     if get("/api/catalog")["solver"] == "rattle":
         check_long_routes()
+        check_spiral()
     assert found["burn on the way"][0]["kind"] == "midcourse"
     assert found["out of reach"] == []
     assert found["dwarf planet"] and found["asteroid"][0]["depart_day"] > 800
@@ -148,7 +149,8 @@ def test_trips():
     if not engines:
         return
     assert found["burning all the way"][0]["model"] == "full-thrust"
-    assert found["ship, fast model only"][0]["model"] == "estimate"
+    weak = found["ship, fast model only"][0]["model"]
+    assert weak == ("full-thrust" if get("/api/catalog")["solver"] == "rattle" else "estimate")
     assert found["ship, fusion"][0]["limited_by"] == "acceleration"
     # constant thrust uses propellant at a constant rate, so the burn times follow from it
     for name in ("ship, fission pulse", "ship, plasma"):
@@ -157,6 +159,20 @@ def test_trips():
         flow = s["thrust_n"] / (s["isp_s"] * 9.80665)
         burn = s["dry_t"] * 1e3 * s["propellant_ratio"] / flow / 86400
         assert abs(sum(e["burn_days"] for e in t["events"]) / burn - 1) < 1e-4
+
+
+def check_spiral():
+    """An engine so weak that the ship circles the Sun on the way (Rattle only)."""
+    q = ship(3000, 10, 10, 2, origin="mercury", destination="earth", may_wait=False)
+    best = min(solve(q), key=lambda t: t["arrive_day"])
+    check_trip(q, best)
+    assert best["model"] == "full-thrust" and best["sun_turns"] > 2
+    s = q["ship"]
+    burns = sum(e["burn_days"] for e in best["events"]) * 86400
+    used = burns * s["thrust_n"] / (s["isp_s"] * 9.80665)  # propellant, kg
+    full = s["dry_t"] * 1e3 * (1 + s["propellant_ratio"])
+    dv = s["isp_s"] * 9.80665e-3 * np.log(full / (full - used))
+    assert abs(dv / best["dv_used_km_s"] - 1) < 0.02
 
 
 def test_catalog_and_orbits():
