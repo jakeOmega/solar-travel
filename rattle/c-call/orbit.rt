@@ -1,0 +1,11 @@
+//! C-callable library: the same positions and maths, for a thin host in another language.
+#![dialect(Rust)]
+use std::alloc::Heap;
+
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kepler_period(a_km: f64, mu: f64) -> f64 {
+    2.0 * std::f64::consts::PI * (a_km * a_km * a_km / mu).sqrt()
+}
