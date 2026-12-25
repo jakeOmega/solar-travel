@@ -325,7 +325,7 @@ function results() {
   if (rough) note(`Times that are only estimates, because the precise solve failed: ${rough} of ${total}.`, true);
   if (all.some(t => t.model === "impulsive")) note("Trips that wait, fly by a planet or burn on the way are the best the search found. They may not be the best possible.");
   const slow = all.filter(t => t.arrive_day > 15 * 365.25).length;
-  if (slow) note(`Trips arriving more than 15 years after the date: ${slow} of ${total}. The search for waits and flybys stops there, so faster ones may exist.`, true);
+  if (slow) note(`Trips arriving more than 15 years after the date: ${slow} of ${total}. The search for flybys stops there, so faster ones may exist.`, true);
   const uneven = drawn.pairs.map(({ a, b }) => [a, b, oneWay(a, b), oneWay(b, a)]).filter(r => r[2] != null && r[3] != null)
     .sort((r, s) => Math.abs(Math.log(s[2] / s[3])) - Math.abs(Math.log(r[2] / r[3])))[0];
   note("A map distance is the same both ways, so it aims for the mean of the two directions."
@@ -415,8 +415,9 @@ function fromAddress() {
 
 try {
   catalog = await getJSON("/api/catalog");
-  names = Object.fromEntries(catalog.bodies.map(b => [b.id, b.name]));
-  ids = catalog.bodies.map(b => b.id);
+  const major = catalog.bodies.filter(b => b.major);    // all bodies would mean hundreds of trips
+  names = Object.fromEntries(major.map(b => [b.id, b.name]));
+  ids = major.map(b => b.id);
   [$("date").min, $("date").max] = catalog.limits.date;
   for (const [id, k] of Object.entries(FIELDS)) fitSlider($(id + "-slide"), catalog.limits[k]);
   fromAddress();

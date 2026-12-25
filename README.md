@@ -20,7 +20,7 @@ Then open http://localhost:8000. The address bar holds the current trip, so it c
 
 ## Draw the travel-time map
 
-http://localhost:8000/times.html solves all 72 trips between the nine bodies, then draws them on
+http://localhost:8000/times.html solves all 72 trips between the planets and Pluto, then draws them on
 a plane so that distances match travel times as well as a flat map can. Budgets of 1,000 km/s and
 up take about a minute on four cores. Lower ones take several.
 
