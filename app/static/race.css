@@ -1,0 +1,51 @@
+/* Drive race; style.css has the shared layout.  A ship keeps its colour while it is in the race. */
+:root { --ship-1: #257de0; --ship-2: #f47230; --ship-3: #00b894; --ship-4: #f2a600; --ship-5: #ee7fac; --ship-6: #008a17; }
+@media (prefers-color-scheme: dark) {
+  :root { --ship-1: #338ced; --ship-2: #e76624; --ship-3: #00a888; --ship-4: #d28e05; --ship-5: #e24d8b; --ship-6: #0aac23; }
+}
+.chip { display: inline-block; width: 11px; height: 11px; border-radius: 3px; background: var(--ship); flex: none; }
+
+#ships { display: flex; flex-direction: column; gap: 12px; }
+.ship-card { border-left: 4px solid var(--ship); padding-left: 10px; }
+.pick { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+#controls .pick select { margin: 0; }
+.pick button { padding: 5px 10px; min-height: 36px; }
+.ship-card p { margin: 5px 0 0; font-size: 12.5px; color: var(--soft); }
+.ship-card p.warn { color: var(--ink); }
+.ship-card details { font-size: 13px; margin-top: 3px; }
+.ship-card summary { cursor: pointer; color: var(--coast); }
+.ship-card .slider { margin-top: 6px; }
+.ship-card .number { display: grid; grid-template-columns: 88px 20px; gap: 6px; align-items: center; }
+
+#timebox .chartbar label { margin-left: auto; font-size: 13.5px; color: var(--soft); }
+#timebox .chartbar select { color: var(--ink); padding: 3px 6px; min-height: 34px; }
+.chartbar #play { margin-left: 0; }
+#lanes { display: grid; grid-template-columns: fit-content(30%) minmax(60px, 1fr) 190px; gap: 7px 12px; align-items: center; font-size: 13.5px; margin: 6px 0 4px; }
+.lane { display: contents; }
+.lane .name { display: flex; gap: 7px; align-items: center; min-width: 0; }
+.lane .name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.track { height: 10px; border-radius: 4px; background: var(--press); overflow: hidden; }
+.track i { display: block; height: 100%; width: 0; border-radius: 0 4px 4px 0; background: var(--ship); }
+.lane .now { color: var(--soft); font-variant-numeric: tabular-nums; }
+.lane.arrived .now { color: var(--ink); font-weight: 600; }
+#timebox #time { margin: 0; width: 100%; }
+#marks { position: relative; height: 12px; margin: 0 8px; }     /* the thumb's middle stops 8px short of each end */
+#marks i { position: absolute; top: 0; width: 4px; height: 10px; margin-left: -2px; border-radius: 0 0 2px 2px; background: var(--ship); }
+
+#answer .big { font-size: 26px; }
+#order { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+#order li { border-top: 1px solid var(--line); padding: 9px 0; display: grid; grid-template-columns: 11px minmax(0, 1fr) auto; gap: 1px 8px; align-items: baseline; }
+#order b { font-weight: 600; }
+#order .time { font-variant-numeric: tabular-nums; }
+#order small, #order a { grid-column: 2 / -1; font-size: 13px; color: var(--soft); font-variant-numeric: tabular-nums; }
+#order a { color: var(--coast); justify-self: start; }
+#order .warn { color: var(--ink); border-left: 3px solid var(--burn); padding-left: 8px; margin: 3px 0; }
+
+@media (max-width: 720px) {
+  #lanes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3px 10px; }
+  .lane .track { grid-column: 1 / -1; order: 0; margin-bottom: 6px; }
+  .lane .now { text-align: right; }
+  .lane .name { grid-column: 1; } .lane .now { grid-column: 2; }
+  .lane { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+  .lane .track { grid-row: 2; }
+}

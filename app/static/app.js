@@ -1,12 +1,13 @@
 import { findLowest, safeArrival } from "./arrive.js";
-import { add, duration, getJSON, lines, num } from "./common.js";
+import { abilities, add, duration, getJSON, lines, num } from "./common.js";
 import { DRIVES, GROUPS } from "./drives.js";
 import { SkyMap, locate } from "./map.js";
+import { OnboardPanel } from "./onboard.js";
 import { fitSlider } from "./sliders.js";
 
 const $ = id => document.getElementById(id);
 const DAY_MS = 86400000, C_KM_S = 299792.458;
-const map = new SkyMap($("map"));
+const map = new SkyMap($("map")), crew = new OnboardPanel($("onboard"));
 let catalog, names, major, orbits, eph;
 let query, trips = [], shown = null, picked = false, day = 0, playing = 0, request = null;
 
@@ -45,16 +46,10 @@ const GOALS = {
   ratio: { ship: true, menu: "Least propellant by a date", lowest: "least propellant", any: "propellant load", show: x => `${exact(x)} : 1` },
 };
 const SLIDERS = ["dv", "accel", "ratio"];
-const G0 = 9.80665;
 const byShip = () => $("mode").value === "ship";
 const typed = id => parseFloat($(id).value.replace(/,/g, ""));
 const exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 });
 
-/** What a ship can do: exhaust speed and delta-v in km/s, acceleration at start and end in g. */
-function abilities(s) {
-  const ve = s.isp_s * G0 / 1000, end = s.thrust_n / (s.dry_t * 1000 * G0);
-  return { ve, dv: ve * Math.log1p(s.propellant_ratio), start: end / (1 + s.propellant_ratio), end };
-}
 const budget = q => q.ship ? abilities(q.ship).dv : q.dv_km_s;
 
 /** The request with one input set to x. */
@@ -242,6 +237,7 @@ async function solve(q) {
   history.replaceState(null, "", "#" + address(q));
   const { date, dv_km_s, accel_g, may_wait } = q;
   $("to-times").href = "times.html#" + new URLSearchParams({ date, dv_km_s, accel_g, may_wait });
+  $("to-race").href = "race.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, may_wait });
   $("to-launch").href = "launch.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, ...(accel_g && { accel_g }) });
   $("to-reach").href = "reach.html" + location.hash;
   $("results").classList.add("stale");
@@ -294,8 +290,10 @@ function show(trip) {
   day = trip ? trip.depart_day : 0;
   stop();
   map.scene = { orbits, eph, trip, day, names, major, origin: query.origin, destination: query.destination };
+  crew.load(trip, eph, query.origin, query.destination);
   map.fit();
   $("timebox").hidden = !trip;
+  showOnboard();
   $("time").max = trip ? trip.arrive_day : 1;
   results();
   chart();
@@ -441,6 +439,11 @@ function moveCursor() {
 
 // ---- time ----
 
+function showOnboard() {
+  $("onboard").hidden = !shown || $("board").getAttribute("aria-pressed") !== "true";
+  crew.draw(day);
+}
+
 function setDay(d) {
   day = d;
   if (!map.scene) return;
@@ -448,6 +451,7 @@ function setDay(d) {
   map.draw();
   $("time").value = d;
   moveCursor();
+  crew.draw(d);
   const box = $("readout");
   box.replaceChildren();
   if (!shown) return;
@@ -524,6 +528,10 @@ function listen() {
     map.tilted = !map.tilted;
     $("tilt").setAttribute("aria-pressed", map.tilted);
     map.fit();
+  };
+  $("board").onclick = () => {
+    $("board").setAttribute("aria-pressed", $("board").getAttribute("aria-pressed") !== "true");
+    showOnboard();
   };
   $("play").onclick = () => playing ? stop() : play();
   $("time").addEventListener("input", () => { stop(); setDay(+$("time").value); });

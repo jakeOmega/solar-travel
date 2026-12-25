@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solar System drive race</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='5' fill='%23d9a400'/><ellipse cx='16' cy='16' rx='14' ry='9' fill='none' stroke='%232a6fdb' stroke-width='2.5'/></svg>">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="race.css">
+</head>
+<body>
+<form id="controls" aria-label="Race">
+  <h1>Solar System drive race</h1>
+  <a id="to-planner" href="./">Plan a single trip</a>
+  <div class="route">
+    <label>From <select id="origin"></select></label>
+    <button type="button" id="swap" aria-label="Swap origin and destination" title="Swap">⇄</button>
+    <label>To <select id="destination"></select></label>
+  </div>
+  <label>Date <input type="date" id="date" required></label>
+  <label class="check"><input type="checkbox" id="may-wait"> Each ship may wait if that arrives sooner</label>
+  <div class="slider">
+    <label for="ratio">Propellant to payload, all ships</label>
+    <span class="number"><input id="ratio" inputmode="decimal" autocomplete="off"> : 1</span>
+    <input type="range" id="ratio-slide" aria-label="Propellant to payload ratio for all ships, logarithmic">
+    <div class="ends" aria-hidden="true"></div>
+  </div>
+  <div id="ships" role="group" aria-label="Ships"></div>
+  <button type="button" id="add-ship">Add a ship</button>
+  <p id="status" role="status"></p>
+</form>
+
+<main>
+  <section id="mapbox" aria-label="Map">
+    <canvas id="map" role="img" aria-label="Map of the race"></canvas>
+    <div id="readout"></div>
+    <div class="maptools">
+      <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+      <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+      <button type="button" id="fit">Fit race</button>
+      <button type="button" id="tilt" aria-pressed="false">Tilt</button>
+    </div>
+  </section>
+  <section id="timebox" aria-label="Race">
+    <div class="chartbar">
+      <h2>Share of each ship's route flown</h2>
+      <label>Clock <select id="clock">
+        <option value="">Speeds up as it goes</option>
+        <option value="steady">Steady</option>
+      </select></label>
+      <button type="button" id="play">Play</button>
+    </div>
+    <div id="lanes"></div>
+    <input type="range" id="time" min="0" max="1" step="any" value="0" aria-label="Time in the race">
+    <div id="marks" aria-hidden="true"></div>
+  </section>
+</main>
+
+<aside id="results" aria-label="Finishing order">
+  <div id="answer"></div>
+  <ol id="order"></ol>
+  <div id="notes"></div>
+</aside>
+<script type="module" src="race.js"></script>
+</body>
+</html>
