@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { dateRun } from "./static/film.js";
 import { fit, motion } from "./static/fit.js";
-import { jumps, sequence, useLaterTrips } from "./static/series.js";
+import { around, jumps, sequence, useLaterTrips } from "./static/series.js";
 
 const gap = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
 const ids = [..."abcdefgh"];
@@ -65,6 +65,24 @@ const tests = {
       }, 0);
       assert(moves(maps.map(m => m.map.at)) <= moves(alone) * 1.001, `${moves(maps.map(m => m.map.at))} against ${moves(alone)}`);
     }
+  },
+  async "the chosen body is held still, and the others turn around it only when they must"() {
+    const ks = [0, 1, 2, 3, 4, 5];
+    const maps = (await sequence(ids, ks.map(k => times(moving(k))), ks.map(() => id => spots[id]), "days")).map(m => m.map);
+    for (const id of ids) {
+      const held = around(maps, id);
+      held.forEach((m, k) => {
+        assert.deepEqual(m.at[id], [0, 0]);
+        for (const p of m.pairs) assert(Math.abs(gap(m.at[p.a], m.at[p.b]) - p.d) < 1e-6);          // still the same map
+        // around a body that holds still, so do the others, and b moves as it really does
+        if (k && id !== "b") for (const o of ids) assert(Math.abs(gap(m.at[o], held[k - 1].at[o]) - (o === "b" ? Math.hypot(1.5, 1) : 0)) < 0.1, `${id} ${o}`);
+      });
+    }
+    // a map without the body, then with it again
+    const gone = maps.map((m, k) => { const at = { ...m.at }; if (k === 2) delete at.c; return { ...m, at }; }), held = around(gone, "c");
+    assert(!held[2].at.c);
+    for (const id of ids) if (id !== "b") assert(gap(held[1].at[id], held[3].at[id]) < 0.1);
+    assert.deepEqual(held[3].at.c, [0, 0]);
   },
   async "a body with no trips for a while leaves the map and comes back"() {
     const t = times(id => spots[id]), without = (a, b) => (a === "c" || b === "c" ? null : t(a, b));

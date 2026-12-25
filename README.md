@@ -60,8 +60,8 @@ Sun, the planets and Pluto. This takes seconds, or minutes with the Python versi
 plays the maps in order. With ten bodies each date takes one to three seconds on a four-core computer at
 100 km/s and up, and longer on smaller budgets. A year at one map every 10 days is 37 dates.
 
-- No body is pinned. Each map is turned and mirrored to sit as close as it can to the one before, so a
-  body moves only when travel times change.
+- The selected body stays in the middle. Each map is turned and mirrored around it to match the one
+  before, so other bodies move only when travel times change. Click another body to center on that.
 - A launch window that closes can lengthen a trip overnight. These jumps are marked in purple on the map
   and under the slider, and the biggest are listed on the right. A jump is a change of over 10% from one
   date to the next that is also at least five times what is usual for that trip.
