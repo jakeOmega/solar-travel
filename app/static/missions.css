@@ -1,0 +1,20 @@
+/* The real craft is orange and the solver's ship blue, everywhere on this page. */
+:root { --real: var(--burn); --solver: var(--coast); }
+#missions { display: flex; flex-direction: column; gap: 6px; }
+#missions button { display: grid; grid-template-columns: 1fr auto; gap: 0 10px; text-align: left; padding: 7px 11px; }
+#missions button[aria-pressed=true] { border-color: var(--coast); }
+#missions span + span { font-variant-numeric: tabular-nums; }
+#missions small { grid-column: 1 / -1; color: var(--soft); font-size: 12.5px; }
+.legend .real { height: 5px; background: var(--real); } .legend .solver { height: 2px; background: var(--solver); }
+table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+th { font-weight: 400; color: var(--soft); text-align: left; padding: 4px 8px 4px 0; vertical-align: top; }
+td { white-space: nowrap; }
+tr.wrap td { white-space: normal; }
+#cost .hint { margin-top: 8px; }
+td, thead th + th { text-align: right; padding: 4px 0 4px 8px; vertical-align: top; }
+thead th, tr.total > * { border-top: 1px solid var(--line); }
+thead th { border: 0; font-size: 13px; }
+tr.total > * { color: var(--ink); font-weight: 600; }
+#log button { padding-left: 14px; box-shadow: inset 3px 0 var(--mark); margin-top: 1px; }
+#results a { color: var(--coast); font-size: 13.5px; }
+#answer a { display: inline-block; margin-top: 10px; }

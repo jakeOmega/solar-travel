@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Real missions against the solver</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='5' fill='%23d9a400'/><ellipse cx='16' cy='16' rx='14' ry='9' fill='none' stroke='%232a6fdb' stroke-width='2.5'/></svg>">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="missions.css">
+</head>
+<body>
+<nav id="controls" aria-label="Missions">
+  <h1>Real missions against the solver</h1>
+  <a href="./">Plan your own trip</a>
+  <p class="hint">Each ship gets what the real trip would have cost if the craft had stopped at its destination. It can leave from the launch date on, at up to 3 g.</p>
+  <div id="missions"></div>
+  <p id="status" role="status"></p>
+</nav>
+
+<main>
+  <section id="mapbox" aria-label="Map">
+    <canvas id="map" role="img" aria-label="Map of the real path and the solver's path"></canvas>
+    <div id="readout"></div>
+    <div class="maptools">
+      <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+      <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+      <button type="button" id="fit">Fit trips</button>
+      <button type="button" id="tilt" aria-pressed="false">Tilt</button>
+    </div>
+  </section>
+  <section id="timebox" aria-label="Speeds during the trips">
+    <div class="chartbar">
+      <h2>Speed relative to the Sun, km/s</h2>
+      <div class="legend"><span><i class="real"></i><span id="real-name"></span></span><span><i class="solver"></i>Solver's ship</span></div>
+      <button type="button" id="play">Play</button>
+    </div>
+    <svg id="chart" aria-hidden="true"></svg>
+    <input type="range" id="time" min="0" max="1" step="any" value="0" aria-label="Time since launch">
+  </section>
+</main>
+
+<aside id="results" aria-label="Comparison">
+  <div id="answer"></div>
+  <div id="cost"></div>
+  <div id="log"></div>
+  <div id="checks"></div>
+  <div id="notes"></div>
+</aside>
+<script type="module" src="missions.js"></script>
+</body>
+</html>
