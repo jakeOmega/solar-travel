@@ -56,6 +56,29 @@ least propellant that arrives by the end of a date. The page does this by solvin
 many minutes with the Python version. Slow trips are not always solved to the best answer, so it checks a range of
 values below each answer instead of only closing in on one.
 
+## Race drives side by side
+
+http://localhost:8000/race.html sends up to six drives on the same trip and plays them together. Each ship
+starts with its drive's own usual mass, so change the ships to compare engines pushing equal payloads.
+
+- Finishing order counts from the date, so a ship that waits for a launch window loses that time.
+- The clock normally speeds up as it goes. On a steady clock a fusion ship that takes days would be over in
+  an instant next to a nuclear thermal one that takes years. "Steady" turns that off.
+
+## See launch windows
+
+http://localhost:8000/launch.html colors every departure date and delta-v budget by travel time, so windows
+show up as they open and close. The first view takes a second or two, and all 4,800 trips about 45 seconds
+on a four-core computer. The Python version takes hours to finish, though the coarse view comes sooner.
+
+- Click a spot to see that trip, then open it in the planner. The line below the chart is the row under the
+  pointer, and the best departure dates for the chosen budget are listed on the right.
+- Each trip leaves on its date, direct or with one extra burn on the way. Flybys are not searched, though
+  on small budgets they can win.
+- The range of budgets and years is set to suit the route, until you type your own.
+- A ship can leave fuel unused. Where the search did worse with a larger budget, the chart uses the trip for a
+  smaller one, and says so when you click it.
+
 ## See what a ship can reach
 
 http://localhost:8000/reach.html takes a ship, a starting body and a date, and finds the earliest arrival at
@@ -119,6 +142,8 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     node app/test_arrive.mjs
     node app/test_series.mjs
     node app/test_onboard.mjs
+    node app/test_course.mjs
+    node app/test_windows.mjs
     node app/test_reach.mjs
     .venv/bin/python -m pip install scipy
     .venv/bin/python prototype/test_solver.py

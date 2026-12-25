@@ -88,6 +88,8 @@ five at a time: 90 to start with, and 462 for every body. Its
 animation sends them again for each date. Keeping recent replies in memory makes a
 reload instant.
 
+The launch window chart (`launch.html`) sends up to 4,800 of these with `may_wait` false, five at a time.
+
 ### Trip
 
 | Field | Meaning |
