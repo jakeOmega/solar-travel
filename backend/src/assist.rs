@@ -1,31 +1,48 @@
 //! Low delta-v search: departure windows, planetary flybys and burns on the way.
 //!
 //! The method is the one in prototype/assist.py: impulsive patched conics.  A route is a list of
-//! bodies, and the search is a shortest path over (leave body k at date i, reach body k+1 at date j).
-//! A leg fixes the arrival velocity, so this is exact on the date grid for any number of flybys.
+//! bodies with a date at each.  This file prices routes and searches the ones without flybys; flybys.rs
+//! searches the rest and polish.rs refines them.
 use crate::bodies::{facts, Pull, Sky, AU, DAY, MU_SUN};
-use crate::lambert::{lambert, min_sun_distance, POLE};
+use crate::lambert::{closest, lambert, lambert_turns, min_sun_distance, Turns, POLE};
 use crate::stop::Stop;
 use crate::vector::{geomspace, linspace, vec3, Vec3};
 
+impl Search<'_> {
+    /// Acceleration for `bend`.  `home` marks a ship that has only been near the body it left.  Leaving is paid for
+    /// far from that body, and falling back to burn deep in its gravity would get round that.
+    pub fn pull_accel(&self, home: bool) -> f64 {
+        if home { 0.0 } else { self.accel }
+    }
+}
+
 /// The cost of a trip that can't be flown.
-const NEVER: f64 = 1e9;
+pub const NEVER: f64 = 1e9;
 
 /// A burn away from any body.
 #[derive(Clone, Copy)]
 pub struct Burn {
+    /// It comes between this stop of the route and the next.
+    pub leg: usize,
     pub t: f64,
     pub place: Vec3,
 }
 
-/// A trip as its dates at each body of its route, with at most one burn on the way.
+/// A trip as its dates at each body of its route, with at most one burn between each two.
 #[derive(Clone)]
 pub struct Plan {
     pub dates: Vec<f64>,
-    pub burn: Option<Burn>,
+    /// In the order they are made
+    pub burns: Vec<Burn>,
+    /// Turns round the Sun on each leg.  Those with a burn, and any not listed, take under one.
+    pub turns: Vec<Turns>,
 }
 
 impl Plan {
+    pub fn simple(dates: Vec<f64>, burn: Option<Burn>) -> Plan {
+        Plan { dates, burns: burn.into_iter().collect(), turns: Vec::new() }
+    }
+
     pub fn arrive(&self) -> f64 {
         self.dates[self.dates.len() - 1]
     }
@@ -43,6 +60,8 @@ pub struct Part {
     pub dv: f64,
     /// Closest approach of a flyby, m from the centre
     pub periapsis: Option<f64>,
+    /// Turns round the Sun before the next stop
+    pub turns: Turns,
 }
 
 /// What a search is about, apart from its route.
@@ -51,190 +70,152 @@ pub struct Search<'a> {
     pub sky: &'a Sky,
     pub stop: &'a Stop,
     pub budget: f64,
+    /// Acceleration at departure, m/s^2.  Burns are instant except that a weak engine can't use a flyby's gravity.
+    pub accel: f64,
     /// Nothing leaves before this.
     pub earliest: f64,
     /// Keep-out distance from the Sun, AU
     pub sun_min: f64,
 }
 
-/// Delta-v to turn incoming excess velocity a into outgoing b, given their sizes, and the flyby radius.
-fn flyby_cost(a: Vec3, na: f64, b: Vec3, nb: f64, pull: Pull, exact: bool) -> (f64, f64) {
+/// A flyby whose size of burn and turn beyond the planet's reach are still apart.
+#[derive(Clone, Copy)]
+pub struct Bend {
+    /// Delta-v for the change in speed
+    pub gain: f64,
+    /// Turn still missing at the lowest safe flyby, radians; negative if there is some to spare
+    pub short: f64,
+    pub periapsis: f64,
+}
+
+/// The flyby that turns incoming excess velocity a into outgoing b, given their sizes.
+///
+/// A burn deep in a planet's gravity changes the speed far away by more than its own size.  Only what `accel` gives
+/// while the ship is that near counts so, and the rest is priced far away.
+pub fn bend(a: Vec3, na: f64, b: Vec3, nb: f64, pull: Pull, accel: f64, exact: bool) -> Bend {
     let Pull { mu, lowest } = pull;
     let turn = (a.dot(b) / (na * nb)).clamp(-1.0, 1.0).acos();
     let most = |r: f64| (1.0 / (1.0 + r * na * na / mu)).asin() + (1.0 / (1.0 + r * nb * nb / mu)).asin();
-    let limit = most(lowest);
-    if turn > limit {
-        // the planet can't supply all of the turn
-        let push = (na * na + nb * nb - 2.0 * na * nb * (turn - limit).cos()).max(0.0).sqrt();
-        return (push, lowest);
-    }
-    // periapsis from the mean speed; exact for an unpowered flyby
-    let mut r = mu / (na * nb) * (1.0 / (turn.max(1e-6) / 2.0).sin() - 1.0);
-    if exact {
-        let (mut low, mut high) = (lowest, (r * 10.0).max(10.0 * lowest));
-        for _ in 0..60 {
-            let mid = (low * high).sqrt();
-            if most(mid) > turn { low = mid } else { high = mid }
+    let short = turn - most(lowest);
+    let mut r = lowest;
+    if short < 0.0 {
+        // periapsis from the mean speed; exact for an unpowered flyby
+        r = mu / (na * nb) * (1.0 / (turn.max(1e-6) / 2.0).sin() - 1.0);
+        if exact {
+            let (mut low, mut high) = (lowest, (r * 10.0).max(10.0 * lowest));
+            for _ in 0..60 {
+                let mid = (low * high).sqrt();
+                if most(mid) > turn { low = mid } else { high = mid }
+            }
+            r = (low * high).sqrt();
         }
-        r = (low * high).sqrt();
+        r = r.max(lowest);
     }
-    let r = r.max(lowest);
-    let burn = ((na * na + 2.0 * mu / r).sqrt() - (nb * nb + 2.0 * mu / r).sqrt()).abs();
-    (burn, r)
+    let fall = 2.0 * mu / r;
+    let deep = (na * na + fall).sqrt();
+    let change = (nb * nb + fall).sqrt() - deep;
+    let most = accel * 2.0 * r / deep;
+    let mut gain = change.abs();
+    if gain > most {
+        let reached = deep + change.clamp(-most, most);
+        gain = most + (nb - (reached * reached - fall).max(0.0).sqrt()).abs();
+    }
+    Bend { gain, short, periapsis: r }
 }
 
-/// An arc between two dates, as excess velocities at its ends.
-#[derive(Clone, Copy)]
-struct Leg {
-    out: Vec3,
-    out_size: f64,
-    into: Vec3,
-    into_size: f64,
+/// Delta-v of a flyby: a burn at closest approach, and another far away for any turn that is missing,
+/// or one far away for both.
+pub fn flyby_cost(a: Vec3, na: f64, b: Vec3, nb: f64, bend: &Bend) -> f64 {
+    if bend.short <= 0.0 || a == b {
+        return bend.gain;
+    }
+    let both = (na * na + nb * nb - 2.0 * na * nb * bend.short.cos()).max(0.0).sqrt();
+    both.min(bend.gain + 2.0 * na.min(nb) * (0.5 * bend.short).sin())
 }
 
-/// Cheapest cost by arrival date, with the dates that give it.  grids[k]: when route[k] may be visited.
+/// Cheapest cost by arrival date for a coast from one body to another, with the best departure.
 /// Costs above `limit` are left infinite.  None if asked to stop.
-fn search(on: &Search, route: &[usize], grids: &[Vec<f64>], limit: f64) -> Option<Vec<(f64, Vec<f64>)>> {
-    let ends = |k: usize| -> Vec<(Vec3, Vec3)> { grids[k].iter().map(|&t| on.sky.state(route[k], t)).collect() };
-    // best[i][j]: cheapest way to arrive at date j having left the body before at date i
-    let mut best: Vec<Vec<f64>> = Vec::new();
-    let mut legs: Vec<Vec<Option<Leg>>> = Vec::new();
-    let mut back: Vec<Vec<Vec<usize>>> = Vec::new();
-    let mut from = ends(0);
-    for k in 0..route.len() - 1 {
-        let to = ends(k + 1);
-        let mut next: Vec<Vec<Option<Leg>>> = Vec::with_capacity(from.len());
-        for (i, &(r1, v1)) in from.iter().enumerate() {
-            if on.stop.asked() {
-                return None;
-            }
-            next.push(to.iter().enumerate().map(|(j, &(r2, v2))| {
-                let tof = grids[k + 1][j] - grids[k][i];
-                if !(tof > 5.0 * DAY) {
-                    return None;
-                }
-                let (a, b) = lambert(r1, r2, tof, MU_SUN, false)?;
-                if !(min_sun_distance(r1, a, r2, b, MU_SUN) > on.sun_min * AU) {
-                    return None;
-                }
-                let (out, into) = (a - v1, b - v2);
-                Some(Leg { out, out_size: out.norm(), into, into_size: into.norm() })
-            }).collect());
+fn search(on: &Search, ends: (usize, usize), leave: &[f64], arrive: &[f64], limit: f64) -> Option<Vec<(f64, f64)>> {
+    let to: Vec<(Vec3, Vec3)> = arrive.iter().map(|&t| on.sky.state(ends.1, t)).collect();
+    let mut best = vec![(f64::INFINITY, 0.0); arrive.len()];
+    for &start in leave {
+        if on.stop.asked() {
+            return None;
         }
-        if k == 0 {
-            best = next.iter().map(|row| row.iter().map(|leg| match leg {
-                Some(leg) if leg.out_size <= limit => leg.out_size,
-                _ => f64::INFINITY,
-            }).collect()).collect();
-        } else {
-            let mut cost = vec![vec![f64::INFINITY; to.len()]; from.len()];
-            let mut source = vec![vec![0; to.len()]; from.len()];
-            for j in 0..from.len() {
-                if on.stop.asked() {
-                    return None;
-                }
-                for (i, row) in legs.iter().enumerate() {
-                    let (so_far, Some(before)) = (best[i][j], row[j]) else { continue };
-                    if !so_far.is_finite() {
-                        continue;
-                    }
-                    for (l, after) in next[j].iter().enumerate() {
-                        let Some(after) = after else { continue };
-                        // a flyby costs at least the difference of the two speeds at its lowest point
-                        let turn = flyby_cost(before.into, before.into_size, after.out, after.out_size, facts(route[k]).pull, false).0;
-                        let total = so_far + turn;
-                        if total < cost[j][l] && total <= limit {
-                            cost[j][l] = total;
-                            source[j][l] = i;
-                        }
-                    }
-                }
+        let (r1, v1) = on.sky.state(ends.0, start);
+        for ((&end, &(r2, v2)), best) in arrive.iter().zip(&to).zip(best.iter_mut()) {
+            if !(end - start > 5.0 * DAY) {
+                continue;
             }
-            best = cost;
-            back.push(source);
+            let Some((a, b)) = lambert(r1, r2, end - start, MU_SUN, false) else { continue };
+            let out = (a - v1).norm();
+            let total = out + (b - v2).norm();
+            if out <= limit && total < best.0 && min_sun_distance(r1, a, r2, b, MU_SUN) > on.sun_min * AU {
+                *best = (total, start);
+            }
         }
-        legs = next;
-        from = to;
     }
-    let last = grids.len() - 1;
-    Some((0..grids[last].len()).map(|j| {
-        let (mut least, mut at) = (f64::INFINITY, 0);
-        for (i, row) in legs.iter().enumerate() {
-            let Some(leg) = row[j] else { continue };
-            let total = best[i][j] + leg.into_size;
-            if total < least {
-                (least, at) = (total, i);
-            }
-        }
-        let mut dates = vec![0.0; grids.len()];
-        dates[last] = grids[last][j];
-        let (mut after, mut here) = (j, at);
-        for k in (0..last).rev() {
-            dates[k] = grids[k][here];
-            if k > 0 {
-                let before = back[k - 1][here][after];
-                (after, here) = (here, before);
-            }
-        }
-        (least, dates)
-    }).collect())
+    Some(best)
 }
 
 /// Costs one fully specified trip, showing each stop to `keep`.  NEVER if it can't be flown.
 pub fn route_cost(on: &Search, route: &[usize], plan: &Plan, mut keep: impl FnMut(Part)) -> f64 {
-    let count = route.len() + if plan.burn.is_some() { 1 } else { 0 };
-    // the burn comes on the first leg
-    let node = |i: usize| -> (f64, Option<usize>) {
-        match plan.burn {
-            Some(burn) if i == 1 => (burn.t, None),
-            Some(_) if i > 1 => (plan.dates[i - 1], Some(route[i - 1])),
-            _ => (plan.dates[i], Some(route[i])),
-        }
-    };
-    for i in 1..count {
-        if !(node(i).0 - node(i - 1).0 >= 0.05 * DAY) {
-            return NEVER;
-        }
-    }
-    let place = |i: usize| -> (Vec3, Vec3) {
-        match (node(i), plan.burn) {
-            ((t, Some(body)), _) => on.sky.state(body, t),
-            (_, Some(burn)) => (burn.place, Vec3::ZERO),
-            _ => (Vec3::ZERO, Vec3::ZERO),
-        }
-    };
+    price(on, route, plan, |part, a, b, bend| {
+        let mut part = part;
+        part.dv = match bend {
+            Some(bend) => flyby_cost(a, a.norm(), b, b.norm(), bend),
+            None => (b - a).norm(),
+        };
+        keep(part);
+        part.dv
+    })
+}
+
+/// Adds up what `cost` makes of each stop: the change from one velocity to another, and the bend if it is a flyby.
+pub fn price(on: &Search, route: &[usize], plan: &Plan, mut cost: impl FnMut(Part, Vec3, Vec3, Option<&Bend>) -> f64) -> f64 {
     let mut total = 0.0;
     let mut arriving = Vec3::ZERO;
-    let (mut r, mut v) = place(0);
-    for i in 0..count {
-        let (t, body) = node(i);
-        let mut leaving = Vec3::ZERO;
-        let mut next = (Vec3::ZERO, Vec3::ZERO);
-        let mut coming = Vec3::ZERO;
-        if i + 1 < count {
-            next = place(i + 1);
-            let Some((a, b)) = lambert(r, next.0, node(i + 1).0 - t, MU_SUN, false) else { return NEVER };
-            let sun = min_sun_distance(r, a, next.0, b, MU_SUN) / AU;
-            if sun < on.sun_min {
-                total += 1e6 * (on.sun_min - sun);
-            }
-            (leaving, coming) = (a, b);
+    let last = route.len() - 1;
+    let mut burns = plan.burns.iter().peekable();
+    let (mut r, mut v) = on.sky.state(route[0], plan.dates[0]);
+    let (mut t, mut body, mut at, mut home) = (plan.dates[0], Some(route[0]), 0, true);
+    loop {
+        let mut part = Part { t, body, place: r, speed: v, dv: 0.0, periapsis: None, turns: Turns::default() };
+        if at == last && body.is_some() {
+            total += cost(part, arriving, v, None);
+            break;
         }
-        let (dv, periapsis) = if i == 0 {
-            ((leaving - v).norm(), None)
-        } else if i + 1 == count {
-            ((arriving - v).norm(), None)
-        } else if let Some(body) = body {
-            let (a, b) = (arriving - v, leaving - v);
-            let (dv, r) = flyby_cost(a, a.norm(), b, b.norm(), facts(body).pull, true);
-            (dv, Some(r))
-        } else {
-            ((leaving - arriving).norm(), None)
+        // the next stop: a burn on this leg, or the next body
+        let next = burns.next_if(|b| b.leg == at && body.is_some());
+        let (t2, (r2, v2)) = match next {
+            Some(burn) => (burn.t, (burn.place, Vec3::ZERO)),
+            None => (plan.dates[at + 1], on.sky.state(route[at + 1], plan.dates[at + 1])),
         };
-        total += dv;
-        keep(Part { t, body, place: r, speed: v, dv, periapsis });
+        if !(t2 - t >= 0.05 * DAY) {
+            return NEVER;
+        }
+        if next.is_none() && body.is_some() {
+            part.turns = plan.turns.get(at).copied().unwrap_or_default();
+        }
+        let Some((out, coming)) = lambert_turns(r, r2, t2 - t, MU_SUN, false, part.turns) else { return NEVER };
+        let sun = closest(r, out, r2, coming, MU_SUN, part.turns.full > 0) / AU;
+        if sun < on.sun_min {
+            total += 1e6 * (on.sun_min - sun);
+        }
+        total += match body {
+            Some(_) if at == 0 => cost(part, v, out, None),
+            Some(body) => {
+                let (a, b) = (arriving - v, out - v);
+                home &= body == route[0];
+                let bend = bend(a, a.norm(), b, b.norm(), facts(body).pull, on.pull_accel(home), true);
+                part.periapsis = Some(bend.periapsis);
+                cost(part, a, b, Some(&bend))
+            }
+            None => cost(part, arriving, out, None),
+        };
         arriving = coming;
-        (r, v) = next;
+        (t, r, v) = (t2, r2, v2);
+        body = if next.is_some() { None } else { at += 1; Some(route[at]) };
     }
     if total.is_finite() { total } else { NEVER }
 }
@@ -299,11 +280,12 @@ fn cheapest(on: &Search, route: &[usize], plan: &Plan, leaves_now: bool) -> (Pla
         for k in 0..moving {
             dates[held + k] = z[k] * DAY + on.earliest;
         }
-        let burn = plan.burn.map(|_| Burn {
+        let burn = plan.burns.first().map(|_| Burn {
+            leg: 0,
             t: z[moving] * DAY + on.earliest,
             place: vec3(z[moving + 1], z[moving + 2], z[moving + 3]) * AU,
         });
-        Plan { dates, burn }
+        Plan::simple(dates, burn)
     };
     let f = |z: &[f64]| {
         let p = unpack(z);
@@ -311,7 +293,7 @@ fn cheapest(on: &Search, route: &[usize], plan: &Plan, leaves_now: bool) -> (Pla
     };
     let mut z: Vec<f64> = (0..moving).map(|k| (plan.dates[held + k] - on.earliest) / DAY).collect();
     let mut step = vec![3.0; moving];
-    if let Some(burn) = plan.burn {
+    if let Some(burn) = plan.burns.first() {
         let p = burn.place / AU;
         z.extend_from_slice(&[(burn.t - on.earliest) / DAY, p.x, p.y, p.z]);
         step.extend_from_slice(&[3.0, 0.02, 0.02, 0.02]);
@@ -403,7 +385,7 @@ fn midcourse_grid(on: &Search, origin: usize, destination: usize, horizon: f64) 
                 let Some((a, b)) = lambert(r0, place, days * DAY, MU_SUN, false) else { continue };
                 let cost = (a - v0).norm();
                 if min_sun_distance(r0, a, place, b, MU_SUN) > 0.99 * on.sun_min * AU && cost < 1.05 * on.budget {
-                    burns.push((Burn { t: days * DAY, place }, b, cost));
+                    burns.push((Burn { leg: 0, t: days * DAY, place }, b, cost));
                 }
             }
         }
@@ -441,7 +423,7 @@ pub fn midcourse(on: &Search, origin: usize, destination: usize, horizon: f64, w
     [1.0, 1.05, 1.12, 1.25]
         .into_iter()
         .filter_map(|longer| {
-            let start = Plan { dates: vec![on.earliest, on.earliest + (arrive - on.earliest) * longer], burn: Some(burn) };
+            let start = Plan::simple(vec![on.earliest, on.earliest + (arrive - on.earliest) * longer], Some(burn));
             earliest_arrival(on, &[origin, destination], &start, !wait)
         })
         .min_by(|a, b| a.arrive().total_cmp(&b.arrive()))
@@ -453,16 +435,12 @@ fn dates(start: f64, first: f64, end: f64, step: f64) -> Vec<f64> {
     (0..count).map(|i| start + first + i as f64 * step).collect()
 }
 
-/// Grid search plus refinement for one route, leaving within `window`.  steps: spacing of departures, and of the rest.
-pub fn best_on_route(on: &Search, route: &[usize], window: f64, horizon: f64, steps: (f64, f64)) -> Option<Plan> {
-    let last = route.len() - 1;
-    // each flyby may fall anywhere up to its share of the horizon; arrival anywhere
-    let mut grids = vec![dates(on.earliest, 0.0, window, steps.0)];
-    for k in 1..=last {
-        let top = if k == last { horizon } else { window + (horizon - window) * k as f64 / last as f64 };
-        grids.push(dates(on.earliest, steps.1, top, steps.1));
-    }
-    let found = search(on, route, &grids, on.budget + 400.0)?;
+/// Earliest arrival by waiting for a good date and coasting there, leaving within `window`.
+/// steps: spacing of departures and of arrivals.
+pub fn best_window(on: &Search, route: &[usize; 2], window: f64, horizon: f64, steps: (f64, f64)) -> Option<Plan> {
+    let leave = dates(on.earliest, 0.0, window, steps.0);
+    let arrive = dates(on.earliest, steps.1, horizon, steps.1);
+    let found = search(on, (route[0], route[1]), &leave, &arrive, on.budget + 400.0)?;
     let first: Vec<usize> = (0..found.len()).filter(|&i| found[i].0 <= on.budget + 400.0).collect();
     let sure = first.iter().copied().find(|&i| found[i].0 <= on.budget).or(first.last().copied())?;
     let span: Vec<usize> = first.into_iter().filter(|&i| i <= sure).collect();
@@ -473,7 +451,7 @@ pub fn best_on_route(on: &Search, route: &[usize], window: f64, horizon: f64, st
             continue;
         }
         tried = Some(i);
-        let start = Plan { dates: found[i].1.clone(), burn: None };
+        let start = Plan::simple(vec![found[i].1, arrive[i]], None);
         if let Some(plan) = earliest_arrival(on, route, &start, false) {
             return Some(plan);
         }

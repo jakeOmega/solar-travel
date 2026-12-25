@@ -98,8 +98,8 @@ The launch window chart (`launch.html`) sends up to 4,800 of these with `may_wai
 
 | Field | Meaning |
 |---|---|
-| `kind` | `direct` (leaves on the date), `window` (waits, then direct; `full-thrust` when burns take over 3% of the trip), `midcourse` (extra burn on the way), `flyby` |
-| `via` | Flyby body ids in order |
+| `kind` | `direct` (leaves on the date), `window` (waits, then direct; `full-thrust` when burns take over 3% of the trip), `midcourse` (extra burn on the way), `flyby` (which may also have burns on the way) |
+| `via` | Flyby body ids in order. One may come up more than once |
 | `model` | `full-thrust` (continuous thrust, relativity), `impulsive` (instant burns), `estimate` (fast model only) |
 | `limited_by` | `budget` or `acceleration` (for a `ship`, thrust) |
 | `depart_day`, `arrive_day` | Days after the requested date |

@@ -1,5 +1,5 @@
 // Real missions beside the solver's best trip on the same delta-v.
-import { add, duration, getJSON, lines, num } from "./common.js";
+import { add, duration, getJSON, lines, list, num } from "./common.js";
 import { budget, passed, request, verdict } from "./compare.js";
 import { SkyMap, bodyAt, locate } from "./map.js";
 import { MISSIONS } from "./mission-paths.js";
@@ -12,7 +12,6 @@ let names, major, mission, ships = [], day = 0, end = 1, playing = 0;
 
 const when = (d, m = mission) => new Date(Date.parse(m.date + "T00:00Z") + d * DAY_MS)
   .toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-const list = a => a.length < 3 ? a.join(" and ") : `${a.slice(0, -1).join(", ")} and ${a.at(-1)}`;
 const bodies = ids => list(ids.map(b => names[b]));
 /** A difference in arrival, in years where the trips themselves are. */
 const gap = d => d >= 700 ? `${num(d / 365.25)} years` : duration(d);
@@ -188,7 +187,7 @@ function results(m, trip) {
     solver: () => [`${gap(days)} sooner`, `On the same delta-v, the solver's ship reaches ${to} ahead of ${m.name}.`],
     real: () => [`${gap(days)} later`, `${m.name} beats the solver, which missed this faster trip. The real path fits the same budget.`],
     tie: () => [same ? "The same trip" : "Just as fast", `The solver's ship arrives within ${near(days)} of ${m.name}${same ? ` on the same route${passed(real).length ? `, past ${bodies(passed(real))}` : ""}` : ""}.`],
-    none: () => ["Solver can't match it", `It finds no trip to ${to} within this budget.${passed(real).length > 2 ? ` ${m.name} made ${passed(real).length} flybys, and the solver tries two at most.` : ""}`],
+    none: () => ["Solver can't match it", `It finds no trip to ${to} within this budget.`],
   }[winner]();
   add($("answer"), "p", big, "big");
   add($("answer"), "p", how, "how");

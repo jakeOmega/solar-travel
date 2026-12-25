@@ -1,6 +1,6 @@
 // Grand tour page: picks the bodies, has tour-search.js find the order, and shows the tour.
 import { safeArrival } from "./arrive.js";
-import { add, duration, getJSON, lines, num } from "./common.js";
+import { add, duration, getJSON, lines, list, num } from "./common.js";
 import { SkyMap, bodyAt } from "./map.js";
 import { fitSlider } from "./sliders.js";
 import { Legs, bestOrder, bestShared, inOrder } from "./tour-search.js";
@@ -175,7 +175,6 @@ function join(tour, eph) {
 
 // ---- results ----
 
-const list = a => a.length > 1 ? `${a.slice(0, -1).join(", ")} and ${a.at(-1)}` : a[0];
 
 function results(cut = []) {
   for (const id of ["answer", "log", "notes"]) $(id).replaceChildren();

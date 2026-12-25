@@ -1,5 +1,5 @@
 // Reachability map: finds the earliest arrival at every body for one ship, then shows who is within reach at any time.
-import { add, duration, getJSON, lines, num } from "./common.js";
+import { add, duration, getJSON, lines, list, num } from "./common.js";
 import { DRIVES, GROUPS } from "./drives.js";
 import { SkyMap, bodyAt, locate } from "./map.js";
 import { abilities, marks, soonest, squeeze, timeScale } from "./reachable.js";
@@ -28,7 +28,7 @@ const exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 });
 const tick = d => d < 365 ? duration(d) : `${num(d / 365.25)} year${d < 366 ? "" : "s"}`;
 const fine = () => scale.end < 60;                 // when hours matter
 function how(t) {
-  if (t.kind === "flyby") return `Flies by ${t.via.map(b => names[b]).join(" and ")}`;
+  if (t.kind === "flyby") return `Flies by ${list(t.via.map(b => names[b]))}`;
   if (t.kind === "midcourse") return "Extra burn on the way";
   return "Direct";
 }

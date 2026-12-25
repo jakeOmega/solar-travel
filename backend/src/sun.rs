@@ -106,12 +106,13 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, stop: &Stop, report: &mut dyn Fn
     // and only if the budget is little more than the burn to join the orbit from far away.
     let ample = task.budget > 2.0 * round * (std::f64::consts::SQRT_2 - 1.0);
     let turns = if found.is_none() { 12 } else if ample { 1 } else { 4 };
-    for step in (0..SPOTS).step_by(SPOTS / turns) {
+    for (turn, step) in (0..SPOTS).step_by(SPOTS / turns).enumerate() {
         if stop.asked() {
             return;
         }
         let one = at(first + step);
-        plan_one(sky, &one, wait, soonest, stop, &mut |trip| {
+        // flybys take most of the time, and leave some choice of where to join the orbit
+        plan_one(sky, &one, wait, turn % 4 == 0, soonest, stop, &mut |trip| {
             let (time, lead) = match &trip {
                 Found::Direct(direct) => (length(direct), 0.0),
                 // instant burns flatter a trip by up to its burn time

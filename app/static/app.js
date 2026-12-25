@@ -1,5 +1,5 @@
 import { findLowest, safeArrival } from "./arrive.js";
-import { abilities, add, duration, getJSON, lines, num } from "./common.js";
+import { abilities, add, duration, getJSON, lines, list, num } from "./common.js";
 import { DRIVES, GROUPS } from "./drives.js";
 import { SkyMap, locate } from "./map.js";
 import { OnboardPanel } from "./onboard.js";
@@ -23,7 +23,6 @@ const short = t => {
   const days = t.arrive_day - t.depart_day;
   return days < 0.1 ? "seconds" : days < 30;
 };
-const list = a => a.join(" and ");
 function how(t) {
   if (t.kind === "flyby") return `Flyby of ${list(t.via.map(b => names[b]))}`;
   if (t.kind === "midcourse") return "Extra burn on the way";

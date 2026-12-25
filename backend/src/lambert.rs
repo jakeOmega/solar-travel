@@ -1,4 +1,4 @@
-//! Lambert's problem by Izzo's method (arXiv:1403.2705), zero revolutions, prograde by default.
+//! Lambert's problem by Izzo's method (arXiv:1403.2705), prograde by default.
 use crate::vector::{vec3, Vec3};
 
 pub const POLE: Vec3 = vec3(0.0, -0.397777, 0.917482);
@@ -31,8 +31,21 @@ fn flight_time(x: f64, lam: f64) -> (f64, f64) {
     ((psi / root - x + lam * y) / e, y)
 }
 
+/// How often an arc goes all the way round the Sun.  From one full turn on, two arcs take the same time.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct Turns {
+    pub full: u8,
+    /// Which of the two: the one that comes in from farther out, or falls less far
+    pub second: bool,
+}
+
 /// The arc from r1 to r2 in `tof`: velocities at both ends, or None if there is none.
 pub fn lambert(r1: Vec3, r2: Vec3, tof: f64, mu: f64, retro: bool) -> Option<(Vec3, Vec3)> {
+    lambert_turns(r1, r2, tof, mu, retro, Turns::default())
+}
+
+/// `lambert` for an arc of more than one turn.
+pub fn lambert_turns(r1: Vec3, r2: Vec3, tof: f64, mu: f64, retro: bool, turns: Turns) -> Option<(Vec3, Vec3)> {
     let (n1, n2, chord) = (r1.norm(), r2.norm(), (r2 - r1).norm());
     let s = 0.5 * (n1 + n2 + chord);
     let (i1, i2) = (r1 / n1, r2 / n2);
@@ -51,7 +64,15 @@ pub fn lambert(r1: Vec3, r2: Vec3, tof: f64, mu: f64, retro: bool) -> Option<(Ve
     let (lam3, lam5) = (lam2 * lam, lam2 * lam2 * lam);
     let t00 = lam.clamp(-1.0, 1.0).acos() + lam * (1.0 - lam2).sqrt();
     let t1 = 2.0 / 3.0 * (1.0 - lam3);
-    let mut x = if time >= t00 {
+    let round = turns.full as f64 * std::f64::consts::PI;
+    let mut x = if turns.full > 0 {
+        // the quickest arc of this many turns takes at least this long
+        if time < round {
+            return None;
+        }
+        let share = if turns.second { 8.0 * time / round } else { (round + std::f64::consts::PI) / (8.0 * time) }.powf(2.0 / 3.0);
+        (share - 1.0) / (share + 1.0)
+    } else if time >= t00 {
         (t00 / time).powf(2.0 / 3.0) - 1.0
     } else if time <= t1 {
         2.5 * t1 * (t1 - time) / (time * (1.0 - lam5)) + 1.0
@@ -62,6 +83,7 @@ pub fn lambert(r1: Vec3, r2: Vec3, tof: f64, mu: f64, retro: bool) -> Option<(Ve
         // Householder's method, which converges in 2 to 4 steps
         let (tt, y) = flight_time(x, lam);
         let e = 1.0 - x * x;
+        let tt = if turns.full > 0 { tt + round / (e * e.sqrt()) } else { tt };
         let y3 = y * y * y;
         let d1 = (3.0 * tt * x - 2.0 + 2.0 * lam3 * x / y) / e;
         let d2 = (3.0 * tt + 5.0 * x * d1 + 2.0 * (1.0 - lam2) * lam3 / y3) / e;
@@ -72,11 +94,15 @@ pub fn lambert(r1: Vec3, r2: Vec3, tof: f64, mu: f64, retro: bool) -> Option<(Ve
             break;
         }
         x = (x - dx).max(-0.999999);
+        if turns.full > 0 && x > 0.999 {
+            return None; // these arcs are ellipses
+        }
         if dx.abs() < 1e-14 * x.abs().max(1.0) {
             break;
         }
     }
     let (tt, y) = flight_time(x, lam);
+    let tt = if turns.full > 0 { tt + round / (1.0 - x * x).powf(1.5) } else { tt };
     if !((tt - time).abs() < 1e-8 * time) {
         return None;
     }
@@ -94,6 +120,11 @@ pub fn lambert(r1: Vec3, r2: Vec3, tof: f64, mu: f64, retro: bool) -> Option<(Ve
 
 /// Closest approach to the Sun on the arc from (r1, v1) to (r2, v2), under one revolution.
 pub fn min_sun_distance(r1: Vec3, v1: Vec3, r2: Vec3, v2: Vec3, mu: f64) -> f64 {
+    closest(r1, v1, r2, v2, mu, false)
+}
+
+/// `min_sun_distance`, also for arcs that go all the way round and so pass perihelion anyway.
+pub fn closest(r1: Vec3, v1: Vec3, r2: Vec3, v2: Vec3, mu: f64, round: bool) -> f64 {
     let (n1, n2) = (r1.norm(), r2.norm());
     let h = r1.cross(v1);
     let h2 = h.dot(h);
@@ -103,5 +134,5 @@ pub fn min_sun_distance(r1: Vec3, v1: Vec3, r2: Vec3, v2: Vec3, mu: f64) -> f64 
     let through = d1 < 0.0 && d2 > 0.0;
     // inbound at both ends, or outbound at both ends, but still through perihelion
     let swing = (d1 < 0.0) == (d2 < 0.0) && if d1 > 0.0 { n2 < n1 } else { n2 > n1 };
-    if through || swing { h2 / mu / (1.0 + ecc) } else { n1.min(n2) }
+    if round || through || swing { h2 / mu / (1.0 + ecc) } else { n1.min(n2) }
 }
