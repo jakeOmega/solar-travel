@@ -119,6 +119,40 @@ def test_catalog_and_orbits():
         assert gap < 0.02, (b, gap)
 
 
+def test_sun():
+    c = get("/api/catalog")
+    if "sun_orbit_au" not in c:
+        print("    this backend doesn't offer the Sun")
+        return
+    cases = [dict(Q, origin="earth", destination="sun"), dict(Q, origin="sun", destination="earth"),
+             dict(Q, origin="pluto", destination="sun", dv_km_s=100000), dict(Q, origin="sun", destination="saturn", dv_km_s=60),
+             dict(Q, origin="saturn", destination="sun", date="1979-11-10", dv_km_s=45, accel_g=7)]
+    for q in cases:
+        ts = solve(q)
+        assert ts, q
+        for t in ts:
+            i, end = (0, "depart") if q["origin"] == "sun" else (-1, "arrive")
+            pos, day = np.array(t["path"]["pos"]), t["path"]["day"]
+            assert abs(np.linalg.norm(pos[i]) - c["sun_orbit_au"]) < 1e-4 and t["events"][i]["body"] == "sun"
+            assert t["events"][i]["type"] == end and not t["inside_sun_limit"]
+            # moving with the orbit: circular speed there is 94.2 km/s
+            assert abs(t["path"]["speed_km_s"][i] - (887.1 / c["sun_orbit_au"])**0.5) < 0.2
+            other = q["destination"] if i == 0 else q["origin"]
+            eph = get("/api/ephemeris?date=%s&days=%r" % (q["date"], t["arrive_day"] + 1))
+            assert np.linalg.norm(pos[-1 - i] - body_at(eph, other, day[-1 - i])) < 1e-3
+            assert t["dv_used_km_s"] <= q["dv_km_s"] * (1 + 1e-6)
+    a, b = (solve(q)[0]["arrive_day"] for q in cases[:2])
+    assert abs(a - 3.19) < 0.01 and abs(b - 3.19) < 0.01
+    # joining the orbit costs more than this however the ship gets there
+    assert solve(dict(Q, destination="sun", dv_km_s=25)) == []
+    try:
+        solve(dict(Q, origin="sun", destination="sun"))
+    except urllib.error.HTTPError as e:
+        assert e.code == 400
+    else:
+        raise AssertionError("accepted the Sun twice")
+
+
 def test_bad_requests():
     for bad in (dict(Q, origin="moon"), dict(Q, destination="earth"), dict(Q, date="2026-02-30"),
                 dict(Q, dv_km_s="fast"), dict(Q, accel_g=0), dict(Q, dv_km_s=1.1e6), dict(Q, accel_g=1.1e5), dict(Q, may_wait="no"), [], dict(Q, date="1800-01-01")):

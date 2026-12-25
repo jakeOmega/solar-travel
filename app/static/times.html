@@ -26,6 +26,17 @@
     <div class="ends" aria-hidden="true"></div>
   </div>
   <label class="check"><input type="checkbox" id="may-wait"> Wait at the origin if that arrives sooner</label>
+  <div>
+    <p id="status" role="status"></p>
+    <progress id="progress" max="1" value="0" aria-label="Trips solved" hidden></progress>
+  </div>
+  <fieldset id="bodies">
+    <legend>Bodies</legend>
+    <div class="picks">
+      <button type="button" id="main-bodies">Main ones</button>
+      <button type="button" id="all-bodies">All</button>
+    </div>
+  </fieldset>
   <label>Travel time counts
     <select id="count">
       <option value="arrival">From the date to arrival</option>
@@ -36,10 +47,6 @@
       <option value="days">Smallest squared error in time</option>
       <option value="share">Smallest squared error in percent</option>
     </select></label>
-  <div>
-    <p id="status" role="status"></p>
-    <progress id="progress" max="1" value="0" aria-label="Trips solved" hidden></progress>
-  </div>
 </form>
 
 <main>

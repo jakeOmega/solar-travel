@@ -82,6 +82,26 @@ pub static BODIES: [Facts; COUNT] = [
     small("sedna", "dwarf", 521.2, 5.0e5),
 ];
 
+/// How far from the Sun a trip to or from it ends, AU.  See sun.rs.
+pub const SUN_ORBIT: f64 = 0.1;
+/// The Sun in a request.  The solver flies to one of its spots instead.
+pub const SUN: usize = COUNT;
+/// Places tried around that orbit
+pub const SPOTS: usize = 72;
+
+/// Not in BODIES, which lists what has a place in the sky tables.
+static SUN_FACTS: Facts = small("sun", "star", SUN_ORBIT, 6.957e8);
+
+pub fn facts(body: usize) -> &'static Facts {
+    BODIES.get(body).unwrap_or(&SUN_FACTS)
+}
+
+/// The body number of a place on the Sun orbit in the same plane as `partner`'s own orbit.
+/// It stays put: a ship may join a circular orbit anywhere, so there is no date to meet.
+pub fn sun_spot(partner: usize, spot: usize) -> usize {
+    SUN + 1 + partner * SPOTS + spot % SPOTS
+}
+
 pub fn find(name: &str) -> Option<usize> {
     BODIES.iter().position(|b| b.name == name)
 }
@@ -97,6 +117,8 @@ struct Series {
 /// The position tables, one series per body in the order of BODIES.
 pub struct Sky {
     series: Vec<Series>,
+    /// Position and velocity at each Sun spot, in the order of `sun_spot`
+    spots: Vec<(Vec3, Vec3)>,
 }
 
 fn bytes<const N: usize>(from: &[u8], at: usize) -> Option<[u8; N]> {
@@ -158,11 +180,25 @@ impl Sky {
                 None => return Err(io::Error::other(format!("the position tables lack {}", body.name))),
             }
         }
-        Ok(Sky { series })
+        let mut sky = Sky { series, spots: Vec::new() };
+        let radius = SUN_ORBIT * AU;
+        for partner in 0..COUNT {
+            let (r, v) = sky.state(partner, 0.0);
+            let (out, up) = (r / r.norm(), r.cross(v));
+            let ahead = (up / up.norm()).cross(out);
+            for spot in 0..SPOTS {
+                let (sin, cos) = (std::f64::consts::TAU * spot as f64 / SPOTS as f64).sin_cos();
+                sky.spots.push(((out * cos + ahead * sin) * radius, (ahead * cos - out * sin) * (MU_SUN / radius).sqrt()));
+            }
+        }
+        Ok(sky)
     }
 
     /// Position (m) and velocity (m/s).  NaN outside the table's dates, which every solver step rejects.
     pub fn state(&self, body: usize, t: f64) -> (Vec3, Vec3) {
+        if body > SUN {
+            return self.spots[body - SUN - 1];
+        }
         let s = &self.series[body];
         let q = (t - s.start) / s.length;
         if !(q >= 0.0 && q < s.granules as f64) {

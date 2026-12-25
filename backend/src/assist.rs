@@ -3,7 +3,7 @@
 //! The method is the one in prototype/assist.py: impulsive patched conics.  A route is a list of
 //! bodies, and the search is a shortest path over (leave body k at date i, reach body k+1 at date j).
 //! A leg fixes the arrival velocity, so this is exact on the date grid for any number of flybys.
-use crate::bodies::{Pull, Sky, AU, BODIES, DAY, MU_SUN};
+use crate::bodies::{facts, Pull, Sky, AU, DAY, MU_SUN};
 use crate::lambert::{lambert, min_sun_distance, POLE};
 use crate::stop::Stop;
 use crate::vector::{geomspace, linspace, vec3, Vec3};
@@ -141,7 +141,7 @@ fn search(on: &Search, route: &[usize], grids: &[Vec<f64>], limit: f64) -> Optio
                     for (l, after) in next[j].iter().enumerate() {
                         let Some(after) = after else { continue };
                         // a flyby costs at least the difference of the two speeds at its lowest point
-                        let turn = flyby_cost(before.into, before.into_size, after.out, after.out_size, BODIES[route[k]].pull, false).0;
+                        let turn = flyby_cost(before.into, before.into_size, after.out, after.out_size, facts(route[k]).pull, false).0;
                         let total = so_far + turn;
                         if total < cost[j][l] && total <= limit {
                             cost[j][l] = total;
@@ -226,7 +226,7 @@ pub fn route_cost(on: &Search, route: &[usize], plan: &Plan, mut keep: impl FnMu
             ((arriving - v).norm(), None)
         } else if let Some(body) = body {
             let (a, b) = (arriving - v, leaving - v);
-            let (dv, r) = flyby_cost(a, a.norm(), b, b.norm(), BODIES[body].pull, true);
+            let (dv, r) = flyby_cost(a, a.norm(), b, b.norm(), facts(body).pull, true);
             (dv, Some(r))
         } else {
             ((leaving - arriving).norm(), None)
