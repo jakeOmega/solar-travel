@@ -84,7 +84,8 @@ page can show a quick answer while a long search goes on.
 If the client closes the connection, the solve should stop.
 
 The travel-time map (`times.html`) sends one of these requests for each ordered pair of bodies it plots, up to
-five at a time: 90 to start with, and 462 for every body. Keeping recent replies in memory makes a
+five at a time: 90 to start with, and 462 for every body. Its
+animation sends them again for each date. Keeping recent replies in memory makes a
 reload instant.
 
 ### Trip

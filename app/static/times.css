@@ -8,6 +8,8 @@
 #plane .link { stroke: var(--orbit); }
 #plane .short { stroke: var(--burn); stroke-width: 4; }
 #plane .long { stroke: var(--coast); stroke-width: 4; }
+#plane .trails { stroke: var(--soft); stroke-width: 1.5; stroke-linecap: round; opacity: .7; }
+#plane .jump { stroke: var(--jump); stroke-width: 3; stroke-dasharray: 7 4; }
 #plane .body { cursor: pointer; outline: none; }
 #plane .body .dot { fill: var(--ink); stroke: var(--bg); stroke-width: 2; }
 #plane .body.sun .dot { fill: var(--sun); stroke: var(--ink); stroke-width: 1.5; }
@@ -19,6 +21,33 @@
 #key { position: absolute; left: 14px; bottom: 14px; flex-direction: column; gap: 3px; pointer-events: none; }
 #key .ring { height: 10px; border: 1px solid var(--soft); border-width: 1px 0 0; border-radius: 50% 50% 0 0; }
 #key .coast { height: 5px; }
+
+#key .jump { height: 0; border-top: 3px dashed var(--jump); }
+#mapbox:not(:has(~ .ready)) #jump-key { display: none; }
+
+:root { --jump: #8a3ffc; }
+@media (prefers-color-scheme: dark) { :root { --jump: #b48cff; } }
+main { grid-template-rows: minmax(0, 1fr) auto auto; }
+#caption { position: absolute; right: 12px; top: 8px; text-align: right; pointer-events: none; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+#caption b { display: block; font-size: 22px; font-weight: 650; }
+#caption span { color: var(--jump); }
+#film { border-top: 1px solid var(--line); background: var(--panel); padding: 8px 14px; min-width: 0; }
+.filmbar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 13.5px; color: var(--soft); }
+.filmbar button { color: var(--ink); min-width: 72px; }
+.filmbar button:disabled { color: var(--soft); cursor: default; }
+.filmbar select { color: var(--ink); padding: 3px 6px; min-height: 34px; }
+#film-close { margin-left: auto; }
+#film-status { font-variant-numeric: tabular-nums; }
+/* one of three states: offering, working, ready */
+#film:not(.ready) :is(.playing, #play), #film:not(.working) .working, #film:is(.ready, .working) :is(#animate, .setup),
+#film:not(.ready, .working) #film-close { display: none; }
+#scrub { display: block; margin-top: 4px; }
+#film-marks { position: relative; height: 16px; margin: 0 8px; }     /* the thumb's middle stops 8px short of each end */
+#film-marks i { position: absolute; top: 0; width: 3px; margin-left: -1.5px; background: var(--jump); border-radius: 0 0 2px 2px; }
+#film-jumps button { display: block; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: 6px 2px; font-size: 14px; }
+#film-jumps small { display: block; color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; }
+#film-jumps p { margin: 8px 0 0; font-size: 13px; }
+#film-jumps .warn { border-left: 3px solid var(--burn); padding-left: 9px; }
 
 #tablebox { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 14px 12px; min-width: 0; }
 .scroll { overflow: auto; max-height: 38vh; }

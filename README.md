@@ -54,6 +54,24 @@ Sun, the planets and Pluto. This takes seconds, or minutes with the Python versi
 - The fit minimises the squared error in time, or in percent, which treats short trips as fairly
   as long ones. `app/static/fit.js` does this in the page, so a new backend needs nothing extra.
 
+### Animate it over dates
+
+**Animate** under the map solves the same trips for a run of dates, from three months to 30 years, then
+plays the maps in order. With ten bodies each date takes one to three seconds on a four-core computer at
+100 km/s and up, and longer on smaller budgets. A year at one map every 10 days is 37 dates.
+
+- No body is pinned. Each map is turned and mirrored to sit as close as it can to the one before, so a
+  body moves only when travel times change.
+- A launch window that closes can lengthen a trip overnight. These jumps are marked in purple on the map
+  and under the slider, and the biggest are listed on the right. A jump is a change of over 10% from one
+  date to the next that is also at least five times what is usual for that trip.
+- On budgets well above 1,000 km/s the solver flies nearly straight and can't bend around the Sun, so it waits
+  until the Sun is out of the way. Those jumps are bigger than a real ship would see, and the page says so.
+- Several layouts can fit one date almost equally well. The animation picks the run of layouts that moves
+  least, up to 15% worse than each date's best. If it still has to switch, the page says so
+  separately, because no travel time jumped.
+- A ship can wait for a later date's trip, so where the search missed one, the earlier dates use it too.
+
 ## What is here
 
 | Folder | What it is |
@@ -73,5 +91,6 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     .venv/bin/python app/test_app.py
     node app/test_fit.mjs
     node app/test_arrive.mjs
+    node app/test_series.mjs
     .venv/bin/python -m pip install scipy
     .venv/bin/python prototype/test_solver.py
