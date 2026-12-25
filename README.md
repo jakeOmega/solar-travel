@@ -33,6 +33,21 @@ trips, more slowly. It needs Python 3.10 or later, and the install includes JPL'
 - **WSL with a Windows browser:** add `--host 0.0.0.0` to the last line.
 - **Windows without WSL:** use `py` for `python3`, and `.venv\Scripts\python` for `.venv/bin/python`.
 
+## Onboard view
+
+The strip under the map shows the trip from inside the ship, and follows the time slider and Play.
+**Onboard** hides it.
+
+- **Clocks:** both start when the ship leaves. Above about 10% of light speed they visibly drift apart. The
+  readings include the ship's speed and the Sun's gravity, so on slow trips to the outer planets the
+  ship's clock can end up slightly ahead of Earth's.
+- **Message to Earth:** how long a radio message sent now takes to arrive. The answer has to catch up with
+  the moving ship, and its wait is given in ship time.
+- **Sun:** drawn next to a dashed ring, its size from Earth. Flying away at high speed makes the Sun wider,
+  dimmer and redder than it would look to someone at rest there, and flying toward it does the opposite.
+
+The page works this out from the trip's path (`app/static/onboard.js`), so a backend needs nothing extra.
+
 ## Arrive by a date
 
 "Find" in the planner can look for the lowest delta-v, the lowest acceleration, or with an engine the
@@ -54,6 +69,29 @@ solver's best trip from the same launch date.
   four flybys are more than it tries.
 - The list fills in within seconds, or many minutes with the Python version.
 - Dawn is left out: its rocket and its ion engine did very different jobs, and the planner's ships have one engine.
+
+## Race drives side by side
+
+http://localhost:8000/race.html sends up to six drives on the same trip and plays them together. Each ship
+starts with its drive's own usual mass, so change the ships to compare engines pushing equal payloads.
+
+- Finishing order counts from the date, so a ship that waits for a launch window loses that time.
+- The clock normally speeds up as it goes. On a steady clock a fusion ship that takes days would be over in
+  an instant next to a nuclear thermal one that takes years. "Steady" turns that off.
+
+## See launch windows
+
+http://localhost:8000/launch.html colors every departure date and delta-v budget by travel time, so windows
+show up as they open and close. The first view takes a second or two, and all 4,800 trips about 45 seconds
+on a four-core computer. The Python version takes hours to finish, though the coarse view comes sooner.
+
+- Click a spot to see that trip, then open it in the planner. The line below the chart is the row under the
+  pointer, and the best departure dates for the chosen budget are listed on the right.
+- Each trip leaves on its date, direct or with one extra burn on the way. Flybys are not searched, though
+  on small budgets they can win.
+- The range of budgets and years is set to suit the route, until you type your own.
+- A ship can leave fuel unused. Where the search did worse with a larger budget, the chart uses the trip for a
+  smaller one, and says so when you click it.
 
 ## See what a ship can reach
 
@@ -118,6 +156,9 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     node app/test_arrive.mjs
     node app/test_missions.mjs
     node app/test_series.mjs
+    node app/test_onboard.mjs
+    node app/test_course.mjs
+    node app/test_windows.mjs
     node app/test_reach.mjs
     .venv/bin/python -m pip install scipy
     .venv/bin/python prototype/test_solver.py

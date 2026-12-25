@@ -11,8 +11,10 @@
 <form id="controls" aria-label="Trip">
   <h1>Solar System trip planner</h1>
   <a id="to-times" href="times.html">Map of all travel times</a>
-  <a href="missions.html">Real missions against the solver</a>
+  <a id="to-race" href="race.html">Race drives side by side</a>
+  <a id="to-launch" href="launch.html">Launch window chart</a>
   <a id="to-reach" href="reach.html">Map of what a ship can reach</a>
+  <a href="missions.html">Real missions against the solver</a>
   <div class="route">
     <label>From <select id="origin"></select></label>
     <button type="button" id="swap" aria-label="Swap origin and destination" title="Swap">⇄</button>
@@ -72,8 +74,10 @@
       <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
       <button type="button" id="fit">Fit trip</button>
       <button type="button" id="tilt" aria-pressed="false">Tilt</button>
+      <button type="button" id="board" aria-pressed="true">Onboard</button>
     </div>
   </section>
+  <section id="onboard" aria-label="On board the ship" hidden></section>
   <section id="timebox" aria-label="Speed during the trip">
     <div class="chartbar">
       <h2>Speed relative to the Sun, km/s</h2>
