@@ -367,7 +367,7 @@ function results() {
   const burning = t.events.reduce((s, e) => s + e.burn_days, 0) / (t.arrive_day - t.depart_day);
   if (goal) note(query.found.atFloor ? "This is the lowest value the planner tries. Less might do."
     : "Slow trips are not always solved to the best answer, so a slightly lower value may exist.");
-  if (t.inside_sun_limit) note(`This path passes ${num(t.sun_min_au, 2)} AU from the Sun, inside the ${catalog.sun_min_au} AU limit. The solver does not bend fast trips around it yet.`, true);
+  if (t.inside_sun_limit) note(`This path passes ${num(t.sun_min_au, 2)} AU from the Sun, inside the ${catalog.sun_min_au} AU limit. The solver could not bend it further out.`, true);
   if (t.model === "estimate") note("The precise solve failed here. This is the fast model's estimate, and the path shown is approximate.", true);
   if (t.model === "impulsive" && burning > 0.02) note(`Burns take ${num(100 * burning, 2)}% of this trip, but this search treats them as instant. The real trip would be slower${goal ? ", and the search allows for that" : ""}.`, true);
   if (t.limited_by === "acceleration" && !goal) note(query.ship ? "Thrust is the limit here, and the unused propellant is dead weight. Carrying less would make this trip faster."

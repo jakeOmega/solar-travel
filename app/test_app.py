@@ -117,6 +117,18 @@ def check_long_routes():
             assert best["via"] == ["venus", "venus", "earth", "jupiter"]
 
 
+def check_sun_detours():
+    """With the Sun in the way, a fast trip must bend around it, with a burn on the way if it coasts."""
+    for origin, destination, date, dv, accel, burns in (("earth", "mercury", "2026-12-25", 1000, 1, 1),
+                                                        ("earth", "mars", "2026-01-08", 5000, 1, 0),
+                                                        ("venus", "uranus", "2027-03-02", 100000, 3, 0)):
+        q = dict(origin=origin, destination=destination, date=date, dv_km_s=dv, accel_g=accel, may_wait=False)
+        best = solve(q)[0]
+        check_trip(q, best)
+        assert best["model"] == "full-thrust" and 0.0998 < best["sun_min_au"] < 0.101, (destination, best["sun_min_au"])
+        assert [e["type"] for e in best["events"]] == ["depart"] + ["burn"] * burns + ["arrive"], destination
+
+
 def test_trips():
     engines = "ship" in get("/api/catalog")["limits"]
     if not engines:
@@ -142,6 +154,7 @@ def test_trips():
     if get("/api/catalog")["solver"] == "rattle":
         check_long_routes()
         check_spiral()
+        check_sun_detours()
     assert found["burn on the way"][0]["kind"] == "midcourse"
     assert found["out of reach"] == []
     assert found["dwarf planet"] and found["asteroid"][0]["depart_day"] > 800

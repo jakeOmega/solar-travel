@@ -217,7 +217,7 @@ function results(cut = []) {
   });
 
   const near = t.legs.filter(l => l.trip.inside_sun_limit), rough = t.legs.filter(l => l.trip.model === "estimate");
-  if (near.length) note(`The way to ${list(near.map(l => names[l.to]))} passes inside the ${catalog.sun_min_au} AU limit around the Sun. The solver does not bend fast trips around it yet.`, true);
+  if (near.length) note(`The way to ${list(near.map(l => names[l.to]))} passes inside the ${catalog.sun_min_au} AU limit around the Sun. The solver could not bend it further out.`, true);
   if (rough.length) note(`The precise solve failed for the way to ${list(rough.map(l => names[l.to]))}, so that leg is an estimate.`, true);
   note(whole ? "How to split the budget depends on the order, and the other way around. This improves both step by step, so a slightly faster tour may exist."
     : "Every order was compared, or ruled out because it couldn't be faster. That rests on the solver's trips and on no leg being over 10% quicker than the quickest seen for it.");
