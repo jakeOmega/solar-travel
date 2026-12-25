@@ -51,7 +51,7 @@ export class SkyMap {
     const pad = Math.min(70, w * 0.13);
     this.view = {
       x: (x0 + x1) / 2, y: (y0 + y1) / 2,
-      scale: Math.min((w - 2 * pad) / (x1 - x0 || 1), (h - 2 * pad) / (y1 - y0 || 1)),
+      scale: Math.min((w - 2 * pad) / (x1 - x0 || 1), (h - 2 * 70) / (y1 - y0 || 1)),
     };
     this.touched = false;
     this.draw();

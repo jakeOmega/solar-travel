@@ -7,6 +7,7 @@ export const num = (x, digits = 3) => {
 const plural = (n, unit) => `${n} ${unit}${n === "1" ? "" : "s"}`;
 
 export function duration(days) {
+  if (days < 1 / 1440) return plural(num(days * 86400, 2), "second");
   if (days < 1 / 24) return plural(num(days * 1440, 2), "minute");
   if (days < 2) return plural(num(days * 24), "hour");
   if (days < 1000) return plural(num(days), "day");

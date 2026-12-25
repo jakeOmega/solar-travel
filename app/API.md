@@ -14,12 +14,13 @@ Errors are `{"error": "message"}` with status 400 for a bad request and 404 for 
 
 ```json
 {"solver": "python-prototype",
- "limits": {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 100000], "accel_g": [0.01, 10000]},
+ "limits": {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1000000], "accel_g": [0.01, 100000]},
  "sun_min_au": 0.1,
  "bodies": [{"id": "mercury", "name": "Mercury", "radius_km": 2439.7}]}
 ```
 
-Bodies are listed outward from the Sun.
+Bodies are listed outward from the Sun. The page takes the ends of its sliders and the range of its
+boxes from `limits`.
 
 ## GET /api/orbits?date=2026-12-24
 
@@ -41,7 +42,7 @@ to 120,000, because slow direct trips to Pluto can take more than a century.
  "dv_km_s": 14, "accel_g": 3, "may_wait": true}
 ```
 
-`dv_km_s` is proper delta-v (c times rapidity). `accel_g` is what the crew feels. With
+`dv_km_s` is proper delta-v (c times rapidity), so it can exceed the speed of light. `accel_g` is what the crew feels. With
 `may_wait` false the ship leaves on the date itself.
 
 The reply is `application/x-ndjson`: one JSON object per line, sent as soon as it is known, so the

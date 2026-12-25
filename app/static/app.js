@@ -1,5 +1,6 @@
 import { add, duration, getJSON, lines, num } from "./common.js";
 import { SkyMap, locate } from "./map.js";
+import { fitSlider } from "./sliders.js";
 
 const $ = id => document.getElementById(id);
 const DAY_MS = 86400000, C_KM_S = 299792.458;
@@ -12,9 +13,12 @@ let query, trips = [], shown = null, picked = false, day = 0, playing = 0, reque
 function when(d, fine) {
   const t = new Date(Date.parse(query.date + "T00:00Z") + d * DAY_MS);
   const o = { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" };
-  return t.toLocaleString("en-GB", fine ? { ...o, hour: "2-digit", minute: "2-digit" } : o);
+  return t.toLocaleString("en-GB", fine ? { ...o, hour: "2-digit", minute: "2-digit", ...(fine === "seconds" && { second: "2-digit" }) } : o);
 }
-const short = t => t.arrive_day - t.depart_day < 30;
+const short = t => {
+  const days = t.arrive_day - t.depart_day;
+  return days < 0.1 ? "seconds" : days < 30;
+};
 const list = a => a.join(" and ");
 function how(t) {
   if (t.kind === "flyby") return `Flyby of ${list(t.via.map(b => names[b]))}`;
@@ -184,6 +188,7 @@ function results() {
   if (t.model === "estimate") note("The precise solve failed here. This is the fast model's estimate, and the path shown is approximate.", true);
   if (t.model === "impulsive" && burning > 0.02) note(`Burns take ${num(100 * burning, 2)}% of this trip, but this search treats them as instant. The real trip would be slower.`, true);
   if (t.limited_by === "acceleration") note("Acceleration is the limit here. A larger budget would not make this trip faster.");
+  if (t.dv_used_km_s > C_KM_S) note("Delta-v is what the engine delivers as felt on board, so it can exceed the speed of light. The ship never does.");
   if (t.model === "impulsive") note("This is the best trip the search found. It may not be the best possible.");
   note("Trips start and end matched to each body's motion, outside its gravity well.");
 }
@@ -214,7 +219,7 @@ function chart() {
     make("line", { x1: PAD.l, x2: W - PAD.r, y1: sy(v), y2: sy(v), stroke: "var(--line)" });
     make("text", { x: PAD.l - 8, y: sy(v) + 4, "text-anchor": "end" }, num(v));
   }
-  const [unit, per] = end < 2 ? ["hours", 1 / 24] : end < 1000 ? ["days", 1] : ["years", 365.25];
+  const [unit, per] = end < 0.1 ? ["minutes", 1 / 1440] : end < 2 ? ["hours", 1 / 24] : end < 1000 ? ["days", 1] : ["years", 365.25];
   const marks = scale(end / per);
   for (const v of marks) if (v * per <= end * 1.0001) {
     const last = marks.indexOf(v) === marks.length - 1 || marks[marks.indexOf(v) + 1] * per > end * 1.0001;
@@ -349,6 +354,7 @@ try {
   names = Object.fromEntries(catalog.bodies.map(b => [b.id, b.name]));
   for (const id of ["origin", "destination"]) for (const b of catalog.bodies) $(id).add(new Option(b.name, b.id));
   [$("date").min, $("date").max] = catalog.limits.date;
+  for (const [id, key] of Object.entries(FIELDS)) fitSlider($(id + "-slide"), catalog.limits[key]);
   listen();
   fillForm(fromAddress());
   changed();

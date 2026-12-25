@@ -41,14 +41,14 @@ input[type=range] { width: 100%; accent-color: var(--coast); margin: 0; min-heig
 .slider { display: grid; grid-template-columns: 1fr auto; align-items: center; row-gap: 4px; }
 .slider input[type=range], .ends { grid-column: 1 / -1; }
 .number { color: var(--soft); font-size: 13.5px; }
-.number input { width: 84px; text-align: right; color: var(--ink); font-size: 15px; font-variant-numeric: tabular-nums; }
+.number input { width: 88px; padding: 5px 6px; text-align: right; color: var(--ink); font-size: 15px; font-variant-numeric: tabular-nums; }
+.number #dv { width: 100px; }
 .number input[aria-invalid=true] { border-color: var(--burn); }
 /* labels sit under their values: the thumb centre travels 8px in from each end */
 .ends { position: relative; height: 15px; margin: 0 8px; font-size: 11px; color: var(--soft); font-variant-numeric: tabular-nums; }
 .ends span { position: absolute; transform: translateX(-50%); }
-.ends span:nth-child(1) { left: 0; transform: translateX(-8px); } .ends span:nth-child(2) { left: 25%; }
-.ends span:nth-child(3) { left: 50%; } .ends span:nth-child(4) { left: 75%; }
-.ends span:nth-child(5) { left: auto; right: -8px; transform: none; }
+.ends span:first-child { transform: translateX(-8px); }
+.ends span:last-child { transform: translateX(calc(8px - 100%)); }
 #controls .check { display: flex; gap: 9px; align-items: flex-start; color: var(--ink); }
 .check input { width: 17px; height: 17px; margin: 1px 0 0; flex: none; accent-color: var(--coast); }
 #status { margin: 0; min-height: 3em; font-size: 13.5px; color: var(--soft); }

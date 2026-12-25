@@ -1,6 +1,7 @@
 // Travel-time map: solves every ordered pair of bodies through /api/trips, then fits the map.
 import { add, duration, getJSON, lines, num } from "./common.js";
 import { fit } from "./fit.js";
+import { fitSlider } from "./sliders.js";
 
 const $ = id => document.getElementById(id);
 const FIELDS = { dv: "dv_km_s", accel: "accel_g" };
@@ -173,7 +174,9 @@ function zoom(factor, x, y) {
 }
 
 function ringStep(reach) {   // a round time giving a few rings
-  const unit = reach < 2 ? 1 / 24 : reach < 1000 ? 1 : 365.25, raw = reach / unit / 7;
+  const clock = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720].map(m => m / 1440).find(d => d >= reach / 7);
+  if (clock && reach > 5 / 1440) return clock;
+  const unit = reach < 5 / 1440 ? 1 / 86400 : reach < 1000 ? 1 : 365.25, raw = reach / unit / 7;
   const ten = 10 ** Math.floor(Math.log10(raw));
   return [1, 2, 5, 10].map(k => k * ten).find(k => k >= raw) * unit;
 }
@@ -336,7 +339,7 @@ function table() {
   const t = $("table");
   t.replaceChildren();
   const known = ids.flatMap(a => ids.map(b => a === b ? null : oneWay(a, b))).filter(x => x != null);
-  const top = Math.max(0, ...known), [unit, per] = top < 2 ? ["hours", 1 / 24] : top < 3000 ? ["days", 1] : ["years", 365.25];
+  const top = Math.max(0, ...known), [unit, per] = top < 0.5 ? ["minutes", 1 / 1440] : top < 2 ? ["hours", 1 / 24] : top < 3000 ? ["days", 1] : ["years", 365.25];
   $("table-title").textContent = `Travel times in ${unit}, from each row to each column`;
   const head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
   add(head, "td");
@@ -415,6 +418,7 @@ try {
   names = Object.fromEntries(catalog.bodies.map(b => [b.id, b.name]));
   ids = catalog.bodies.map(b => b.id);
   [$("date").min, $("date").max] = catalog.limits.date;
+  for (const [id, k] of Object.entries(FIELDS)) fitSlider($(id + "-slide"), catalog.limits[k]);
   fromAddress();
   listen();
   changed();

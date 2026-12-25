@@ -19,6 +19,9 @@ CASES = {
     "fast": Q,
     "acceleration-limited": dict(Q, destination="jupiter", dv_km_s=100000),
     "probe near light speed": dict(Q, destination="jupiter", dv_km_s=100000, accel_g=1000),
+    "top of both ranges": dict(Q, destination="neptune", dv_km_s=1e6, accel_g=1e5),
+    "shortest hop": dict(Q, origin="venus", destination="mercury", dv_km_s=1e6, accel_g=1e5),
+    "tiny burns": dict(Q, dv_km_s=10, accel_g=1e5, may_wait=False),
     "slow, leave now": dict(Q, dv_km_s=10, may_wait=False),
     "wait": dict(Q, dv_km_s=6),
     "flyby": dict(Q, destination="mercury", dv_km_s=15),
@@ -90,6 +93,8 @@ def test_trips():
     a, b = found["acceleration-limited"][0], found["probe near light speed"][0]
     assert a["limited_by"] == "acceleration" and a["dv_used_km_s"] < 10000
     assert b["limited_by"] == "budget" and 0.98 < b["ship_days"] / b["arrive_day"] < 0.999
+    c = found["top of both ranges"][0]
+    assert abs(c["arrive_day"] * 24 - 4.6) < 0.1 and 0.9 < c["peak_speed_km_s"] / 299792.458 < 1
     assert found["wait"][0]["kind"] == "window" and found["wait"][0]["depart_day"] > 600
     assert found["flyby"][0]["kind"] == "flyby" and found["flyby"][0]["events"][1]["altitude_km"] > 0
     assert found["burn on the way"][0]["kind"] == "midcourse"
@@ -110,7 +115,7 @@ def test_catalog_and_orbits():
 
 def test_bad_requests():
     for bad in (dict(Q, origin="moon"), dict(Q, destination="earth"), dict(Q, date="2026-02-30"),
-                dict(Q, dv_km_s="fast"), dict(Q, accel_g=0), dict(Q, may_wait="no"), [], dict(Q, date="1800-01-01")):
+                dict(Q, dv_km_s="fast"), dict(Q, accel_g=0), dict(Q, dv_km_s=1.1e6), dict(Q, accel_g=1.1e5), dict(Q, may_wait="no"), [], dict(Q, date="1800-01-01")):
         try:
             solve(bad)
         except urllib.error.HTTPError as e:
