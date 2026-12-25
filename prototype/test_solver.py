@@ -63,17 +63,25 @@ def test_accel_limited_matches_closed_form_without_gravity():
 
 def test_solution_reintegrates_independently():
     """Fly the answer with a different integrator, code and units (metres, seconds)."""
-    for dst, g, B in (("neptune", 3, 1e7), ("jupiter", 1000, 1e8), ("mars", 0.1, 1e5)):
-        A = g * G0
-        s = solve("earth", dst, T0, A, B)
+    for dst, g, B, isp, wait, tol in (
+            ("neptune", 3, 1e7, np.inf, None, 2e-7), ("jupiter", 1000, 1e8, np.inf, None, 2e-7),
+            ("mars", 0.1, 1e5, np.inf, None, 2e-7), ("mars", 0.1, 8e3, 900, 900 * DAY, 2e-7),
+            ("neptune", 0.02, 3e7, 1e6, None, 5e-6), ("mars", 1e-4, 1.9e4, 5000, None, 5e-6)):
+        A, ve = g * G0, isp * G0
+        s = solve("earth", dst, T0, A, B, ve=ve, wait=wait)
+        assert s["converged"]
+        t1 = T0 + s["delay"]
         L, V, T = s["scale"]
-        r, v = state("earth", T0)
+        r, v = state("earth", t1)
         u = v / np.sqrt(1 - v @ v / C**2)
-        p0, q0 = s["costate0"]
-        y = np.concatenate([r, u, p0 / T, q0, [0.0]])
+        p0, q0, m0 = s["costate0"]
+        y = np.concatenate([r, u, p0 / T, q0, [0.0, m0]])
+
+        g0 = A
 
         def f(t, y, on):
             r, u, p, q = y[:3], y[3:6], y[6:9], y[9:12]
+            A = g0 * np.exp(y[12] / ve)      # constant thrust on a ship that gets lighter
             g = np.sqrt(1 + u @ u / C**2)
             R = np.linalg.norm(r)
             W = np.sqrt(q @ q + (q @ u)**2 / C**2)
@@ -85,20 +93,32 @@ def test_solution_reintegrates_independently():
             # gradient of p.v + thrust term in u, by central difference
             def h(w):
                 gg = np.sqrt(1 + w @ w / C**2)
-                return p @ w / gg + on * A * (np.sqrt(q @ q + (q @ w)**2 / C**2) - 1) / gg
+                return p @ w / gg + on * A * (np.sqrt(q @ q + (q @ w)**2 / C**2) - y[13]) / gg
             e = 1e4
             dq = -np.array([(h(u + e * k) - h(u - e * k)) / (2 * e) for k in np.eye(3)])
-            return np.concatenate([u / g, du, dp, dq, [on * A / g]])
+            return np.concatenate([u / g, du, dp, dq, [on * A / g, on * A / g * (W - y[13]) / ve]])
 
         t = 0.0
         for on, dur in ((1, s["burn1"]), (0, s["coast"]), (1, s["burn2"])):
             k = solve_ivp(f, (t, t + dur), y, args=(on,), rtol=1e-10, method="DOP853",
-                          atol=np.r_[[1.0] * 3, [1e-6] * 3, [1e-20] * 3, [1e-13] * 3, 1e-6])
+                          atol=np.r_[[1.0] * 3, [1e-6] * 3, [1e-20] * 3, [1e-13] * 3, 1e-6, 1e-13])
             t, y = t + dur, k.y[:, -1]
-        rt, vt = state(dst, T0 + s["tof"])
+        rt, vt = state(dst, t1 + s["tof"])
         miss, dv = np.linalg.norm(y[:3] - rt), np.linalg.norm(y[3:6] / np.sqrt(1 + y[3:6] @ y[3:6] / C**2) - vt)
         print(dst, "miss %.1f km, %.3f m/s of %.0f km/s" % (miss / 1e3, dv, s["dv"] / 1e3))
-        assert miss < 2e-7 * L and dv < 1e-5 * s["dv"] and abs(y[12] / s["dv"] - 1) < 1e-6
+        assert miss < tol * L and dv < 1e-5 * s["dv"] and abs(y[12] / s["dv"] - 1) < 1e-6
+
+
+def test_falling_mass_without_gravity():
+    """Burn times and distances against the rocket equation, integrated step by step."""
+    for phi, A, isp in ((0.5, 30.0, 2e7), (1e-3, 0.01, 3e4), (3e-5, 1.0, 450)):
+        ve = isp * G0
+        w = np.linspace(0, phi, 200001)
+        a = A * np.exp(w * C / ve)
+        mid = lambda y: (0.5 * (y[1:] + y[:-1]) * np.diff(w)).sum()
+        for (t, x), v in ((thrust.burn_up(phi, A, ve), w), (thrust.burn_down(phi, A, ve), phi - w)):
+            assert abs(t / mid(C / a * np.cosh(v)) - 1) < 1e-6
+            assert abs(x / mid(C * C / a * np.sinh(v)) - 1) < 1e-6
 
 
 def test_regimes_join():
@@ -130,8 +150,15 @@ def test_plan_finds_the_cheap_mars_window():
     assert best["kind"] == "wait, then direct" and 690 * DAY < best["depart"] - T0 < 740 * DAY
 
 
+def test_plan_keeps_a_much_faster_path_on_the_same_date():
+    """The full solve misses the quick path here, and the instant-burn search finds it."""
+    from plan import plan
+    r = plan("mercury", "venus", date(2026, 12, 25), 1e5, 3 * G0)
+    assert r[0]["arrive"] - date(2026, 12, 25) < 40 * DAY
+
+
 def test_instant_burns_never_beat_the_acceleration_limit():
-    """The full solve fails here; the instant-burn search must not fill in a 12 day trip."""
+    """Burns fill this trip, so the instant-burn search must not offer its 12 day one."""
     from plan import plan
     A = 0.05 * G0
     r = plan("earth", "neptune", T0, 1e8, A)

@@ -17,17 +17,43 @@
     <label>To <select id="destination"></select></label>
   </div>
   <label>Date <input type="date" id="date" required></label>
-  <div class="slider">
-    <label for="dv">Delta-v budget</label>
-    <span class="number"><input id="dv" inputmode="decimal" autocomplete="off"> km/s</span>
-    <input type="range" id="dv-slide" aria-label="Delta-v budget, logarithmic">
-    <div class="ends" aria-hidden="true"></div>
+  <label id="mode-row">Describe the ship by <select id="mode">
+    <option value="numbers">Delta-v and acceleration</option>
+    <option value="ship">Engine and propellant</option>
+  </select></label>
+  <div class="ship" id="by-numbers">
+    <div class="slider">
+      <label for="dv">Delta-v budget</label>
+      <span class="number"><input id="dv" inputmode="decimal" autocomplete="off"> km/s</span>
+      <input type="range" id="dv-slide" aria-label="Delta-v budget, logarithmic">
+      <div class="ends" aria-hidden="true"></div>
+    </div>
+    <div class="slider">
+      <label for="accel">Maximum acceleration</label>
+      <span class="number"><input id="accel" inputmode="decimal" autocomplete="off"> g</span>
+      <input type="range" id="accel-slide" aria-label="Maximum acceleration, logarithmic">
+      <div class="ends" aria-hidden="true"></div>
+    </div>
   </div>
-  <div class="slider">
-    <label for="accel">Maximum acceleration</label>
-    <span class="number"><input id="accel" inputmode="decimal" autocomplete="off"> g</span>
-    <input type="range" id="accel-slide" aria-label="Maximum acceleration, logarithmic">
-    <div class="ends" aria-hidden="true"></div>
+  <div class="ship" id="by-ship" hidden>
+    <label>Drive <select id="drive"><option value="">My own engine</option></select></label>
+    <p class="hint" id="drive-note"></p>
+    <div class="slider" id="count-row"><label for="count">Number of engines</label>
+      <span class="number"><input id="count" inputmode="numeric" autocomplete="off"></span></div>
+    <div class="slider"><label for="isp">Specific impulse</label>
+      <span class="number"><input id="isp" inputmode="decimal" autocomplete="off"> s</span></div>
+    <div class="slider"><label for="thrust">Maximum thrust</label>
+      <span class="number"><input id="thrust" inputmode="decimal" autocomplete="off"> N</span></div>
+    <div class="slider"><label for="dry">Payload mass</label>
+      <span class="number"><input id="dry" inputmode="decimal" autocomplete="off" aria-describedby="dry-note"> t</span></div>
+    <p class="hint" id="dry-note">Payload means everything but propellant: cargo, crew, structure, tanks and the engine itself.</p>
+    <div class="slider">
+      <label for="ratio">Propellant to payload</label>
+      <span class="number"><input id="ratio" inputmode="decimal" autocomplete="off"> : 1</span>
+      <input type="range" id="ratio-slide" aria-label="Propellant to payload ratio, logarithmic">
+      <div class="ends" aria-hidden="true"></div>
+    </div>
+    <p class="hint" id="ship-sum" role="status"></p>
   </div>
   <label class="check"><input type="checkbox" id="may-wait"> Wait at the origin if that arrives sooner</label>
   <p id="status" role="status"></p>

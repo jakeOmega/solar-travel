@@ -20,6 +20,16 @@ give a port something to be checked against. Only the tests need SciPy.
 Units are SI, heliocentric, ICRF axes, seconds TDB from J2000. Delta-v is proper
 (c times rapidity) and the acceleration limit is what the ship feels.
 
+## Constant thrust
+
+By default the ship accelerates at up to a fixed rate. With an exhaust speed `ve`, `plan`, `solve` and
+`seed` fly a fixed thrust instead, so acceleration rises as propellant burns: `A * exp(b / ve)` after
+delta-v `b`. It is solved exactly, not averaged. `--isp 925` does this from the command line.
+
+Weak engines burn for much of the trip. Then `solve(..., wait=...)` also finds the best departure date
+with full thrust. If the fast model is too poor a start, it solves for a stronger engine first and
+weakens it step by step. That takes from half a minute to several minutes.
+
 ## Dwarf planets and asteroids
 
 `small-bodies.bin` is in the `table.py` format, so a port can read it as it reads the planets.
@@ -40,7 +50,8 @@ They are too light to help as flybys, so the search never uses them that way.
   can use parking orbits (`orbits=`), but `plan.py` does not expose that yet.
 - Flybys and burns on the way are instantaneous. Only direct trips get full thrust.
 - Straight paths that graze the Sun are flown as they are and flagged, not bent around it.
-- Slow direct trips to the outer planets below about 0.2 g can fail to refine. `plan.py`
-  then reports the fast model's answer and labels it an estimate.
+- Some direct trips on engines below about 0.0001 g fail to refine, or take over five minutes.
+  `plan.py` then reports the fast model's answer and labels it an estimate, or finds nothing.
+- Ion engines are taken to run at full thrust at any distance from the Sun.
 - Coasts are under one revolution, with at most one burn between bodies. Two flybys at most
   are tried, from a fixed list of routes.

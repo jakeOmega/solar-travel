@@ -14,10 +14,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "prototy
 from ephem import AU, AXIS, BODIES, C, DAY, G0, MAJOR, MU_SUN, date as j2000_seconds, state  # noqa: E402
 from lambert import lambert  # noqa: E402
 from plan import plan  # noqa: E402
-from thrust import coast_grid, rk4  # noqa: E402
+from thrust import burn_up, coast_grid, rk4  # noqa: E402
 
 NAME = "python-prototype"
-LIMITS = {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1e6], "accel_g": [0.01, 1e5]}
+LIMITS = {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1e6], "accel_g": [0.01, 1e5],
+          "ship": {"isp_s": [100, 3e7], "thrust_n": [1e-3, 1e12], "dry_t": [1e-3, 1e9],
+                   "propellant_ratio": [0.01, 1000], "start_g": [5e-6, 1e5]}}
 SUN_MIN_AU = 0.1
 DWARFS = ("ceres", "orcus", "haumea", "quaoar", "makemake", "gonggong", "eris", "sedna")
 
@@ -42,12 +44,37 @@ def parse_date(text):
     return j2000_seconds(d.year, d.month, d.day)
 
 
-def _number(q, key):
+def _number(q, key, limits=LIMITS):
     v = q.get(key)
-    lo, hi = LIMITS[key]
+    lo, hi = limits[key]
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
         raise BadRequest(f"{key} must be a number from {lo:g} to {hi:g}")
     return float(v)
+
+
+def performance(q):
+    """Delta-v budget, acceleration at departure and exhaust speed for a request, SI."""
+    if "ship" not in q:
+        return q["dv_km_s"] * 1e3, q["accel_g"] * G0, np.inf
+    s = q["ship"]
+    ve = s["isp_s"] * G0
+    return (ve * np.log1p(s["propellant_ratio"]),
+            s["thrust_n"] / (s["dry_t"] * 1e3 * (1 + s["propellant_ratio"])), ve)
+
+
+def _check_ship(s):
+    if not isinstance(s, dict):
+        raise BadRequest("ship must be an object")
+    limits = LIMITS["ship"]
+    s = {k: _number(s, k, limits) for k in ("isp_s", "thrust_n", "dry_t", "propellant_ratio")}
+    dv, A, _ = performance({"ship": s})
+    lo, hi = LIMITS["dv_km_s"]
+    if not lo <= dv / 1e3 <= hi:
+        raise BadRequest(f"this ship has {dv / 1e3:.3g} km/s of delta-v; it must have {lo:g} to {hi:g}")
+    lo, hi = limits["start_g"]
+    if not lo <= A / G0 <= hi:
+        raise BadRequest(f"this ship starts at {A / G0:.2g} g; it must start at {lo:g} to {hi:g} g")
+    return s
 
 
 def check(q):
@@ -63,8 +90,10 @@ def check(q):
     may_wait = q.get("may_wait", True)
     if not isinstance(may_wait, bool):
         raise BadRequest("may_wait must be true or false")
+    power = {"ship": _check_ship(q["ship"])} if "ship" in q else {
+        k: _number(q, k) for k in ("dv_km_s", "accel_g")}
     return dict(origin=q["origin"], destination=q["destination"], date=q["date"],
-                dv_km_s=_number(q, "dv_km_s"), accel_g=_number(q, "accel_g"), may_wait=may_wait)
+                may_wait=may_wait, **power)
 
 
 # ---- bodies ----
@@ -132,13 +161,13 @@ def ephemeris(day, days):
 def trips(q, emit):
     """Solve a checked request.  emit(trip) is called for each trip, as it is found."""
     t0 = parse_date(q["date"])
-    A = q["accel_g"] * G0
+    budget, A, ve = performance(q)
 
     def report(f):
-        emit(_direct(f, q, t0, A) if f["kind"] == "direct" else _patched(f, q, t0, A))
+        emit(_patched(f, q, t0, A, ve) if f["note"] == "impulsive" else _direct(f, q, t0))
 
-    plan(q["origin"], q["destination"], t0, q["dv_km_s"] * 1e3, A, wait=q["may_wait"],
-         sun_min=SUN_MIN_AU, report=report)
+    plan(q["origin"], q["destination"], t0, budget, A, wait=q["may_wait"],
+         sun_min=SUN_MIN_AU, report=report, ve=ve)
 
 
 def _event(kind, day, dv, burn_s, body=None, altitude_km=None):
@@ -159,12 +188,12 @@ def _trip(kind, via, model, limit, depart, arrive, ship_days, events, day, r, v,
                   speed_km_s=np.round(speed, 4).tolist(), thrust=[bool(x) for x in thrust]))
 
 
-def _direct(f, q, t0, A):
+def _direct(f, q, t0):
     s = f["detail"]
     if not s["converged"]:
-        return _fast_model(s, q, t0, A)
+        return _fast_model(s, q, t0)
     L, V, T = s["scale"]
-    r0, v0 = state(q["origin"], t0)
+    r0, v0 = state(q["origin"], t0 + s["delay"])
     P = s["path"]
     nb = (len(P) - 300) // 2                         # solve() flies nb, 300, nb steps
     u = np.vstack([v0 / np.sqrt(1 - v0 @ v0 / C**2), P[:, 3:6] * V])
@@ -175,26 +204,25 @@ def _direct(f, q, t0, A):
     phase = np.repeat([0, 1, 2], [nb, len(P) - 2 * nb, nb])
     for k, length in enumerate((s["burn1"], s["coast"], s["burn2"])):
         dt[phase == k] *= length / dt[phase == k].sum()
-    day = np.concatenate([[0.0], np.cumsum(dt)]) / DAY
+    day = (s["delay"] + np.concatenate([[0.0], np.cumsum(dt)])) / DAY
     dv1 = P[nb - 1, 12] * V
-    events = [_event("depart", 0, dv1, s["burn1"], q["origin"]),
+    events = [_event("depart", day[0], dv1, s["burn1"], q["origin"]),
               _event("arrive", day[-1], s["dv"] - dv1, s["burn2"], q["destination"])]
     limit = "acceleration" if s["regime"] == "acceleration-limited" else "budget"
-    return _trip("direct", [], "full-thrust", limit, 0, day[-1], s["ship_time"] / DAY, events,
+    kind = "direct" if f["kind"] == "direct" else "window"
+    return _trip(kind, [], "full-thrust", limit, day[0], day[-1], s["ship_time"] / DAY, events,
                  day, r, u / gamma[:, None], phase != 1)
 
 
-def _fast_model(s, q, t0, A):
+def _fast_model(s, q, t0):
     """The refinement failed: draw the fast model's coasting arc between its two kicks."""
     m = s["seed"]
-    lag = C / A * np.tanh(m["dv1"] / C / 2)
     sec, r, v = _coast(m["r1"], m["w1"], m["eff"])
-    burns = [C / A * np.sinh(m[k] / C) for k in ("dv1", "dv2")]
     r0, v0 = state(q["origin"], t0)
     r1, v1 = state(q["destination"], t0 + m["tof"])
-    day = np.concatenate([[0.0], lag + sec, [m["tof"]]]) / DAY
-    events = [_event("depart", 0, m["dv1"], burns[0], q["origin"]),
-              _event("arrive", day[-1], m["dv2"], burns[1], q["destination"])]
+    day = np.concatenate([[0.0], m["lag1"] + sec, [m["tof"]]]) / DAY
+    events = [_event("depart", 0, m["dv1"], m["b1"], q["origin"]),
+              _event("arrive", day[-1], m["dv2"], m["b2"], q["destination"])]
     thrust = np.zeros(len(day) - 1, bool)
     thrust[[0, -1]] = True
     limit = "acceleration" if m["coast"] <= 0.0105 * m["tof"] else "budget"
@@ -207,7 +235,7 @@ def _coast(r, v, seconds, n=160):
     L = np.linalg.norm(r)
     V = np.sqrt(MU_SUN / L)
     T = L / V
-    x = np.zeros((14, 1))
+    x = np.zeros((15, 1))
     x[0:3, 0], x[3:6, 0] = r / L, v / V
     steps, keep = coast_grid(x[0:6, 0], seconds / T, n, 1.0), [x]
     rk4(x, seconds / T, steps, 0.0, 1.0, np.inf, keep)
@@ -215,7 +243,7 @@ def _coast(r, v, seconds, n=160):
     return np.concatenate([[0.0], np.cumsum(steps)]) * seconds, P[:, 0:3] * L, P[:, 3:6] * V
 
 
-def _patched(f, q, t0, A):
+def _patched(f, q, t0, A, ve):
     """Waiting, flyby and mid-course trips: coasting arcs joined by instant burns."""
     route = [q["origin"], *_via(f["kind"]), q["destination"]]
     burn_at = {float(t): np.asarray(x, float) for _, t, x in f["burns"]}
@@ -228,12 +256,14 @@ def _patched(f, q, t0, A):
             thrust.append(powered)
         day.append((t - t0) / DAY); R.append(r); Vel.append(v)
 
-    last = len(nodes) - 1
+    last, spent = len(nodes) - 1, 0.0
     push(nodes[0][0], *nodes[0][2], False)
     for i, (t, who, (r, _), dv, rp) in enumerate(nodes):
         kind = "depart" if i == 0 else "arrive" if i == last else "burn" if who == "burn" else "flyby"
         alt = float(rp - BODIES[who][2]) / 1e3 if kind == "flyby" else None
-        events.append(_event(kind, max(0.0, (t - t0) / DAY), dv, C / A * np.sinh(dv / C),
+        burn_s = float(burn_up(dv / C, A * np.exp(spent / ve), ve)[0])
+        spent += dv
+        events.append(_event(kind, max(0.0, (t - t0) / DAY), dv, burn_s,
                              None if who == "burn" else who, alt))
         if i < last:
             t2, _, (r2, _), _, _ = nodes[i + 1]
