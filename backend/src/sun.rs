@@ -6,7 +6,7 @@
 use crate::bodies::*;
 use crate::plan::{plan as plan_one, Found};
 use crate::stop::Stop;
-use crate::thrust::{burn_up, seed, solve, Direct, Task};
+use crate::thrust::{burn_up, seed, solve, Direct, Effort, Task};
 
 /// Every how many places to look first, before the ones next to the best
 const COARSE: usize = 3;
@@ -47,7 +47,7 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, stop: &Stop, report: &mut dyn Fn
     let mut look = |spot: usize, fully: bool| {
         let one = at(spot);
         let time = if fully {
-            solve(sky, &one, None, stop).map(|direct| length(&direct))
+            solve(sky, &one, None, Effort::Light, stop).map(|direct| length(&direct))
         } else {
             seed(sky, &one, one.sun_min, 150).map(|s| s.tof)
         };
@@ -75,7 +75,7 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, stop: &Stop, report: &mut dyn Fn
     // The fast model is a little off about the best place when burns are a real share of the trip.
     let burning = burn_up(task.budget / C, task.accel, task.exhaust).0;
     if let Some((time, middle)) = found.filter(|b| burning > 0.01 * b.0) {
-        let full = |spot: usize| solve(sky, &at(spot), None, stop).map_or(f64::INFINITY, |d| length(&d));
+        let full = |spot: usize| solve(sky, &at(spot), None, Effort::Light, stop).map_or(f64::INFINITY, |d| length(&d));
         let mut here = (full(middle), middle);
         if here.0.is_infinite() {
             here.0 = time;

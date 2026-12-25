@@ -3,7 +3,7 @@ use crate::assist::{best_window, midcourse, Plan, Search};
 use crate::bodies::*;
 use crate::flybys::best_flybys;
 use crate::stop::Stop;
-use crate::thrust::{burn_up, seed, solve, Direct, Task, LONGEST};
+use crate::thrust::{burn_up, seed, solve, Direct, Effort, Task, LONGEST};
 
 pub enum Found {
     /// One burn at each end, with full thrust.  It may wait for the best date.
@@ -44,11 +44,15 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop:
         };
         if share_matters {
             let window = (2.2 * YEAR).max(1.1 * again).min(5.0 * YEAR);
-            found = solve(sky, task, Some(window), stop).filter(|d| d.full.is_some());
+            found = solve(sky, task, Some(window), Effort::Full, stop).filter(|d| d.full.is_some());
         }
     }
-    if found.is_none() {
-        found = solve(sky, task, None, stop);
+    let arrives = |d: &Direct| d.full.as_ref().map_or(f64::INFINITY, |f| f.delay + f.tof);
+    if found.as_ref().is_none_or(|d| d.full.as_ref().is_some_and(|f| f.searched)) {
+        let now = solve(sky, task, None, Effort::Full, stop);
+        if found.as_ref().is_none_or(|d| now.as_ref().is_some_and(|n| arrives(n) < arrives(d))) {
+            found = now;
+        }
     }
     if stop.asked() {
         return;
@@ -61,7 +65,7 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop:
         if let Some(full) = &direct.full {
             length = full.delay + full.tof;
             solved = Some((t0 + full.delay, t0 + length));
-            extra_burn = full.most_coast_switch > 1.001;
+            extra_burn = full.most_coast_switch > 1.001 || full.searched;
         }
         horizon = horizon.min(1.02 * length);
         report(Found::Direct(direct));

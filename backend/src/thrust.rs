@@ -28,6 +28,8 @@ pub struct Setting {
     pub c: f64,
     /// One over the exhaust speed
     pub lighter: f64,
+    /// Where the Sun is, which is the origin except while looking for a way around it
+    pub sun: Vec3,
 }
 
 #[derive(Clone, Copy)]
@@ -65,7 +67,8 @@ impl Flight {
 
     /// Rates of change.  `power` is the acceleration of the full ship, 0 for a coast.
     fn rate(&self, power: f64, on: &Setting) -> Flight {
-        let Flight { r, u, p, q, .. } = *self;
+        let Flight { u, p, q, .. } = *self;
+        let r = self.r - on.sun;
         let c2 = on.c * on.c;
         let g2 = 1.0 + u.dot(u) / c2;
         let g = g2.sqrt();
@@ -165,14 +168,27 @@ pub struct Task {
     pub sun_min: f64,
 }
 
-fn fast_model(sky: &Sky, task: &Task, eff: f64, retro: bool) -> Option<Seed> {
+/// How a coasting arc goes.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// With the planets around the Sun
+    Forward,
+    Backward,
+    /// As if the Sun had no pull
+    Straight,
+}
+
+fn fast_model(sky: &Sky, task: &Task, eff: f64, way: Way) -> Option<Seed> {
     let a = task.accel;
     let mut lag1 = 0.0;
     let mut out = None;
     for _ in 0..4 {
         let (r1, v1) = sky.state(task.origin, task.t0 + lag1);
         let (r2, v2) = sky.state(task.destination, task.t0 + lag1 + eff);
-        let (w1, w2) = lambert(r1, r2, eff, MU_SUN, retro)?;
+        let (w1, w2) = match way {
+            Way::Straight => ((r2 - r1) / eff, (r2 - r1) / eff),
+            _ => lambert(r1, r2, eff, MU_SUN, way == Way::Backward)?,
+        };
         let (e1, e2) = (w1 - v1, v2 - w2);
         let (n1, n2) = (e1.norm(), e2.norm());
         let kick = |n: f64| C * (n / C).min(0.9999).atanh();
@@ -198,20 +214,24 @@ fn fast_model(sky: &Sky, task: &Task, eff: f64, retro: bool) -> Option<Seed> {
 /// Shortest trip whose fast-model cost fits the budget.  It also covers a trip limited by acceleration,
 /// where the coast shrinks to its floor first.  `points`: trip times tried at first, normally 600.
 pub fn seed(sky: &Sky, task: &Task, sun_min: f64, points: usize) -> Option<Seed> {
+    seed_among(sky, task, sun_min, points, &[Way::Forward, Way::Backward])
+}
+
+fn seed_among(sky: &Sky, task: &Task, sun_min: f64, points: usize, ways: &[Way]) -> Option<Seed> {
     let (r1, r2) = (sky.place(task.origin, task.t0), sky.place(task.destination, task.t0));
     let d = (r2 - r1).norm();
     let low = 0.3 * (d / (task.accel * (task.budget / task.exhaust).min(600.0).exp()) + (d / C) * (d / C)).sqrt();
     let mean = 0.5 * (r2.norm() + r1.norm());
     let high = (4.0 * std::f64::consts::PI * (mean * mean * mean / MU_SUN).sqrt()).min(LONGEST);
     let mut best: Option<Seed> = None;
-    for retro in [false, true] {
+    for &way in ways {
         let mut grid = geomspace(low, high, points);
         let mut found = None;
         for _ in 0..6 {
             found = None;
             let mut at = 0;
             for (i, &eff) in grid.iter().enumerate() {
-                let Some(m) = fast_model(sky, task, eff, retro) else { continue };
+                let Some(m) = fast_model(sky, task, eff, way) else { continue };
                 let fits = m.dv1 + m.dv2 <= task.budget && m.coast >= FLIP * m.tof && m.sun >= sun_min * AU;
                 if fits && found.is_none_or(|b: Seed| m.tof < b.tof) {
                     found = Some(m);
@@ -309,6 +329,8 @@ pub struct Full {
     pub dv1: f64,
     pub ship_time: f64,
     pub accel_limited: bool,
+    /// The first guess failed and a longer search found this answer, which may not be the best there is.
+    pub searched: bool,
     /// Above 1, another burn on the way would help.
     pub most_coast_switch: f64,
     /// Points of the path in each burn
@@ -345,6 +367,26 @@ fn costates(z: &Unknowns) -> (Vec3, Vec3) {
     (vec3(z[0], z[1], z[2]), vec3(z[3], z[4], z[5]))
 }
 
+/// An answer with what it was solved for, so that the search can go on from elsewhere and come back.
+struct Found {
+    answer: Answer,
+    delay: f64,
+    limited: bool,
+    coast: [Vec<f64>; 2],
+}
+
+/// How far to go when the first guess doesn't lead to an answer.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Effort {
+    /// For comparing many trips
+    Light,
+    /// Tries every starting point there is, which can take seconds.
+    Full,
+}
+
+/// Rounds of Newton's method allowed in the harder searches of one trip
+const MOST_ROUNDS: usize = 500;
+
 /// The boundary-value problem in units where the trip is about 1 long and the thrust is 1.
 struct Shooting<'a> {
     sky: &'a Sky,
@@ -369,6 +411,9 @@ struct Shooting<'a> {
     unit: [f64; 6],
     delay: f64,
     start: Flight,
+    effort: Effort,
+    /// Rounds of Newton's method so far
+    rounds: usize,
 }
 
 impl Shooting<'_> {
@@ -488,6 +533,7 @@ impl Shooting<'_> {
             for i in 0..6 {
                 self.unit[i] = z[i] / size;
             }
+            self.rounds += 1;
             let answer = self.newton(z);
             z = answer.z;
             let wrong = if self.limited {
@@ -558,6 +604,180 @@ impl Shooting<'_> {
         got
     }
 
+    fn spent(&self) -> bool {
+        self.stop.asked() || self.rounds > MOST_ROUNDS
+    }
+
+    /// Fits the steps of the coast to an answer, since its path may differ from the first guess.
+    fn fit_steps(&mut self, z: &Unknowns) {
+        let (p, q) = costates(z);
+        let start = Flight { p, q, m: z[9], ..self.start };
+        let x = start.fly(z[6], &self.burn[self.rough as usize], self.power, &self.on, |_| {});
+        self.coast = [COAST_STEPS, COAST_STEPS / 3].map(|n| coast_grid(x.r, x.u, z[7], n, self.on.mu));
+    }
+
+    /// Changes the problem little by little and takes an answer along.  `change` sets the problem from
+    /// 0, where `got` holds, to 1.  None if the answer is lost on the way.
+    fn follow(&mut self, mut got: Answer, change: impl Fn(&mut Self, f64)) -> Option<Answer> {
+        let (mut at, mut step) = (0.0, 0.2_f64);
+        let mut last: Option<(f64, Unknowns)> = None;
+        while at < 1.0 {
+            if self.spent() {
+                return None;
+            }
+            let limited = self.limited;
+            let to = if at + step > 1.0 - 1e-9 { 1.0 } else { at + step };
+            let mut z = got.z;
+            if let Some((before, old)) = last {
+                for i in 0..UNKNOWNS {
+                    z[i] += (z[i] - old[i]) / (at - before) * (to - at);
+                }
+                for i in 6..9 {
+                    z[i] = z[i].max(0.2 * got.z[i]);
+                }
+            }
+            change(self, to);
+            let new = self.settle(z);
+            if new.good() {
+                last = Some((at, got.z));
+                (got, at) = (new, to);
+                step *= 2.0;
+                self.fit_steps(&got.z);
+            } else {
+                self.limited = limited;
+                step /= 3.0;
+                if step < 3e-3 {
+                    return None;
+                }
+            }
+        }
+        Some(got)
+    }
+
+    fn found(&self, answer: Answer) -> Found {
+        Found { answer, delay: self.delay, limited: self.limited, coast: self.coast.clone() }
+    }
+
+    fn go_to(&mut self, found: &Found) {
+        self.leave(found.delay);
+        self.limited = found.limited;
+        self.coast = found.coast.clone();
+    }
+
+    /// Arrival after t0, s
+    fn arrival(&self, found: &Found) -> f64 {
+        let z = &found.answer.z;
+        found.delay + (z[6] + z[7] + z[8]) * self.time
+    }
+
+    fn sooner(&self, a: Option<Found>, b: Option<Found>) -> Option<Found> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(if self.arrival(&b) < self.arrival(&a) { b } else { a }),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Solves the trip as if the Sun had no pull, which is easy, then brings the pull in.
+    ///
+    /// On the way an answer can cease to exist, mostly when the path passes near the Sun, while the
+    /// path on its other side goes on.  So this also brings the pull in with the Sun moved to either
+    /// side of the path, and then moves the Sun back.
+    fn around_the_sun(&mut self) -> Option<Found> {
+        let pull = self.on.mu;
+        let best = self.each_side(pull);
+        self.on.mu = pull;
+        self.on.sun = Vec3::ZERO;
+        best
+    }
+
+    fn each_side(&mut self, pull: f64) -> Option<Found> {
+        let task = Task { t0: self.task.t0 + self.delay, ..*self.task };
+        let near = seed_among(self.sky, &task, 0.0, 600, &[Way::Straight])?;
+        self.on.mu = 0.0;
+        let z = self.guess(&near)?;
+        let straight = Some(self.settle(z)).filter(Answer::good)?;
+        let straight = self.found(straight);
+        let mut closest = straight.answer.end;
+        self.miss(&straight.answer.z, |x| {
+            if x.r.norm() < closest.r.norm() {
+                closest = *x;
+            }
+        });
+        let out = closest.r - closest.u * (closest.r.dot(closest.u) / closest.u.dot(closest.u));
+        let distance = out.norm();
+        let room = 0.5 * self.start.r.norm().min(straight.answer.end.r.norm());
+        let mut best = None;
+        for aside in [0.0, distance + room, -room] {
+            if aside != 0.0 && !(distance > 0.0 && distance < 2.0 * room) {
+                continue;
+            }
+            self.go_to(&straight);
+            let place = if aside == 0.0 { Vec3::ZERO } else { out * (aside / distance) };
+            let mut got = self.follow(straight.answer, |s, x| {
+                s.on.mu = pull * x;
+                s.on.sun = place;
+            });
+            if aside != 0.0 {
+                got = got.and_then(|got| self.follow(got, |s, x| s.on.sun = place * (1.0 - x)));
+            }
+            let new = got.map(|got| self.found(got));
+            best = self.sooner(best, new);
+        }
+        best
+    }
+
+    /// Solves the trip for a date nearby and moves the date back.
+    fn from_other_dates(&mut self) -> Option<Found> {
+        let home = self.delay;
+        for days in [2.0, -2.0, 4.0, -4.0, 7.0, -7.0, 11.0, -11.0, 16.0, -16.0, 22.0, -22.0, 30.0, -30.0] {
+            if self.spent() {
+                break;
+            }
+            self.leave(home + days * DAY);
+            let Some(near) = self.around_the_sun() else { continue };
+            self.go_to(&near);
+            if let Some(got) = self.follow(near.answer, |s, x| s.leave(home + days * DAY * (1.0 - x))) {
+                return Some(self.found(got));
+            }
+        }
+        self.leave(home);
+        None
+    }
+
+    /// For when the fast model's guess doesn't lead to an answer.
+    fn search(&mut self) -> Option<Found> {
+        let home = self.delay;
+        self.rounds = 0;
+        self.rough = true;
+        let got = self.from_stronger().map(|got| self.best_date(got, 0.2 * DAY));
+        self.rough = false;
+        self.power = 1.0;
+        let got = got.map(|got| self.settle(got.z)).filter(Answer::good);
+        let mut best = got.map(|got| self.found(got));
+        if self.effort == Effort::Light {
+            return best;
+        }
+        // near the Sun the steps have to be finer, or an answer gets lost that is there
+        self.burn[0] = even(2 * self.burn[0].len());
+        self.rounds = 0;
+        self.leave(home);
+        let new = self.around_the_sun().map(|found| {
+            self.go_to(&found);
+            let got = self.best_date(found.answer, 0.2 * DAY);
+            self.found(got)
+        });
+        best = self.sooner(best, new);
+        if best.is_none() && self.wait.is_none() {
+            self.leave(home);
+            best = self.from_other_dates();
+        }
+        // once more with the final steps
+        let best = best?;
+        self.go_to(&best);
+        let got = self.settle(best.answer.z);
+        if got.good() { Some(self.found(got)) } else { None }
+    }
+
     /// Low thrust: the fast model is a poor start, so solve for a stronger engine and weaken it step
     /// by step, extrapolating from the last two answers.
     fn from_stronger(&mut self) -> Option<Answer> {
@@ -584,7 +804,7 @@ impl Shooting<'_> {
         let mut step = 1.4_f64.ln();
         let mut dated = self.power;
         while self.power > 1.0 {
-            if self.stop.asked() {
+            if self.spent() {
                 return None;
             }
             let (was, limited) = (self.power, self.limited);
@@ -618,7 +838,7 @@ impl Shooting<'_> {
                 self.power = was;
                 self.limited = limited;
                 step /= 3.0;
-                if step < 0.01 {
+                if step < if self.effort == Effort::Full { 1e-3 } else { 0.01 } {
                     return None;
                 }
             }
@@ -635,7 +855,7 @@ fn largest(f: &Unknowns) -> f64 {
 /// The direct trip: the fast model's answer, refined to a full finite-thrust optimum.
 ///
 /// It leaves at once, or on the best date within `wait` seconds.
-pub fn solve(sky: &Sky, task: &Task, wait: Option<f64>, stop: &Stop) -> Option<Direct> {
+pub fn solve(sky: &Sky, task: &Task, wait: Option<f64>, effort: Effort, stop: &Stop) -> Option<Direct> {
     let (delay, mut found) = match wait {
         Some(window) => match best_seed(sky, task, window, stop) {
             Some((delay, seed)) => (delay, Some(seed)),
@@ -660,11 +880,14 @@ pub fn solve(sky: &Sky, task: &Task, wait: Option<f64>, stop: &Stop) -> Option<D
     if weak && seed.tof < 20.0 * DAY || stop.asked() {
         return None;
     }
-    let full = refine(sky, task, wait, stop, delay, &seed, weak);
+    let full = refine(sky, task, wait, effort, stop, delay, &seed, weak);
     if weak && full.is_none() { None } else { Some(Direct { seed, full }) }
 }
 
-fn refine(sky: &Sky, task: &Task, wait: Option<f64>, stop: &Stop, delay: f64, seed: &Seed, weak: bool) -> Option<Full> {
+#[allow(clippy::too_many_arguments)]
+fn refine(
+    sky: &Sky, task: &Task, wait: Option<f64>, effort: Effort, stop: &Stop, delay: f64, seed: &Seed, weak: bool,
+) -> Option<Full> {
     let r0 = sky.place(task.origin, task.t0 + delay);
     let r1 = sky.place(task.destination, task.t0 + delay + seed.tof);
     let length = (r1 - r0).norm();
@@ -675,7 +898,7 @@ fn refine(sky: &Sky, task: &Task, wait: Option<f64>, stop: &Stop, delay: f64, se
     let steps = if seed.b1.max(seed.b2) * (MU_SUN / (near * near * near)).sqrt() < 0.3 { 40 } else { 120 };
     let mut shooting = Shooting {
         sky, stop, task, wait, length, speed, time,
-        on: Setting { mu: MU_SUN / (length * speed * speed), c: C / speed, lighter: speed / task.exhaust },
+        on: Setting { mu: MU_SUN / (length * speed * speed), c: C / speed, lighter: speed / task.exhaust, sun: Vec3::ZERO },
         budget: task.budget / speed,
         burn: [even(steps), even(steps / 2)],
         coast: [Vec::new(), Vec::new()],
@@ -685,6 +908,8 @@ fn refine(sky: &Sky, task: &Task, wait: Option<f64>, stop: &Stop, delay: f64, se
         unit: [0.0; 6],
         delay,
         start: Flight::coasting(Vec3::ZERO, Vec3::ZERO),
+        effort,
+        rounds: 0,
     };
     shooting.leave(delay);
     let mut answer = if weak {
@@ -693,17 +918,16 @@ fn refine(sky: &Sky, task: &Task, wait: Option<f64>, stop: &Stop, delay: f64, se
         let z = shooting.guess(seed)?;
         Some(shooting.settle(z)).filter(Answer::good)
     };
+    let searched = answer.is_none();
     if let Some(found) = answer {
         answer = Some(shooting.best_date(found, 0.2 * DAY));
-    } else if seed.tof > 20.0 * DAY {
-        shooting.rough = true;
-        let found = shooting.from_stronger()?;
-        let found = shooting.best_date(found, 0.2 * DAY);
-        shooting.rough = false;
-        shooting.power = 1.0;
-        answer = Some(shooting.settle(found.z)).filter(Answer::good);
+    } else {
+        let found = shooting.search()?;
+        shooting.go_to(&found);
+        answer = Some(found.answer);
     }
     let Answer { z, end, .. } = answer?;
+    let steps = shooting.burn[0].len();
     let mut points = Vec::with_capacity(2 * steps + COAST_STEPS);
     shooting.miss(&z, |x| points.push(*x));
     // from the end of the first burn to the end of the coast
@@ -718,6 +942,7 @@ fn refine(sky: &Sky, task: &Task, wait: Option<f64>, stop: &Stop, delay: f64, se
         dv1: points[steps - 1].dv * speed,
         ship_time: end.ship * time,
         accel_limited: shooting.limited,
+        searched,
         most_coast_switch: switches.iter().copied().fold(0.0, f64::max) / switches[0],
         burn_steps: steps,
         path: points.iter().map(|x| (x.r * length, x.u * speed, x.ship * time)).collect(),
