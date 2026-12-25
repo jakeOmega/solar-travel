@@ -15,6 +15,20 @@ import numpy as np
 
 BASE = os.environ.get("BASE_URL")
 Q = dict(origin="earth", destination="mars", date="2026-12-24", dv_km_s=1000, accel_g=3, may_wait=True)
+
+
+def ship(isp, thrust, dry, ratio, **kw):
+    q = dict(Q, ship=dict(isp_s=isp, thrust_n=thrust, dry_t=dry, propellant_ratio=ratio), **kw)
+    del q["dv_km_s"], q["accel_g"]
+    return q
+
+
+def budget(q):
+    """The rocket equation, km/s."""
+    s = q.get("ship")
+    return s["isp_s"] * 9.80665e-3 * np.log(1 + s["propellant_ratio"]) if s else q["dv_km_s"]
+
+
 CASES = {
     "fast": Q,
     "acceleration-limited": dict(Q, destination="jupiter", dv_km_s=100000),
@@ -26,7 +40,13 @@ CASES = {
     "wait": dict(Q, dv_km_s=6),
     "flyby": dict(Q, destination="mercury", dv_km_s=15),
     "burn on the way": dict(Q, destination="saturn", dv_km_s=30, may_wait=False),
-    "fast model only": dict(Q, destination="neptune", dv_km_s=100000, accel_g=0.05, may_wait=False),
+    "burning all the way": dict(Q, destination="neptune", dv_km_s=100000, accel_g=0.05, may_wait=False),
+    "ship, nuclear thermal": ship(925, 333600, 100, 1.5),
+    "ship, fission pulse": ship(1850, 3.5e6, 200, 2),
+    "ship, star probe": ship(1.08e6, 7.54e6, 1690, 27, destination="neptune"),
+    "ship, fusion": ship(35435, 27800, 829, 1.04, destination="jupiter"),
+    "ship, plasma": ship(4900, 5.8, 5, 0.5),
+    "ship, fast model only": ship(527000, 43, 296, 0.024, destination="neptune", may_wait=False),
     "dwarf planet": dict(Q, destination="eris"),
     "centuries": dict(Q, origin="eris", destination="sedna", dv_km_s=8, may_wait=False),
     "asteroid": dict(Q, origin="mars", destination="psyche", dv_km_s=9),
@@ -70,7 +90,7 @@ def check_trip(q, t):
             i = np.argmin(abs(day - e["day"]))
             miss = np.linalg.norm(pos[i] - body_at(eph, e["body"], e["day"]))
             assert miss < 1e-4 * size, (e["type"], e["body"], miss)
-    assert t["dv_used_km_s"] <= q["dv_km_s"] * (1 + 1e-6)
+    assert t["dv_used_km_s"] <= budget(q) * (1 + 1e-6)
     assert abs(sum(e["dv_km_s"] for e in ev) - t["dv_used_km_s"]) < 1e-6
     assert ev[0]["type"] == "depart" and ev[-1]["type"] == "arrive"
     assert [e["body"] for e in ev if e["type"] == "flyby"] == t["via"]
@@ -101,7 +121,17 @@ def test_trips():
     assert found["wait"][0]["kind"] == "window" and found["wait"][0]["depart_day"] > 600
     assert found["flyby"][0]["kind"] == "flyby" and found["flyby"][0]["events"][1]["altitude_km"] > 0
     assert found["burn on the way"][0]["kind"] == "midcourse"
-    assert found["fast model only"][0]["model"] == "estimate"
+    assert found["burning all the way"][0]["model"] == "full-thrust"
+    assert found["ship, fast model only"][0]["model"] == "estimate"
+    assert found["ship, nuclear thermal"][0]["kind"] == "window"
+    assert found["ship, fusion"][0]["limited_by"] == "acceleration"
+    # constant thrust uses propellant at a constant rate, so the burn times follow from it
+    for name in ("ship, fission pulse", "ship, plasma"):
+        s, t = CASES[name]["ship"], found[name][0]
+        assert t["model"] == "full-thrust" and t["limited_by"] == "budget"
+        flow = s["thrust_n"] / (s["isp_s"] * 9.80665)
+        burn = s["dry_t"] * 1e3 * s["propellant_ratio"] / flow / 86400
+        assert abs(sum(e["burn_days"] for e in t["events"]) / burn - 1) < 1e-4
     assert found["out of reach"] == []
     assert found["dwarf planet"] and found["asteroid"][0]["depart_day"] > 800
     assert all(t["arrive_day"] < 120001 for ts in found.values() for t in ts)
@@ -121,7 +151,9 @@ def test_catalog_and_orbits():
 
 def test_bad_requests():
     for bad in (dict(Q, origin="moon"), dict(Q, destination="earth"), dict(Q, date="2026-02-30"),
-                dict(Q, dv_km_s="fast"), dict(Q, accel_g=0), dict(Q, dv_km_s=1.1e6), dict(Q, accel_g=1.1e5), dict(Q, may_wait="no"), [], dict(Q, date="1800-01-01")):
+                dict(Q, dv_km_s="fast"), dict(Q, accel_g=0), dict(Q, dv_km_s=1.1e6), dict(Q, accel_g=1.1e5), dict(Q, may_wait="no"), [], dict(Q, date="1800-01-01"),
+                ship(900, 1e5, 100, 0), ship(4e7, 1e5, 100, 1), ship(900, 1e-3, 1e6, 1), ship(3e7, 1e9, 1, 1000),
+                dict(Q, ship=5)):
         try:
             solve(bad)
         except urllib.error.HTTPError as e:

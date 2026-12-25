@@ -14,7 +14,9 @@ Errors are `{"error": "message"}` with status 400 for a bad request and 404 for 
 
 ```json
 {"solver": "python-prototype",
- "limits": {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1000000], "accel_g": [0.01, 100000]},
+ "limits": {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1000000], "accel_g": [0.01, 100000],
+            "ship": {"isp_s": [100, 3e7], "thrust_n": [0.001, 1e12], "dry_t": [0.001, 1e9],
+                     "propellant_ratio": [0.01, 1000], "start_g": [5e-6, 100000]}},
  "sun_min_au": 0.1,
  "bodies": [{"id": "mercury", "name": "Mercury", "radius_km": 2439.7,
              "group": "planet", "major": true}]}
@@ -23,7 +25,8 @@ Errors are `{"error": "message"}` with status 400 for a bad request and 404 for 
 Bodies are listed outward from the Sun. `group` is `planet`, `dwarf` (which includes likely
 candidates) or `asteroid`. `major` marks the eight planets and Pluto, for anything that should not
 grow with the list. The page takes the ends of its sliders and the range of its
-boxes from `limits`.
+boxes from `limits`. If `limits.ship` is missing, it hides the choice of describing the ship by its
+engine, so a backend can leave that out.
 
 ## GET /api/orbits?date=2026-12-24
 
@@ -47,6 +50,20 @@ is longer than that.
  "dv_km_s": 14, "accel_g": 3, "may_wait": true}
 ```
 
+To describe the ship by its engine, send `ship` in place of `dv_km_s` and `accel_g`:
+
+```json
+{"origin": "earth", "destination": "saturn", "date": "2026-12-24", "may_wait": true,
+ "ship": {"isp_s": 925, "thrust_n": 333600, "dry_t": 100, "propellant_ratio": 2}}
+```
+
+`dry_t` is everything but propellant, in tonnes, and `propellant_ratio` is propellant mass over that.
+With exhaust speed `ve = isp_s * 9.80665` m/s, the budget is `ve * ln(1 + propellant_ratio)` and must
+be within the limits on `dv_km_s`. Thrust is constant and the ship gets lighter, so after using
+delta-v `b` it accelerates at `start * exp(b / ve)`, where
+`start = thrust_n / (1000 * dry_t * (1 + propellant_ratio))` must be within `start_g`. If both forms
+are sent, `ship` is used. The replies have the same form either way.
+
 `dv_km_s` is proper delta-v (c times rapidity), so it can exceed the speed of light. `accel_g` is what the crew feels. With
 `may_wait` false the ship leaves on the date itself.
 
@@ -68,10 +85,10 @@ replies in memory makes a reload instant.
 
 | Field | Meaning |
 |---|---|
-| `kind` | `direct` (leaves on the date), `window` (waits, then direct), `midcourse` (extra burn on the way), `flyby` |
+| `kind` | `direct` (leaves on the date), `window` (waits, then direct; `full-thrust` when burns take over 3% of the trip), `midcourse` (extra burn on the way), `flyby` |
 | `via` | Flyby body ids in order |
 | `model` | `full-thrust` (continuous thrust, relativity), `impulsive` (instant burns), `estimate` (fast model only) |
-| `limited_by` | `budget` or `acceleration` |
+| `limited_by` | `budget` or `acceleration` (for a `ship`, thrust) |
 | `depart_day`, `arrive_day` | Days after the requested date |
 | `ship_days` | Trip length on the ship's clock |
 | `dv_used_km_s`, `peak_speed_km_s` | Peak speed is relative to the Sun |

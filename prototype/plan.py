@@ -1,9 +1,9 @@
 """One entry point for every budget: python plan.py earth neptune 2026-12-24 --dv 50 --g 3"""
 import argparse
 import numpy as np
-from ephem import AU, AXIS, BODIES, DAY, G0, calendar, date, state
+from ephem import AU, AXIS, BODIES, C, DAY, G0, calendar, date, state
 from assist import best_on_route, midcourse, norm, route_cost
-from thrust import LONGEST, solve
+from thrust import LONGEST, burn_up, seed, solve
 
 YEAR = 365.25 * DAY
 # flyby bodies worth trying, by destination: everything between Venus and the target
@@ -29,44 +29,65 @@ def synodic(a, b):
 
 
 def plan(org, dst, t0, budget, accel, wait=True, sun_min=0.1,
-         report=None):
+         report=None, ve=np.inf):
     """Earliest arrival found.  Returns a list of candidates, best first.
 
     The direct trip leaving now is solved with full thrust and relativity.  Its arrival
     caps the search: waiting, a burn on the way or a flyby is only worth trying if it can
     arrive sooner, so for fast trips the cap leaves nothing to search.
     report: called with each candidate as soon as it is found.
+    ve: exhaust speed.  `accel` is then the acceleration at departure, and it rises as the
+    ship gets lighter.
     """
     found = []
+    burning = burn_up(budget / C, accel, ve)[0]     # time to spend the whole budget
+    # about how long good departure dates take to come round again
+    again = min(synodic(org, dst), 15 * YEAR)
     # an economical trip to the edge of the system takes far longer than 15 years
     size = 0.5 * (norm(state(org, t0)[0]) + norm(state(dst, t0)[0])) / AU
     horizon = min(max(15 * YEAR, 1.3 * 0.5 * size**1.5 * YEAR), LONGEST)
 
     def add(f):
         # Instant burns flatter a trip by up to its burn time, so a smaller lead over a
-        # fully solved trip means nothing.  Nor does one under 0.1%.
+        # fully solved trip means nothing.  Nor does one under 0.1%, or the same trip again:
+        # direct, and leaving at practically the same time.
         if f["note"] == "impulsive" and any(
-                x["detail"]["converged"] and f["arrive"] > x["arrive"] - max(budget / accel, 1e-3 * (x["arrive"] - t0))
-                for x in found if x["kind"] == "direct"):
+                x["detail"]["converged"] and (
+                    f["arrive"] > x["arrive"] - max(burning, 1e-3 * (x["arrive"] - t0))
+                    or f["kind"] == "wait, then direct" and abs(f["depart"] - x["depart"]) < max(burning, DAY))
+                for x in found if x["note"] != "impulsive"):
             return
         found.append(f)
         if report:
             report(f)
 
-    s = solve(org, dst, t0, accel, budget, sun_min)
-    if s:
+    def direct(s):
         # an unconverged refinement falls back to the fast model
         tof, tag = (s["tof"], s["regime"]) if s["converged"] else (s["seed_tof"], "estimate")
         if min(s["sun"], s["seed"]["sun"] / AU) < 0.99 * sun_min:
             tag += ", passes inside %.2f AU of the Sun" % sun_min
-        add(dict(kind="direct", arrive=t0 + tof, depart=t0, detail=s, note=tag))
-        horizon = min(horizon, 1.02 * tof)
+        leave = t0 + s["delay"]
+        add(dict(kind="direct" if s["delay"] < 0.5 * DAY else "wait, then direct",
+                 arrive=leave + tof, depart=leave, detail=s, note=tag))
+        return tof
+
+    s = None
+    if wait:
+        # The date search further down treats burns as instant.  When they take a real share
+        # of the trip, look for the best date with full thrust.
+        now = seed(org, dst, t0, accel, budget, sun_min, ve=ve)
+        if now is None and burning > 30 * DAY or now and now["tof"] > 30 * DAY and burning > 0.03 * now["tof"]:
+            s = solve(org, dst, t0, accel, budget, sun_min, ve=ve, wait=min(max(2.2 * YEAR, 1.1 * again), 5 * YEAR))
+    if s is None or not s["converged"]:
+        s = solve(org, dst, t0, accel, budget, sun_min, ve=ve)
+    if s:
+        horizon = min(horizon, 1.02 * (s["delay"] + direct(s)))
         extra_burn = not s["converged"] or s["max_coast_W"] > 1.001
     else:
         extra_burn = True
     # The searches below treat burns as instant, which would break the acceleration limit
     # when spending the budget takes a real share of the trip.
-    if horizon < 30 * DAY or budget / accel > 0.1 * horizon:
+    if horizon < 30 * DAY or burning > 0.1 * horizon:
         return found
     if extra_burn:
         r = midcourse(org, dst, t0, budget, horizon, wait=wait, sun_min=sun_min)
@@ -78,7 +99,6 @@ def plan(org, dst, t0, budget, accel, wait=True, sun_min=0.1,
         if max(AXIS[org], AXIS[dst]) < 5:
             # good dates recur each synodic period: 2 years or less between inner planets,
             # but up to decades between two asteroids
-            again = min(synodic(org, dst), 15 * YEAR)
             window = max(window, 1.1 * again)
             hohmann = 0.5 * ((AXIS[org] + AXIS[dst]) / 2)**1.5 * YEAR
             # keeps the date grid fine when that is enough to cover every window
@@ -110,10 +130,12 @@ if __name__ == "__main__":
     p.add_argument("date", help="YYYY-MM-DD")
     p.add_argument("--dv", type=float, required=True, help="budget, km/s")
     p.add_argument("--g", type=float, default=3.0, help="acceleration limit, g")
+    p.add_argument("--isp", type=float, help="specific impulse, s; --g is then the starting acceleration")
     p.add_argument("--no-wait", action="store_true", help="leave on the date itself")
     a = p.parse_args()
     t0 = date(*map(int, a.date.split("-")))
-    res = plan(a.origin, a.destination, t0, a.dv * 1e3, a.g * G0, wait=not a.no_wait)
+    res = plan(a.origin, a.destination, t0, a.dv * 1e3, a.g * G0, wait=not a.no_wait,
+               ve=a.isp * G0 if a.isp else np.inf)
     if not res:
         print("no trip found at this budget")
     for f in res:

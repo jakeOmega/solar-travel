@@ -1,4 +1,5 @@
 import { add, duration, getJSON, lines, num } from "./common.js";
+import { DRIVES, GROUPS } from "./drives.js";
 import { SkyMap, locate } from "./map.js";
 import { fitSlider } from "./sliders.js";
 
@@ -26,35 +27,103 @@ function how(t) {
   if (t.kind === "window") return t.depart_day < 1 ? "Direct" : "Wait, then go direct";
   return "Direct, leaving on the date";
 }
+
 // ---- inputs ----
 
-const FIELDS = { dv: "dv_km_s", accel: "accel_g" };
+// box id: [name in the interface, name in messages]
+const NUMBERS = { dv: ["dv_km_s", "Delta-v"], accel: ["accel_g", "Acceleration"] };
+const SHIP = {
+  isp: ["isp_s", "Specific impulse"], thrust: ["thrust_n", "Thrust"], dry: ["dry_t", "Payload mass"],
+  ratio: ["propellant_ratio", "Propellant to payload"],
+};
+const SLIDERS = ["dv", "accel", "ratio"];
+const G0 = 9.80665;
+const byShip = () => $("mode").value === "ship";
+const typed = id => parseFloat($(id).value.replace(/,/g, ""));
+const exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 });
+
+/** What a ship can do: exhaust speed and delta-v in km/s, acceleration at start and end in g. */
+function abilities(s) {
+  const ve = s.isp_s * G0 / 1000, end = s.thrust_n / (s.dry_t * 1000 * G0);
+  return { ve, dv: ve * Math.log1p(s.propellant_ratio), start: end / (1 + s.propellant_ratio), end };
+}
+const budget = q => q.ship ? abilities(q.ship).dv : q.dv_km_s;
+
+function readBoxes(fields, limits) {
+  const out = {};
+  let problem;
+  for (const [id, [key, label]] of Object.entries(fields)) {
+    const v = typed(id), [lo, hi] = limits[key], bad = !(v >= lo && v <= hi);
+    $(id).setAttribute("aria-invalid", bad);
+    if (bad) problem ??= `${label} must be from ${num(lo)} to ${num(hi)}.`;
+    out[key] = v;
+  }
+  return { out, problem };
+}
 
 function readForm() {
   const q = {
     origin: $("origin").value, destination: $("destination").value, date: $("date").value,
     may_wait: $("may-wait").checked,
   };
-  for (const [id, key] of Object.entries(FIELDS)) {
-    const v = parseFloat($(id).value.replace(/,/g, "")), [lo, hi] = catalog.limits[key];
-    const bad = !(v >= lo && v <= hi);
-    $(id).setAttribute("aria-invalid", bad);
-    if (bad) return { problem: `${id === "dv" ? "Delta-v" : "Acceleration"} must be from ${num(lo)} to ${num(hi)}.` };
-    q[key] = v;
-  }
+  const ship = byShip(), { out, problem } = ship ? readBoxes(SHIP, catalog.limits.ship) : readBoxes(NUMBERS, catalog.limits);
+  if (problem) return { problem };
+  if (ship) {
+    const can = abilities(out), [slow, fast] = catalog.limits.dv_km_s, [weak, strong] = catalog.limits.ship.start_g;
+    if (can.dv < slow || can.dv > fast) return { problem: `This ship has ${num(can.dv)} km/s of delta-v. The planner covers ${num(slow)} to ${num(fast)}.` };
+    if (can.start < weak) return { problem: `This ship starts at only ${num(can.start, 2)} g, too weak for the planner. Give it more thrust, less payload or less propellant.` };
+    if (can.start > strong) return { problem: `This ship starts at ${num(can.start)} g. The planner stops at ${num(strong)}.` };
+    q.ship = out;
+  } else Object.assign(q, out);
   const [from, to] = catalog.limits.date;
   if (!q.date || q.date < from || q.date > to) return { problem: `Pick a date from ${from.slice(0, 4)} to ${to.slice(0, 4)}.` };
   if (q.origin === q.destination) return { problem: "Pick two different bodies." };
   return { q };
 }
 
-function fillForm(q) {
+function setBox(id, v, text = num) {
+  $(id).value = text(v);
+  if (SLIDERS.includes(id)) $(id + "-slide").value = Math.log10(v);
+}
+function fillForm({ q, ship, count, drive, mode }) {
   $("origin").value = q.origin; $("destination").value = q.destination; $("date").value = q.date;
   $("may-wait").checked = q.may_wait;
-  for (const [id, key] of Object.entries(FIELDS)) {
-    $(id).value = num(q[key]);
-    $(id + "-slide").value = Math.log10(q[key]);
+  for (const [id, [key]] of Object.entries(NUMBERS)) setBox(id, q[key]);
+  for (const [id, [key]] of Object.entries(SHIP)) setBox(id, ship[key], exact);
+  setBox("count", count, exact);
+  $("drive").value = drive;
+  $("mode").value = mode;
+  showShip();
+}
+
+const chosenDrive = () => DRIVES.find(d => d.id === $("drive").value);
+
+/** Show the chosen way to describe the ship, and what the ship adds up to. */
+function showShip() {
+  $("by-numbers").hidden = byShip();
+  $("by-ship").hidden = !byShip();
+  const d = chosenDrive(), note = $("drive-note"), sum = $("ship-sum");
+  note.replaceChildren(); sum.replaceChildren();
+  note.hidden = $("count-row").hidden = !d;
+  if (d) {
+    add(note, "b", `${GROUPS[d.group]}.`);
+    note.append(d.note + (d.design_ratio ? ` That design's ratio is ${d.design_ratio} : 1. ` : " "));
+    const a = add(note, "a", "Source");
+    a.href = d.source; a.target = "_blank"; a.rel = "noopener";
   }
+  const s = Object.fromEntries(Object.entries(SHIP).map(([id, [key]]) => [key, typed(id)])), can = abilities(s);
+  if (!(can.dv > 0 && can.start > 0 && isFinite(can.end))) return;
+  add(sum, "b", `${num(can.dv)} km/s of delta-v`);
+  sum.append(`Starts at ${num(can.start, 2)} g with full tanks and reaches ${num(can.end, 2)} g as they empty. Leaves weighing ${num(s.dry_t * (1 + s.propellant_ratio))} t.`);
+  const engines = d?.engine_t * typed("count");
+  if (engines >= s.dry_t) add(sum, "span", `The engine${typed("count") > 1 ? "s weigh" : " weighs"} ${num(engines)} t, as much as the whole payload mass here or more.`, "warn");
+}
+
+function pickDrive() {
+  const d = chosenDrive();
+  if (d) { setBox("isp", d.isp_s, exact); setBox("count", d.engines ?? 1, exact); setBox("thrust", d.thrust_n * (d.engines ?? 1), exact); setBox("dry", d.dry_t, exact); }
+  showShip();
+  changed();
 }
 
 let timer;
@@ -73,11 +142,11 @@ function status(text, error) { $("status").textContent = text; $("status").class
 async function solve(q) {
   request?.abort();
   const mine = request = new AbortController(), signal = mine.signal, start = performance.now();
-  history.replaceState(null, "", "#" + new URLSearchParams(q));
+  history.replaceState(null, "", "#" + address(q));
   const { date, dv_km_s, accel_g, may_wait } = q;
   $("to-times").href = "times.html#" + new URLSearchParams({ date, dv_km_s, accel_g, may_wait });
   $("results").classList.add("stale");
-  let first = true, searching = "Solving…";
+  let first = true, searching = q.ship && abilities(q.ship).start < 0.01 ? "Solving. Weak engines can take a few minutes…" : "Solving…";
   const clock = setInterval(() => {
     const s = Math.round((performance.now() - start) / 1000);
     status(s > 1 ? `${searching} ${s} s` : searching);
@@ -140,8 +209,9 @@ function results() {
   const t = shown, route = `${names[query.origin]} to ${names[query.destination]}`;
   if (!t) {
     add($("answer"), "p", "No trip found", "big");
-    add($("answer"), "p", `${route} on ${num(query.dv_km_s)} km/s. Try a larger budget`
+    add($("answer"), "p", `${route} on ${num(budget(query))} km/s. Try ${query.ship ? "more propellant or a stronger engine" : "a larger budget"}`
       + (query.may_wait ? "." : ", or let the ship wait for a better date."), "how");
+    if (query.ship && abilities(query.ship).start < 5e-5) note("Engines this weak often need to loop around the Sun more than once on the way. The planner can't work out such trips yet.", true);
     note("Searches look 15 years ahead, or longer for distant bodies. They cover direct trips, one extra burn and up to two flybys.");
     return;
   }
@@ -152,7 +222,12 @@ function results() {
   row("Leave", when(t.depart_day, fine));
   if (t.depart_day >= 1) row("Wait first", duration(t.depart_day));
   row("Arrive", when(t.arrive_day, fine));
-  row("Delta-v used", `${num(t.dv_used_km_s)} of ${num(query.dv_km_s)} km/s`);
+  row("Delta-v used", `${num(t.dv_used_km_s)} of ${num(budget(query))} km/s`);
+  if (query.ship) {
+    const { dry_t, propellant_ratio } = query.ship, full = dry_t * propellant_ratio;
+    const used = dry_t * (1 + propellant_ratio) * -Math.expm1(-t.dv_used_km_s / abilities(query.ship).ve);
+    row("Propellant used", `${num(used)} of ${num(full)} t`);
+  }
   row("Top speed", `${num(t.peak_speed_km_s)} km/s`);
   if (t.peak_speed_km_s > 0.01 * C_KM_S) row("", `${num(100 * t.peak_speed_km_s / C_KM_S, 2)}% of light speed`);
   const saved = t.arrive_day - t.depart_day - t.ship_days;
@@ -187,7 +262,9 @@ function results() {
   if (t.inside_sun_limit) note(`This path passes ${num(t.sun_min_au, 2)} AU from the Sun, inside the ${catalog.sun_min_au} AU limit. The solver does not bend fast trips around it yet.`, true);
   if (t.model === "estimate") note("The precise solve failed here. This is the fast model's estimate, and the path shown is approximate.", true);
   if (t.model === "impulsive" && burning > 0.02) note(`Burns take ${num(100 * burning, 2)}% of this trip, but this search treats them as instant. The real trip would be slower.`, true);
-  if (t.limited_by === "acceleration") note("Acceleration is the limit here. A larger budget would not make this trip faster.");
+  if (t.limited_by === "acceleration") note(query.ship ? "Thrust is the limit here, and the unused propellant is dead weight. Carrying less would make this trip faster."
+    : "Acceleration is the limit here. A larger budget would not make this trip faster.");
+  if (query.ship) note("Thrust stays constant while the ship gets lighter, so it accelerates harder as it burns.");
   if (t.dv_used_km_s > C_KM_S) note("Delta-v is what the engine delivers as felt on board, so it can exceed the speed of light. The ship never does.");
   if (t.model === "impulsive") note("This is the best trip the search found. It may not be the best possible.");
   note("Trips start and end matched to each body's motion, outside its gravity well.");
@@ -300,15 +377,30 @@ function play() {
 
 function listen() {
   for (const id of ["origin", "destination", "date", "may-wait"]) $(id).addEventListener("change", () => changed());
-  for (const id of Object.keys(FIELDS)) {
-    const slide = $(id + "-slide");
-    slide.addEventListener("input", () => { $(id).value = num(+(10 ** slide.value).toPrecision(3)); changed(350); });
+  for (const id of SLIDERS) {
+    $(id + "-slide").addEventListener("input", () => {
+      $(id).value = num(+(10 ** $(id + "-slide").value).toPrecision(3));
+      showShip();
+      changed(350);
+    });
+  }
+  for (const id of [...Object.keys(NUMBERS), ...Object.keys(SHIP)]) {
     $(id).addEventListener("input", () => {
-      const v = parseFloat($(id).value.replace(/,/g, ""));
-      if (v > 0) slide.value = Math.log10(v);
+      if (SLIDERS.includes(id) && typed(id) > 0) $(id + "-slide").value = Math.log10(typed(id));
+      if (id === "isp" || id === "thrust") $("drive").value = "";      // no longer the listed drive
+      showShip();
       changed(600);
     });
   }
+  $("mode").addEventListener("change", () => { showShip(); changed(); });
+  $("drive").addEventListener("change", pickDrive);
+  $("count").addEventListener("input", () => {
+    const n = typed("count"), bad = !(n >= 1 && Number.isInteger(n));
+    $("count").setAttribute("aria-invalid", bad);
+    if (!bad) setBox("thrust", chosenDrive().thrust_n * n, exact);
+    showShip();
+    if (!bad) changed(600);
+  });
   $("controls").addEventListener("submit", e => { e.preventDefault(); changed(); });
   $("swap").onclick = () => {
     [$("origin").value, $("destination").value] = [$("destination").value, $("origin").value];
@@ -335,6 +427,12 @@ function listen() {
   new ResizeObserver(chart).observe($("chart"));
 }
 
+/** The trip as an address, so that it can be bookmarked. */
+function address(q) {
+  const { ship, ...rest } = q;
+  return new URLSearchParams({ ...rest, ...ship, ...(ship && $("drive").value && { drive: $("drive").value }) });
+}
+
 function fromAddress() {
   const now = new Date(), pad = n => String(n).padStart(2, "0");
   const q = {
@@ -346,7 +444,12 @@ function fromAddress() {
   for (const k of ["dv_km_s", "accel_g"]) if (+p.get(k) > 0) q[k] = +p.get(k);
   if (/^\d{4}-\d\d-\d\d$/.test(p.get("date"))) q.date = p.get("date");
   if (p.has("may_wait")) q.may_wait = p.get("may_wait") !== "false";
-  return q;
+  const known = DRIVES.find(d => d.id === p.get("drive")), drive = known ?? DRIVES.find(d => d.id === "nerva");
+  const ship = { isp_s: drive.isp_s, thrust_n: drive.thrust_n, dry_t: drive.dry_t, propellant_ratio: 2 };
+  for (const k in ship) if (+p.get(k) > 0) ship[k] = +p.get(k);
+  const count = Math.max(1, Math.round(ship.thrust_n / drive.thrust_n));
+  const listed = drive.isp_s === ship.isp_s && Math.abs(drive.thrust_n * count / ship.thrust_n - 1) < 1e-4;
+  return { q, ship, count, drive: listed ? drive.id : "", mode: p.has("isp_s") && catalog.limits.ship ? "ship" : "numbers" };
 }
 
 try {
@@ -360,7 +463,14 @@ try {
   }
   major = new Set(catalog.bodies.filter(b => b.major).map(b => b.id));
   [$("date").min, $("date").max] = catalog.limits.date;
-  for (const [id, key] of Object.entries(FIELDS)) fitSlider($(id + "-slide"), catalog.limits[key]);
+  for (const [g, label] of Object.entries(GROUPS)) {
+    const box = add($("drive"), "optgroup");
+    box.label = label;
+    for (const d of DRIVES) if (d.group === g) box.append(new Option(d.name, d.id));
+  }
+  for (const [id, [key]] of Object.entries(NUMBERS)) fitSlider($(id + "-slide"), catalog.limits[key]);
+  if (catalog.limits.ship) fitSlider($("ratio-slide"), catalog.limits.ship.propellant_ratio);
+  else $("mode-row").hidden = true;            // a backend that only takes delta-v and acceleration
   listen();
   fillForm(fromAddress());
   changed();
