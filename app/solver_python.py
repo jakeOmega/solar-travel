@@ -86,14 +86,18 @@ def check(q):
             raise BadRequest(f"{key} must be one of: " + ", ".join(BODIES))
     if q["origin"] == q["destination"]:
         raise BadRequest("origin and destination must differ")
-    parse_date(q.get("date"))
+    start = parse_date(q.get("date"))
+    start_day, last = q.get("start_day", 0), LIMITS["date"][1]
+    if (isinstance(start_day, bool) or not isinstance(start_day, (int, float))
+            or not 0 <= start_day <= (parse_date(last) - start) / DAY + 1):
+        raise BadRequest(f"start_day must be a number of days from 0 to the end of {last}")
     may_wait = q.get("may_wait", True)
     if not isinstance(may_wait, bool):
         raise BadRequest("may_wait must be true or false")
     power = {"ship": _check_ship(q["ship"])} if "ship" in q else {
         k: _number(q, k) for k in ("dv_km_s", "accel_g")}
     return dict(origin=q["origin"], destination=q["destination"], date=q["date"],
-                may_wait=may_wait, **power)
+                start_day=start_day, may_wait=may_wait, **power)
 
 
 # ---- bodies ----
@@ -160,7 +164,7 @@ def ephemeris(day, days):
 
 def trips(q, emit):
     """Solve a checked request.  emit(trip) is called for each trip, as it is found."""
-    t0 = parse_date(q["date"])
+    t0 = parse_date(q["date"]) + q["start_day"] * DAY
     budget, A, ve = performance(q)
 
     def report(f):
