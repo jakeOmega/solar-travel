@@ -150,6 +150,13 @@ def test_plan_finds_the_cheap_mars_window():
     assert best["kind"] == "wait, then direct" and 690 * DAY < best["depart"] - T0 < 740 * DAY
 
 
+def test_plan_keeps_a_much_faster_path_on_the_same_date():
+    """The full solve misses the quick path here, and the instant-burn search finds it."""
+    from plan import plan
+    r = plan("mercury", "venus", date(2026, 12, 25), 1e5, 3 * G0)
+    assert r[0]["arrive"] - date(2026, 12, 25) < 40 * DAY
+
+
 def test_instant_burns_never_beat_the_acceleration_limit():
     """Burns fill this trip, so the instant-burn search must not offer its 12 day one."""
     from plan import plan

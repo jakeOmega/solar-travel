@@ -50,11 +50,13 @@ def plan(org, dst, t0, budget, accel, wait=True, sun_min=0.1,
     def add(f):
         # Instant burns flatter a trip by up to its burn time, so a smaller lead over a
         # fully solved trip means nothing.  Nor does one under 0.1%, or the same trip again:
-        # direct, and leaving at practically the same time.
+        # direct, leaving at practically the same time and arriving within 5%.  A much sooner
+        # arrival is another path, which the seed's grid of trip times was too coarse to see.
         if f["note"] == "impulsive" and any(
                 x["detail"]["converged"] and (
                     f["arrive"] > x["arrive"] - max(burning, 1e-3 * (x["arrive"] - t0))
-                    or f["kind"] == "wait, then direct" and abs(f["depart"] - x["depart"]) < max(burning, DAY))
+                    or f["kind"] == "wait, then direct" and abs(f["depart"] - x["depart"]) < max(burning, DAY)
+                    and f["arrive"] > x["arrive"] - 0.05 * (x["arrive"] - t0))
                 for x in found if x["note"] != "impulsive"):
             return
         found.append(f)
