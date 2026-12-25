@@ -5,24 +5,38 @@ an acceleration limit, or an engine (your own or one of 17 real and proposed dri
 
 ## Run the trip planner
 
-Needs Python 3.10 or later. The install includes JPL's DE440 positions, about 120 MB.
+    ./run.sh
+
+Then open http://localhost:8000. The address bar holds the current trip, so it can be bookmarked.
+
+There is nothing to install. The server is written in
+[Rattle](https://github.com/anthropics/rattle), and a ready-made program for 64-bit Intel or AMD
+Linux is in `backend/bin/`. On other systems `run.sh` builds the same source with Rust if that is
+installed.
+
+- **WSL with a Windows browser:** run `./run.sh --host 0.0.0.0`. If localhost doesn't load, use the
+  second address the server prints.
+- **Windows without WSL:** use the Python version below.
+
+### Python version
+
+The solver was first written in Python, and that version stays as the reference. It gives the same
+trips, more slowly. It needs Python 3.10 or later, and the install includes JPL's DE440 positions, about
+120 MB.
 
     python3 -m venv .venv
     .venv/bin/python -m pip install -r app/requirements.txt
     .venv/bin/python app/server.py
 
-Then open http://localhost:8000. The address bar holds the current trip, so it can be bookmarked.
-
 - **Ubuntu or Debian:** if the first line fails, run `sudo apt install python3-venv` and repeat it.
-- **WSL with a Windows browser:** add `--host 0.0.0.0` to the last line. If localhost doesn't
-  load, use the second address the server prints.
+- **WSL with a Windows browser:** add `--host 0.0.0.0` to the last line.
 - **Windows without WSL:** use `py` for `python3`, and `.venv\Scripts\python` for `.venv/bin/python`.
 
 ## Draw the travel-time map
 
 http://localhost:8000/times.html solves all 72 trips between the planets and Pluto, then draws them on
-a plane so that distances match travel times as well as a flat map can. Budgets of 1,000 km/s and
-up take about a minute on four cores. Lower ones take several.
+a plane so that distances match travel times as well as a flat map can. This takes seconds, or
+minutes with the Python version.
 
 - A trip can take longer one way than the other. The map aims for the mean of the two, which is
   also what a least-squares fit to both directions gives.
@@ -33,14 +47,17 @@ up take about a minute on four cores. Lower ones take several.
 
 | Folder | What it is |
 |---|---|
-| `app/` | The page (`static/`) and a small server |
-| `prototype/` | The trajectory solver, in Python |
+| `backend/` | The solver and server, in Rattle |
+| `app/` | The pages (`static/`), the interface between them and a backend, and the Python server |
+| `prototype/` | The reference solver, in Python |
 
-The page reaches the solver only through the interface in [app/API.md](app/API.md), so a backend
-in another language can replace the Python one. To check one, start it and run
+The pages reach the solver only through the interface in [app/API.md](app/API.md), so either
+backend can serve them, or another one. To check one, start it and run
 `BASE_URL=http://localhost:8000 .venv/bin/python app/test_app.py`.
 
 ## Tests
+
+These need the Python version's setup. `backend/README.md` has the checks on the Rattle version.
 
     .venv/bin/python app/test_app.py
     node app/test_fit.mjs
