@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solar System reachability map</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='5' fill='%23d9a400'/><ellipse cx='16' cy='16' rx='14' ry='9' fill='none' stroke='%232a6fdb' stroke-width='2.5'/></svg>">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="reach.css">
+</head>
+<body>
+<form id="controls" aria-label="Ship and start">
+  <h1>Solar System reachability map</h1>
+  <a id="to-planner" href="./">Plan a single trip</a>
+  <label>From <select id="origin"></select></label>
+  <label>Date <input type="date" id="date" required></label>
+  <label>Ship <select id="ship">
+    <option value="numbers">Delta-v and acceleration</option>
+    <option value="own">My own engine</option>
+  </select></label>
+  <div class="ship" id="by-numbers">
+    <div class="slider">
+      <label for="dv">Delta-v budget</label>
+      <span class="number"><input id="dv" inputmode="decimal" autocomplete="off"> km/s</span>
+      <input type="range" id="dv-slide" aria-label="Delta-v budget, logarithmic">
+      <div class="ends" aria-hidden="true"></div>
+    </div>
+    <div class="slider">
+      <label for="accel">Maximum acceleration</label>
+      <span class="number"><input id="accel" inputmode="decimal" autocomplete="off"> g</span>
+      <input type="range" id="accel-slide" aria-label="Maximum acceleration, logarithmic">
+      <div class="ends" aria-hidden="true"></div>
+    </div>
+  </div>
+  <div class="ship" id="by-ship" hidden>
+    <p class="hint" id="drive-note"></p>
+    <div class="slider"><label for="count">Number of engines</label>
+      <span class="number"><input id="count" inputmode="numeric" autocomplete="off"></span></div>
+    <div class="slider"><label for="isp">Specific impulse</label>
+      <span class="number"><input id="isp" inputmode="decimal" autocomplete="off"> s</span></div>
+    <div class="slider"><label for="thrust">Maximum thrust</label>
+      <span class="number"><input id="thrust" inputmode="decimal" autocomplete="off"> N</span></div>
+    <div class="slider"><label for="dry">Payload mass</label>
+      <span class="number"><input id="dry" inputmode="decimal" autocomplete="off" aria-describedby="dry-note"> t</span></div>
+    <p class="hint" id="dry-note">Everything but propellant, engine included.</p>
+    <div class="slider">
+      <label for="ratio">Propellant to payload</label>
+      <span class="number"><input id="ratio" inputmode="decimal" autocomplete="off"> : 1</span>
+      <input type="range" id="ratio-slide" aria-label="Propellant to payload ratio, logarithmic">
+      <div class="ends" aria-hidden="true"></div>
+    </div>
+    <p class="hint" id="ship-sum" role="status"></p>
+  </div>
+  <p id="status" role="status"></p>
+</form>
+
+<main>
+  <section id="mapbox" aria-label="Map">
+    <canvas id="map" role="img" aria-label="Map of the bodies reached so far. The list beside it has the same facts."></canvas>
+    <div id="readout"></div>
+    <div class="legend" id="key">
+      <span><i class="reached"></i>Reachable by now</span>
+      <span><i class="waiting"></i>Not yet</span>
+      <span><i class="coast"></i>Ship on its way</span>
+      <span id="squeezed">Distances from the Sun are squeezed</span>
+    </div>
+    <div class="maptools">
+      <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+      <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+      <button type="button" id="fit">Show all</button>
+      <button type="button" id="true-scale" aria-pressed="false">True scale</button>
+      <button type="button" id="tilt" aria-pressed="false">Tilt</button>
+    </div>
+  </section>
+  <section id="timebox" aria-label="Time">
+    <div class="chartbar">
+      <h2>Time since the date, and when each body comes within reach</h2>
+      <button type="button" id="play">Play</button>
+    </div>
+    <svg id="arrivals" aria-hidden="true"></svg>
+    <input type="range" id="time" min="0" max="1" step="any" value="0" aria-label="Time since the date">
+    <div id="ticks" aria-hidden="true"></div>
+  </section>
+</main>
+
+<aside id="results" aria-label="Bodies in the order they can be reached">
+  <div id="answer"></div>
+  <ol id="bodies"></ol>
+  <div id="notes"></div>
+</aside>
+<script type="module" src="reach.js"></script>
+</body>
+</html>
