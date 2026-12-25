@@ -17,7 +17,7 @@ from plan import plan  # noqa: E402
 from thrust import coast_grid, rk4  # noqa: E402
 
 NAME = "python-prototype"
-LIMITS = {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1e5], "accel_g": [0.01, 1e4]}
+LIMITS = {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1e6], "accel_g": [0.01, 1e5]}
 SUN_MIN_AU = 0.1
 
 _eps = np.radians(84381.448 / 3600)

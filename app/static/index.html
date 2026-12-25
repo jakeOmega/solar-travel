@@ -19,14 +19,14 @@
   <div class="slider">
     <label for="dv">Delta-v budget</label>
     <span class="number"><input id="dv" inputmode="decimal" autocomplete="off"> km/s</span>
-    <input type="range" id="dv-slide" min="1" max="5" step="0.01" aria-label="Delta-v budget, logarithmic">
-    <div class="ends" aria-hidden="true"><span>10</span><span>100</span><span>1k</span><span>10k</span><span>100k</span></div>
+    <input type="range" id="dv-slide" aria-label="Delta-v budget, logarithmic">
+    <div class="ends" aria-hidden="true"></div>
   </div>
   <div class="slider">
     <label for="accel">Maximum acceleration</label>
     <span class="number"><input id="accel" inputmode="decimal" autocomplete="off"> g</span>
-    <input type="range" id="accel-slide" min="-1" max="3" step="0.01" aria-label="Maximum acceleration, logarithmic">
-    <div class="ends" aria-hidden="true"><span>0.1</span><span>1</span><span>10</span><span>100</span><span>1k</span></div>
+    <input type="range" id="accel-slide" aria-label="Maximum acceleration, logarithmic">
+    <div class="ends" aria-hidden="true"></div>
   </div>
   <label class="check"><input type="checkbox" id="may-wait"> Wait at the origin if that arrives sooner</label>
   <p id="status" role="status"></p>
