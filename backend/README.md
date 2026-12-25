@@ -46,3 +46,6 @@ To compare it with the Python version on random trips, also start `.venv/bin/pyt
 
 Trips normally agree in kind, and in arrival to better than 0.01%. Slow trips with a burn on the way
 can arrive sooner here, because this version restarts that search and tries more starting points.
+This version also solves many direct trips precisely that the Python version only estimates, because it
+searches longer when its first guess fails (`search` in `src/thrust.rs`). That can take seconds. What
+still fails is mostly engines so weak that the ship would circle the Sun many times.

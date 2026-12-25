@@ -446,7 +446,7 @@ fn coast(r: Vec3, v: Vec3, time: f64) -> Vec<Point> {
     let steps = coast_grid(start.r, start.u, time / unit, 160, 1.0);
     let mut out = vec![(0.0, r, v)];
     let (mut share, mut i) = (0.0, 0);
-    let on = Setting { mu: 1.0, c: f64::INFINITY, lighter: 0.0 };
+    let on = Setting { mu: 1.0, c: f64::INFINITY, lighter: 0.0, sun: Vec3::ZERO };
     start.fly(time / unit, &steps, 0.0, &on, |x| {
         share += steps[i];
         i += 1;
