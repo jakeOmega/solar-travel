@@ -33,6 +33,21 @@ trips, more slowly. It needs Python 3.10 or later, and the install includes JPL'
 - **WSL with a Windows browser:** add `--host 0.0.0.0` to the last line.
 - **Windows without WSL:** use `py` for `python3`, and `.venv\Scripts\python` for `.venv/bin/python`.
 
+## Onboard view
+
+The strip under the map shows the trip from inside the ship, and follows the time slider and Play.
+**Onboard** hides it.
+
+- **Clocks:** both start when the ship leaves. Above about 10% of light speed they visibly drift apart. The
+  readings include the ship's speed and the Sun's gravity, so on slow trips to the outer planets the
+  ship's clock can end up slightly ahead of Earth's.
+- **Message to Earth:** how long a radio message sent now takes to arrive. The answer has to catch up with
+  the moving ship, and its wait is given in ship time.
+- **Sun:** drawn next to a dashed ring, its size from Earth. Flying away at high speed makes the Sun wider,
+  dimmer and redder than it would look to someone at rest there, and flying toward it does the opposite.
+
+The page works this out from the trip's path (`app/static/onboard.js`), so a backend needs nothing extra.
+
 ## Arrive by a date
 
 "Find" in the planner can look for the lowest delta-v, the lowest acceleration, or with an engine the
@@ -92,5 +107,6 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     node app/test_fit.mjs
     node app/test_arrive.mjs
     node app/test_series.mjs
+    node app/test_onboard.mjs
     .venv/bin/python -m pip install scipy
     .venv/bin/python prototype/test_solver.py
