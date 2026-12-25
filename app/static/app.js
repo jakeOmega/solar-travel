@@ -26,8 +26,9 @@ const short = t => {
 function how(t) {
   if (t.kind === "flyby") return `Flyby of ${list(t.via.map(b => names[b]))}`;
   if (t.kind === "midcourse") return "Extra burn on the way";
-  if (t.kind === "window") return t.depart_day < 1 ? "Direct" : "Wait, then go direct";
-  return "Direct, leaving on the date";
+  const round = t.sun_turns >= 1 ? `, circling the Sun ${num(t.sun_turns, 2)} times` : "";
+  if (t.kind === "window") return (t.depart_day < 1 ? "Direct" : "Wait, then go direct") + round;
+  return "Direct, leaving on the date" + round;
 }
 
 // ---- inputs ----
@@ -314,7 +315,7 @@ function results() {
     add($("answer"), "p", "No trip found", "big");
     add($("answer"), "p", `${route} on ${num(budget(query))} km/s. Try ${query.ship ? "more propellant or a stronger engine" : "a larger budget"}`
       + (query.may_wait ? "." : ", or let the ship wait for a better date."), "how");
-    if (query.ship && abilities(query.ship).start < 5e-5) note("Engines this weak often need to loop around the Sun more than once on the way. The planner can't work out such trips yet.", true);
+    if (query.ship && abilities(query.ship).start < 5e-5) note("Engines this weak often need to circle the Sun many times on the way. The planner can work out most such trips, but not all, so there may be one that it missed.", true);
     note("Searches look 15 years ahead, or longer for distant bodies. They cover direct trips, one extra burn and up to two flybys.");
     return;
   }
@@ -359,7 +360,7 @@ function results() {
     if (e.type === "flyby") add(b, "small", `${when(e.day, fine)}, ${num(e.altitude_km)} km up`);
     else add(b, "small", when(e.day, fine));
     if (e.dv_km_s > 0.001) add(b, "small", `${num(e.dv_km_s)} km/s burn, ${duration(e.burn_days)}`);
-    else add(b, "small", "No burn needed");
+    else add(b, "small", e.type === "arrive" && t.path.thrust.at(-1) ? "The burn ends here" : "No burn needed");
     b.onclick = () => { stop(); setDay(e.day); };
   }
 

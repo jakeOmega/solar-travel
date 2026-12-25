@@ -10,6 +10,7 @@ a server for your own computer, not a public one.
 | File | What it does |
 |---|---|
 | `src/thrust.rs` | Direct trips with continuous thrust and relativity |
+| `src/spiral.rs` | Trips with weak engines, with any number of burns and turns around the Sun |
 | `src/assist.rs` | Waiting and a burn on the way, with instant burns, and what any route costs |
 | `src/flybys.rs` | Routes past any number of planets, on a grid of dates |
 | `src/polish.rs` | Moves such a route off the grid, to its earliest arrival |
@@ -51,5 +52,10 @@ can arrive sooner here, because this version restarts that search and tries more
 small budgets, or only this version finds one, because it looks for longer chains of flybys.
 This version also bends direct trips around the Sun (`src/around.rs`), where the Python version flies through
 the limit or waits. It solves many direct trips precisely that the Python version only estimates, because it
-searches longer when its first guess fails (`search` in `src/thrust.rs`). That can take seconds. What
-still fails is mostly engines so weak that the ship would circle the Sun many times.
+searches longer when its first guess fails (`search` in `src/thrust.rs`). That can take seconds.
+
+Engines with less than half of the Sun's pull, at the end of the trip nearer the Sun, go to `src/spiral.rs` first.
+On 129 random trips of that kind that `src/thrust.rs` could only estimate, it solves 120, half of them in about 0.5 s.
+Where both solve a trip they mostly agree to 0.01%, and where they don't the sooner one is the answer. The failures
+are the weakest engines and budgets that are only just enough. It is not used to or from the Sun beyond Mars and the
+asteroids.

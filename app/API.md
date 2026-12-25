@@ -100,12 +100,13 @@ The launch window chart (`launch.html`) sends up to 4,800 of these with `may_wai
 |---|---|
 | `kind` | `direct` (leaves on the date), `window` (waits, then direct; `full-thrust` when burns take over 3% of the trip), `midcourse` (extra burn on the way), `flyby` (which may also have burns on the way) |
 | `via` | Flyby body ids in order. One may come up more than once |
-| `model` | `full-thrust` (continuous thrust, relativity), `impulsive` (instant burns), `estimate` (fast model only) |
+| `model` | `full-thrust` (continuous thrust; relativity, except where a weak engine needs any number of burns), `impulsive` (instant burns), `estimate` (fast model only) |
 | `limited_by` | `budget` or `acceleration` (for a `ship`, thrust) |
 | `depart_day`, `arrive_day` | Days after the requested date |
 | `ship_days` | Trip length on the ship's clock |
 | `dv_used_km_s`, `peak_speed_km_s` | Peak speed is relative to the Sun |
 | `sun_min_au`, `inside_sun_limit` | Closest approach to the Sun, and whether it breaks `sun_min_au` |
+| `sun_turns` | Times round the Sun. The Python version doesn't send it |
 | `events` | In time order, see below |
 | `path` | `day`, `pos`, `speed_km_s`: one entry per point. `thrust`: one flag per segment, so one shorter |
 
@@ -115,4 +116,5 @@ A `direct` or `window` trip in `full-thrust` has a `burn` too if it had to bend 
 
 Events have `type` (`depart`, `burn`, `flyby`, `arrive`), `body` (null for a burn in open space),
 `day`, `dv_km_s`, `burn_days` and `altitude_km` (closest approach, flybys only). In `full-thrust`
-trips the first burn starts on its `day` and the last one ends on its `day`.
+trips the last burn ends on its `day` and the others start on theirs. A weak engine that never stops has one
+burn, at the `depart` event, and a `dv_km_s` of 0 at `arrive`.

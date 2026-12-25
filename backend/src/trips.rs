@@ -6,6 +6,7 @@ use crate::bodies::*;
 use crate::json::{Value, Writer};
 use crate::lambert::lambert_turns;
 use crate::plan::{plan, Found};
+use crate::spiral::{self, Spiral};
 use crate::stop::Stop;
 use crate::sun;
 use crate::thrust::{burn_up, coast_grid, Direct, Flight, Full, Phase, Seed, Setting, Task};
@@ -298,6 +299,8 @@ impl Trip {
         let (first, last) = (self.path.first()?, self.path.last()?);
         let peak = self.path.iter().map(|p| p.2.norm()).fold(0.0, f64::max) / 1e3;
         let sun = self.path.iter().map(|p| p.1.norm()).fold(f64::INFINITY, f64::min) / AU;
+        let angle = |a: Vec3, b: Vec3| a.cross(b).norm().atan2(a.dot(b));
+        let turns = self.path.windows(2).map(|p| angle(p[0].1, p[1].1)).sum::<f64>() / std::f64::consts::TAU;
         let mut w = Writer::new();
         w.raw("{\"trip\":{\"kind\":").text(self.kind).raw(",\"via\":");
         w.list(&self.via, |w, &b| {
@@ -309,6 +312,7 @@ impl Trip {
         w.raw(",\"ship_days\":").number(self.ship_days);
         w.raw(",\"dv_used_km_s\":").number(self.events.iter().map(|e| e.dv / 1e3).sum());
         w.raw(",\"peak_speed_km_s\":").number(peak).raw(",\"sun_min_au\":").number(sun);
+        w.raw(",\"sun_turns\":").number(rounded(turns, 3));
         w.raw(",\"inside_sun_limit\":").flag(sun < 0.99 * SUN_MIN).raw(",\"events\":");
         w.list(&self.events, |w, e| {
             w.raw("{\"type\":").text(e.kind).raw(",\"body\":");
@@ -347,8 +351,29 @@ impl Trip {
 /// Err says why the solver failed.  After `stop` is asked, the answer means nothing.
 pub fn trips(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)) -> Result<(), String> {
     let mut failed = false;
+    let task = &query.task;
+    let mut soonest = f64::INFINITY; // arrival of a spiral, s
+    if let Some((one, spiral)) = spiral::plan(sky, task, query.may_wait, stop) {
+        match spiral_trip(sky, &one, &spiral).line() {
+            Some(line) => emit(line),
+            None => failed = true,
+        }
+        // nothing else gets more out of an engine that never stops
+        if spiral.limited && !failed {
+            return Ok(());
+        }
+        soonest = spiral.arrival();
+    }
+    let burning = burn_up(task.budget / C, task.accel, task.exhaust).0;
     let mut report = |task: &Task, found: Found| {
-        if stop.asked() {
+        let worth_it = soonest.is_infinite() || match &found {
+            Found::Direct(Direct { full, .. }) => {
+                full.as_ref().is_some_and(|f| f.delay + f.tof < 0.999 * soonest) // no estimates
+            }
+            // instant burns flatter a trip by up to its burn time
+            Found::Patched { plan, .. } => plan.arrive() - task.t0 < soonest - burning.max(1e-3 * soonest),
+        };
+        if stop.asked() || !worth_it {
             return;
         }
         let trip = match &found {
@@ -361,11 +386,10 @@ pub fn trips(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)
             None => failed = true,
         }
     };
-    let task = &query.task;
     if task.origin == SUN || task.destination == SUN {
         sun::plan(sky, task, query.may_wait, stop, &mut report);
     } else {
-        plan(sky, task, query.may_wait, true, f64::INFINITY, stop, &mut |found| report(task, found));
+        plan(sky, task, query.may_wait, true, soonest, stop, &mut |found| report(task, found));
     }
     if failed { Err("the solver failed: a trip came out with values that aren't numbers".into()) } else { Ok(()) }
 }
@@ -426,6 +450,42 @@ fn full_thrust(sky: &Sky, task: &Task, full: &Full) -> Trip {
         model: "full-thrust",
         by_acceleration: full.accel_limited,
         ship_days: full.ship_time / DAY,
+        events,
+        path,
+        thrust,
+    }
+}
+
+/// A trip with any number of burns.  The first and the last belong to the ends if they happen there.
+fn spiral_trip(sky: &Sky, task: &Task, spiral: &Spiral) -> Trip {
+    let start = spiral.delay;
+    let (r0, v0) = sky.state(task.origin, task.t0 + start);
+    let mut path: Vec<Point> = vec![(start / DAY, r0, v0)];
+    path.extend(spiral.path.iter().map(|&(t, r, v)| ((start + t) / DAY, r, v)));
+    let mut events = ends(task, (start / DAY, spiral.arrival() / DAY), (0.0, 0.0), (0.0, 0.0));
+    let mut thrust = Vec::with_capacity(spiral.path.len());
+    let mut now = start;
+    for (i, phase) in spiral.phases.iter().enumerate() {
+        thrust.resize(thrust.len() + phase.steps, phase.burns);
+        let end = events.len() - 1;
+        if phase.burns {
+            if i == 0 {
+                (events[0].dv, events[0].burn) = (phase.dv, phase.time);
+            } else if i + 1 == spiral.phases.len() {
+                (events[end].dv, events[end].burn) = (phase.dv, phase.time);
+            } else {
+                let burn = Event { kind: "burn", body: None, day: now / DAY, dv: phase.dv, burn: phase.time, altitude: None };
+                events.insert(end, burn);
+            }
+        }
+        now += phase.time;
+    }
+    Trip {
+        kind: if start < 0.5 * DAY { "direct" } else { "window" },
+        via: Vec::new(),
+        model: "full-thrust",
+        by_acceleration: spiral.limited,
+        ship_days: (spiral.arrival() - start) / DAY,
         events,
         path,
         thrust,
