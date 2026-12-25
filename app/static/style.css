@@ -64,7 +64,7 @@ input[type=range] { width: 100%; accent-color: var(--coast); margin: 0; min-heig
 #status:empty { visibility: hidden; }
 #status.error { color: var(--ink); border-left: 3px solid var(--burn); padding-left: 9px; }
 
-main { grid-area: main; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; }
+main { grid-area: main; display: grid; grid-template-rows: minmax(0, 1fr) auto auto; min-width: 0; }
 #mapbox { position: relative; min-height: 0; overflow: hidden; }
 #mapbox, #chart { -webkit-user-select: none; user-select: none; }   /* dragging pans or scrubs */
 #map { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
@@ -75,6 +75,16 @@ main { grid-area: main; display: grid; grid-template-rows: minmax(0, 1fr) auto; 
 .legend i { display: inline-block; width: 18px; vertical-align: middle; margin-right: 6px; border-radius: 2px; }
 .legend .burn { height: 5px; background: var(--burn); } .legend .coast { height: 2px; background: var(--coast); }
 .maptools { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 6px; }
+#onboard { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.7fr); gap: 10px 16px; border-top: 1px solid var(--line); background: var(--panel); padding: 10px 14px; }
+#onboard[hidden] { display: none; }
+#onboard p { margin: 1px 0 0; font-size: 12.5px; color: var(--soft); font-variant-numeric: tabular-nums; }
+#onboard div:not(.sun) p:last-child { min-height: 2.9em; }   /* so the map keeps its size while playing */
+#onboard .sun p:last-child { min-height: 1.45em; }
+#onboard .clock { font-size: 17px; font-weight: 600; color: var(--ink); }
+#onboard .sun { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; align-content: start; }
+#onboard .sun > :not(svg) { grid-column: 2; }
+#onboard svg { grid-row: 1 / 5; width: 100px; height: 80px; border-radius: 6px; background: #05080c; }
+#onboard .usual { fill: none; stroke: #8fa0b0; stroke-dasharray: 3 3; }
 #timebox { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 14px 12px; }
 #chart { display: block; width: 100%; height: 130px; touch-action: none; cursor: crosshair; }
 #chart text { fill: var(--soft); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -109,4 +119,6 @@ dt { color: var(--soft); } dd { margin: 0; text-align: right; font-variant-numer
   #controls, #results { border: 0; border-bottom: 1px solid var(--line); overflow: visible; padding: 16px; }
   #status { min-height: 1.5em; position: static; }
   #mapbox { height: 62vh; }
+  #onboard { grid-template-columns: 1fr 1fr; }
+  #onboard .sun { grid-column: 1 / -1; }
 }

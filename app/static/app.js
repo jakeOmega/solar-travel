@@ -2,11 +2,12 @@ import { findLowest, safeArrival } from "./arrive.js";
 import { add, duration, getJSON, lines, num } from "./common.js";
 import { DRIVES, GROUPS } from "./drives.js";
 import { SkyMap, locate } from "./map.js";
+import { OnboardPanel } from "./onboard.js";
 import { fitSlider } from "./sliders.js";
 
 const $ = id => document.getElementById(id);
 const DAY_MS = 86400000, C_KM_S = 299792.458;
-const map = new SkyMap($("map"));
+const map = new SkyMap($("map")), crew = new OnboardPanel($("onboard"));
 let catalog, names, major, orbits, eph;
 let query, trips = [], shown = null, picked = false, day = 0, playing = 0, request = null;
 
@@ -293,8 +294,10 @@ function show(trip) {
   day = trip ? trip.depart_day : 0;
   stop();
   map.scene = { orbits, eph, trip, day, names, major, origin: query.origin, destination: query.destination };
+  crew.load(trip, eph, query.origin, query.destination);
   map.fit();
   $("timebox").hidden = !trip;
+  showOnboard();
   $("time").max = trip ? trip.arrive_day : 1;
   results();
   chart();
@@ -440,6 +443,11 @@ function moveCursor() {
 
 // ---- time ----
 
+function showOnboard() {
+  $("onboard").hidden = !shown || $("board").getAttribute("aria-pressed") !== "true";
+  crew.draw(day);
+}
+
 function setDay(d) {
   day = d;
   if (!map.scene) return;
@@ -447,6 +455,7 @@ function setDay(d) {
   map.draw();
   $("time").value = d;
   moveCursor();
+  crew.draw(d);
   const box = $("readout");
   box.replaceChildren();
   if (!shown) return;
@@ -523,6 +532,10 @@ function listen() {
     map.tilted = !map.tilted;
     $("tilt").setAttribute("aria-pressed", map.tilted);
     map.fit();
+  };
+  $("board").onclick = () => {
+    $("board").setAttribute("aria-pressed", $("board").getAttribute("aria-pressed") !== "true");
+    showOnboard();
   };
   $("play").onclick = () => playing ? stop() : play();
   $("time").addEventListener("input", () => { stop(); setDay(+$("time").value); });
