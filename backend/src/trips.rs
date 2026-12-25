@@ -1,0 +1,438 @@
+//! Turns the solver's answers into the replies described in app/API.md.
+//!
+//! Lengths there are AU and km/s, times are days after the requested date, axes are the J2000 ecliptic.
+use crate::assist::{route_cost, Part, Plan, Search};
+use crate::bodies::*;
+use crate::json::{Value, Writer};
+use crate::lambert::lambert;
+use crate::plan::{plan, Found};
+use crate::stop::Stop;
+use crate::thrust::{coast_grid, Direct, Flight, Full, Seed, Task, BURN_STEPS, COAST_STEPS};
+use crate::vector::{linspace, vec3, Vec3};
+
+const FIRST_DATE: &str = "1950-01-01";
+const LAST_DATE: &str = "2130-12-31";
+/// km/s
+const BUDGETS: (f64, f64) = (1.0, 1e6);
+/// g
+const ACCELERATIONS: (f64, f64) = (0.01, 1e5);
+const MOST_DAYS: f64 = 120000.0;
+/// Keep-out distance from the Sun, AU
+const SUN_MIN: f64 = 0.1;
+
+// ---- request checks ----
+
+/// Seconds from J2000 at the start of a date written YYYY-MM-DD.
+pub fn parse_date(text: Option<&str>) -> Result<f64, String> {
+    let wrong = || "date must be YYYY-MM-DD".to_string();
+    let text = text.ok_or_else(wrong)?;
+    let shaped = text.len() == 10
+        && text.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
+    if !shaped {
+        return Err(wrong());
+    }
+    let part = |from: usize, to: usize| text[from..to].parse::<i64>().unwrap_or(0);
+    let (year, month, day) = (part(0, 4), part(5, 7), part(8, 10));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let last = match month {
+        2 => if leap { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
+    };
+    if year < 1 || day < 1 || day > last {
+        return Err(wrong());
+    }
+    // dates in this form sort as text
+    if text < FIRST_DATE || text > LAST_DATE {
+        return Err(format!("date must be between {FIRST_DATE} and {LAST_DATE}"));
+    }
+    Ok(seconds(year, month, day))
+}
+
+/// A checked trip request.
+#[derive(Clone, Copy)]
+pub struct Query {
+    task: Task,
+    may_wait: bool,
+}
+
+impl Query {
+    pub fn read(q: &Value) -> Result<Query, String> {
+        let Value::Object(_) = q else { return Err("the request must be a JSON object".into()) };
+        let text = |key: &str| match q.get(key) {
+            Some(Value::Text(t)) => Some(t.as_str()),
+            _ => None,
+        };
+        let body = |key: &str| {
+            text(key).and_then(find).ok_or_else(|| {
+                let names: Vec<&str> = BODIES.iter().map(|b| b.name).collect();
+                format!("{key} must be one of: {}", names.join(", "))
+            })
+        };
+        let number = |key: &str, (low, high): (f64, f64)| match q.get(key) {
+            Some(&Value::Number(n)) if n >= low && n <= high => Ok(n),
+            _ => Err(format!("{key} must be a number from {low} to {high}")),
+        };
+        let (origin, destination) = (body("origin")?, body("destination")?);
+        if origin == destination {
+            return Err("origin and destination must differ".into());
+        }
+        let t0 = parse_date(text("date"))?;
+        let may_wait = match q.get("may_wait") {
+            None => true,
+            Some(&Value::Bool(b)) => b,
+            _ => return Err("may_wait must be true or false".into()),
+        };
+        let budget = number("dv_km_s", BUDGETS)? * 1e3;
+        let accel = number("accel_g", ACCELERATIONS)? * G0;
+        Ok(Query { task: Task { origin, destination, t0, accel, budget, sun_min: SUN_MIN }, may_wait })
+    }
+
+    /// Text that is the same for equal requests only.
+    pub fn key(&self) -> String {
+        let Task { origin, destination, t0, accel, budget, .. } = self.task;
+        format!("{origin} {destination} {t0} {accel} {budget} {}", self.may_wait)
+    }
+}
+
+// ---- bodies ----
+
+/// ICRF to J2000 ecliptic axes.
+fn ecliptic(r: Vec3) -> Vec3 {
+    let (sin, cos) = (84381.448_f64 / 3600.0).to_radians().sin_cos();
+    vec3(r.x, cos * r.y + sin * r.z, cos * r.z - sin * r.y)
+}
+
+fn rounded(value: f64, digits: i32) -> f64 {
+    let scale = 10f64.powi(digits);
+    (value * scale).round_ties_even() / scale
+}
+
+fn write_vector(w: &mut Writer, r: Vec3, digits: i32) {
+    w.list([r.x, r.y, r.z], |w, x| {
+        w.number(rounded(x, digits));
+    });
+}
+
+/// Osculating orbit: semi-major axis, eccentricity, and unit vectors to and past perihelion.
+fn ellipse(sky: &Sky, body: usize, t: f64) -> (f64, f64, Vec3, Vec3) {
+    let (r, v) = sky.state(body, t);
+    let h = r.cross(v);
+    let e = v.cross(h) / MU_SUN - r / r.norm();
+    let a = 1.0 / (2.0 / r.norm() - v.dot(v) / MU_SUN);
+    let p = e / e.norm();
+    (a, e.norm(), p, (h / h.norm()).cross(p))
+}
+
+/// Spacing for cubic Hermite samples: 1/24 of a circular orbit at perihelion distance.
+fn sample_days(sky: &Sky, body: usize) -> f64 {
+    let (a, e, _, _) = ellipse(sky, body, 0.0);
+    let nearest = a * (1.0 - e);
+    let step = std::f64::consts::TAU * (nearest * nearest * nearest / MU_SUN).sqrt() / DAY / 24.0;
+    step.min(400.0) // follows the Sun's own 12-year wobble
+}
+
+pub fn catalog() -> String {
+    let mut w = Writer::new();
+    let range = |w: &mut Writer, (low, high): (f64, f64)| {
+        w.list([low, high], |w, x| {
+            w.number(x);
+        });
+    };
+    w.raw("{\"solver\":\"rattle\",\"limits\":{\"date\":");
+    w.list([FIRST_DATE, LAST_DATE], |w, x| {
+        w.text(x);
+    });
+    w.raw(",\"dv_km_s\":");
+    range(&mut w, BUDGETS);
+    w.raw(",\"accel_g\":");
+    range(&mut w, ACCELERATIONS);
+    w.raw("},\"sun_min_au\":").number(SUN_MIN).raw(",\"bodies\":");
+    let mut order: Vec<&Facts> = BODIES.iter().collect();
+    order.sort_by(|a, b| a.axis.total_cmp(&b.axis));
+    w.list(order, |w, b| {
+        let (first, rest) = b.name.split_at(1);
+        w.raw("{\"id\":").text(b.name).raw(",\"name\":").text(&(first.to_ascii_uppercase() + rest));
+        w.raw(",\"radius_km\":").number(b.radius / 1e3).raw(",\"group\":").text(b.group);
+        w.raw(",\"major\":").flag(b.major).raw("}");
+    });
+    w.raw("}");
+    w.out
+}
+
+/// `{"name": {"mercury": ..., ...}}`, with each body's part written by `one`.
+fn by_body(name: &str, mut one: impl FnMut(&mut Writer, usize)) -> String {
+    let mut w = Writer::new();
+    w.raw("{").text(name).raw(":{");
+    for (body, facts) in BODIES.iter().enumerate() {
+        w.raw(if body > 0 { "," } else { "" }).text(facts.name).raw(":");
+        one(&mut w, body);
+    }
+    w.raw("}}");
+    w.out
+}
+
+pub fn orbits(sky: &Sky, date: Option<&str>) -> Result<String, String> {
+    let t = parse_date(date)?;
+    Ok(by_body("orbits", |w, body| {
+        let (a, e, p, q) = ellipse(sky, body, t);
+        let count = (240.0 / (1.0 - e)) as usize + 1; // long ellipses need more points
+        w.list(linspace(0.0, std::f64::consts::TAU, count), |w, turn| {
+            let r = (p * (turn.cos() - e) + q * ((1.0 - e * e).sqrt() * turn.sin())) * (a / AU);
+            write_vector(w, ecliptic(r), 6);
+        });
+    }))
+}
+
+/// Position and velocity samples, spaced for cubic Hermite interpolation.
+pub fn ephemeris(sky: &Sky, date: Option<&str>, days: Option<&str>) -> Result<String, String> {
+    let days: f64 = days.and_then(|d| d.parse().ok()).ok_or("days must be a number")?;
+    let t = parse_date(date)?;
+    if !(days > 0.0 && days <= MOST_DAYS) {
+        return Err(format!("days must be above 0 and at most {MOST_DAYS}"));
+    }
+    Ok(by_body("bodies", |w, body| {
+        let steps = (days / sample_days(sky, body)).ceil().max(1.0) as usize;
+        let samples: Vec<(Vec3, Vec3)> =
+            linspace(0.0, days, steps + 1).into_iter().map(|x| sky.state(body, t + x * DAY)).collect();
+        w.raw("{\"step\":").number(days / steps as f64).raw(",\"pos\":");
+        w.list(&samples, |w, s| write_vector(w, ecliptic(s.0) / AU, 8));
+        w.raw(",\"vel\":");
+        w.list(&samples, |w, s| write_vector(w, ecliptic(s.1) / AU * DAY, 10));
+        w.raw("}");
+    }))
+}
+
+// ---- trips ----
+
+/// A point of a path: day, position and velocity in SI and ICRF.
+type Point = (f64, Vec3, Vec3);
+
+struct Event {
+    kind: &'static str,
+    body: Option<usize>,
+    day: f64,
+    /// m/s
+    dv: f64,
+    /// s
+    burn: f64,
+    /// m
+    altitude: Option<f64>,
+}
+
+struct Trip {
+    kind: &'static str,
+    via: Vec<usize>,
+    model: &'static str,
+    by_acceleration: bool,
+    ship_days: f64,
+    events: Vec<Event>,
+    path: Vec<Point>,
+    /// One per segment of the path
+    thrust: Vec<bool>,
+}
+
+impl Trip {
+    /// None if any number in it isn't finite.
+    fn line(&self) -> Option<String> {
+        let (first, last) = (self.path.first()?, self.path.last()?);
+        let peak = self.path.iter().map(|p| p.2.norm()).fold(0.0, f64::max) / 1e3;
+        let sun = self.path.iter().map(|p| p.1.norm()).fold(f64::INFINITY, f64::min) / AU;
+        let mut w = Writer::new();
+        w.raw("{\"trip\":{\"kind\":").text(self.kind).raw(",\"via\":");
+        w.list(&self.via, |w, &b| {
+            w.text(BODIES[b].name);
+        });
+        w.raw(",\"model\":").text(self.model);
+        w.raw(",\"limited_by\":").text(if self.by_acceleration { "acceleration" } else { "budget" });
+        w.raw(",\"depart_day\":").number(first.0.max(0.0)).raw(",\"arrive_day\":").number(last.0);
+        w.raw(",\"ship_days\":").number(self.ship_days);
+        w.raw(",\"dv_used_km_s\":").number(self.events.iter().map(|e| e.dv / 1e3).sum());
+        w.raw(",\"peak_speed_km_s\":").number(peak).raw(",\"sun_min_au\":").number(sun);
+        w.raw(",\"inside_sun_limit\":").flag(sun < 0.99 * SUN_MIN).raw(",\"events\":");
+        w.list(&self.events, |w, e| {
+            w.raw("{\"type\":").text(e.kind).raw(",\"body\":");
+            match e.body {
+                Some(b) => w.text(BODIES[b].name),
+                None => w.raw("null"),
+            };
+            w.raw(",\"day\":").number(e.day).raw(",\"dv_km_s\":").number(e.dv / 1e3);
+            w.raw(",\"burn_days\":").number(e.burn / DAY).raw(",\"altitude_km\":");
+            match e.altitude {
+                Some(a) => w.number(a / 1e3),
+                None => w.raw("null"),
+            };
+            w.raw("}");
+        });
+        w.raw(",\"path\":{\"day\":");
+        w.list(&self.path, |w, p| {
+            w.number(rounded(p.0, 7));
+        });
+        w.raw(",\"pos\":");
+        w.list(&self.path, |w, p| write_vector(w, ecliptic(p.1) / AU, 8));
+        w.raw(",\"speed_km_s\":");
+        w.list(&self.path, |w, p| {
+            w.number(rounded(p.2.norm() / 1e3, 4));
+        });
+        w.raw(",\"thrust\":");
+        w.list(&self.thrust, |w, &t| {
+            w.flag(t);
+        });
+        w.raw("}}}\n");
+        if w.valid { Some(w.out) } else { None }
+    }
+}
+
+/// Solves a request, giving each trip to `emit` as a line of the reply when it is found.
+/// Err says why the solver failed.  After `stop` is asked, the answer means nothing.
+pub fn trips(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)) -> Result<(), String> {
+    let mut failed = false;
+    plan(sky, &query.task, query.may_wait, stop, &mut |found| {
+        if stop.asked() {
+            return;
+        }
+        let trip = match &found {
+            Found::Direct(Direct { full: Some(full), .. }) => Some(full_thrust(sky, &query.task, full)),
+            Found::Direct(Direct { seed, .. }) => Some(estimate(sky, &query.task, seed)),
+            Found::Patched { route, plan } => patched(sky, &query.task, stop, route, plan),
+        };
+        match trip.and_then(|t| t.line()) {
+            Some(line) => emit(line),
+            None => failed = true,
+        }
+    });
+    if failed { Err("the solver failed: a trip came out with values that aren't numbers".into()) } else { Ok(()) }
+}
+
+fn ends(task: &Task, arrive: f64, dv: (f64, f64), burn: (f64, f64)) -> Vec<Event> {
+    vec![
+        Event { kind: "depart", body: Some(task.origin), day: 0.0, dv: dv.0, burn: burn.0, altitude: None },
+        Event { kind: "arrive", body: Some(task.destination), day: arrive, dv: dv.1, burn: burn.1, altitude: None },
+    ]
+}
+
+fn full_thrust(sky: &Sky, task: &Task, full: &Full) -> Trip {
+    let gamma = |u: Vec3| (1.0 + u.dot(u) / (C * C)).sqrt();
+    let (r0, v0) = sky.state(task.origin, task.t0);
+    let mut path: Vec<Point> = vec![(0.0, r0, v0)];
+    let mut thrust = Vec::with_capacity(full.path.len());
+    let mut before = (1.0 / (1.0 - v0.dot(v0) / (C * C)).sqrt(), 0.0);
+    let mut start = 0.0;
+    let mut rest = &full.path[..];
+    for (steps, length) in [(BURN_STEPS, full.burn1), (COAST_STEPS, full.coast), (BURN_STEPS, full.burn2)] {
+        // the path stores ship time; dt = gamma ds, then pin each phase to its exact length
+        let (phase, after) = rest.split_at(steps.min(rest.len()));
+        rest = after;
+        let mut t = 0.0;
+        let mut times = Vec::with_capacity(steps);
+        for &(_, u, ship) in phase {
+            let here = (gamma(u), ship);
+            t += 0.5 * (here.0 + before.0) * (here.1 - before.1);
+            times.push(t);
+            before = here;
+        }
+        for (&(r, u, _), time) in phase.iter().zip(times) {
+            path.push(((start + time * length / t) / DAY, r, u / gamma(u)));
+            thrust.push(steps == BURN_STEPS);
+        }
+        start += length;
+    }
+    Trip {
+        kind: "direct",
+        via: Vec::new(),
+        model: "full-thrust",
+        by_acceleration: full.accel_limited,
+        ship_days: full.ship_time / DAY,
+        events: ends(task, start / DAY, (full.dv1, full.dv - full.dv1), (full.burn1, full.burn2)),
+        path,
+        thrust,
+    }
+}
+
+/// The refinement failed: draw the fast model's coasting arc between its two kicks.
+fn estimate(sky: &Sky, task: &Task, seed: &Seed) -> Trip {
+    let lag = C / task.accel * (seed.dv1 / C / 2.0).tanh();
+    let (r0, v0) = sky.state(task.origin, task.t0);
+    let (r1, v1) = sky.state(task.destination, task.t0 + seed.tof);
+    let mut path = vec![(0.0, r0, v0)];
+    path.extend(coast(seed.r1, seed.w1, seed.eff).into_iter().map(|(t, r, v)| ((lag + t) / DAY, r, v)));
+    path.push((seed.tof / DAY, r1, v1));
+    let last = path.len() - 2;
+    Trip {
+        kind: "direct",
+        via: Vec::new(),
+        model: "estimate",
+        by_acceleration: seed.coast <= 0.0105 * seed.tof,
+        ship_days: seed.tof / DAY,
+        events: ends(task, seed.tof / DAY, (seed.dv1, seed.dv2), (seed.b1, seed.b2)),
+        thrust: (0..=last).map(|i| i == 0 || i == last).collect(),
+        path,
+    }
+}
+
+/// Flies an unpowered arc.  Times are in seconds.
+fn coast(r: Vec3, v: Vec3, time: f64) -> Vec<Point> {
+    let length = r.norm();
+    let speed = (MU_SUN / length).sqrt();
+    let unit = length / speed;
+    let start = Flight::coasting(r / length, v / speed);
+    let steps = coast_grid(start.r, start.u, time / unit, 160, 1.0);
+    let mut out = vec![(0.0, r, v)];
+    let (mut share, mut i) = (0.0, 0);
+    start.fly(time / unit, &steps, false, 1.0, f64::INFINITY, |x| {
+        share += steps[i];
+        i += 1;
+        out.push((share * time, x.r * length, x.u * speed));
+    });
+    out
+}
+
+/// Waiting, flyby and mid-course trips: coasting arcs joined by instant burns.
+fn patched(sky: &Sky, task: &Task, stop: &Stop, route: &[usize], plan: &Plan) -> Option<Trip> {
+    let on = Search { sky, stop, budget: task.budget, earliest: task.t0, sun_min: task.sun_min };
+    let mut parts: Vec<Part> = Vec::new();
+    route_cost(&on, route, plan, |p| parts.push(p));
+    let (first, last) = (*parts.first()?, *parts.last()?);
+    let day = |t: f64| (t - task.t0) / DAY;
+    let mut path = vec![(day(first.t), first.place, first.speed)];
+    let mut thrust = Vec::new();
+    let mut events = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let kind = match part.body {
+            _ if i == 0 => "depart",
+            _ if i + 1 == parts.len() => "arrive",
+            None => "burn",
+            Some(_) => "flyby",
+        };
+        events.push(Event {
+            kind,
+            body: part.body,
+            day: day(part.t).max(0.0),
+            dv: part.dv,
+            burn: C / task.accel * (part.dv / C).sinh(),
+            altitude: part.body.and_then(|b| part.periapsis.map(|p| p - BODIES[b].radius)),
+        });
+        if let Some(next) = parts.get(i + 1) {
+            let time = next.t - part.t;
+            let (v, _) = lambert(part.place, next.place, time, MU_SUN, false)?;
+            // the jump in speed at a stop is a burn, except at a flyby, where it is gravity
+            for (j, (t, r, v)) in coast(part.place, v, time).into_iter().enumerate() {
+                path.push((day(part.t + t), r, v));
+                thrust.push(j == 0 && kind != "flyby");
+            }
+        }
+    }
+    path.push((day(last.t), last.place, last.speed));
+    thrust.push(true);
+    Some(Trip {
+        kind: if plan.burn.is_some() { "midcourse" } else if route.len() > 2 { "flyby" } else { "window" },
+        via: route[1..route.len() - 1].to_vec(),
+        model: "impulsive",
+        by_acceleration: false,
+        ship_days: day(last.t) - day(first.t),
+        events,
+        path,
+        thrust,
+    })
+}

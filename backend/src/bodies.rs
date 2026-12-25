@@ -1,0 +1,203 @@
+//! The bodies and where they are: heliocentric, ICRF axes, SI units, seconds TDB from J2000.
+//!
+//! Positions come from two Chebyshev tables, whose format is in prototype/table.py.
+use crate::vector::{vec3, Vec3};
+use std::io;
+
+pub const AU: f64 = 1.495978707e11;
+pub const DAY: f64 = 86400.0;
+pub const YEAR: f64 = 365.25 * DAY;
+pub const MU_SUN: f64 = 1.32712440041279e20;
+pub const C: f64 = 299792458.0;
+pub const G0: f64 = 9.80665;
+
+/// What a planet offers a flyby.
+#[derive(Clone, Copy)]
+pub struct Pull {
+    /// GM, m^3/s^2
+    pub mu: f64,
+    /// Lowest safe flyby radius, m
+    pub lowest: f64,
+}
+
+pub struct Facts {
+    pub name: &'static str,
+    pub group: &'static str,
+    /// The eight planets and Pluto
+    pub major: bool,
+    /// Equatorial or mean radius, m
+    pub radius: f64,
+    /// Semi-major axis, AU
+    pub axis: f64,
+    pub pull: Pull,
+}
+
+const fn planet(name: &'static str, axis: f64, mu: f64, radius: f64, lowest: f64) -> Facts {
+    Facts { name, group: "planet", major: true, radius, axis, pull: Pull { mu, lowest } }
+}
+
+/// Too light to be worth a flyby.
+const fn small(name: &'static str, group: &'static str, axis: f64, radius: f64) -> Facts {
+    Facts { name, group, major: false, radius, axis, pull: Pull { mu: 0.0, lowest: 0.0 } }
+}
+
+pub const VENUS: usize = 1;
+pub const EARTH: usize = 2;
+pub const MARS: usize = 3;
+pub const JUPITER: usize = 4;
+pub const SATURN: usize = 5;
+pub const URANUS: usize = 6;
+pub const NEPTUNE: usize = 7;
+pub const COUNT: usize = 21;
+
+/// Everywhere else a body is its index here.
+pub static BODIES: [Facts; COUNT] = [
+    planet("mercury", 0.387, 2.2032e13, 2.4397e6, 2.64e6),
+    planet("venus", 0.723, 3.24859e14, 6.0518e6, 6.35e6),
+    planet("earth", 1.0, 3.98600435e14, 6.3781e6, 6.68e6),
+    planet("mars", 1.524, 4.282837e13, 3.3962e6, 3.60e6),
+    planet("jupiter", 5.203, 1.26712764e17, 7.1492e7, 7.5e7),
+    planet("saturn", 9.54, 3.7940585e16, 6.0268e7, 1.4e8), // stays outside the main rings
+    planet("uranus", 19.2, 5.794556e15, 2.5559e7, 2.7e7),
+    planet("neptune", 30.1, 6.836527e15, 2.4764e7, 2.6e7),
+    Facts {
+        name: "pluto",
+        group: "dwarf",
+        major: true,
+        radius: 1.1883e6,
+        axis: 39.5,
+        pull: Pull { mu: 9.755e11, lowest: 1.3e6 },
+    },
+    small("vesta", "asteroid", 2.362, 2.627e5),
+    small("ceres", "dwarf", 2.767, 4.697e5),
+    small("pallas", "asteroid", 2.769, 2.565e5),
+    small("psyche", "asteroid", 2.924, 1.11e5),
+    small("hygiea", "asteroid", 3.142, 2.17e5),
+    small("orcus", "dwarf", 39.1, 4.55e5),
+    small("haumea", "dwarf", 42.9, 7.98e5),
+    small("quaoar", "dwarf", 43.5, 5.55e5),
+    small("makemake", "dwarf", 45.3, 7.15e5),
+    small("gonggong", "dwarf", 67.4, 6.15e5),
+    small("eris", "dwarf", 68.1, 1.163e6),
+    small("sedna", "dwarf", 521.2, 5.0e5),
+];
+
+pub fn find(name: &str) -> Option<usize> {
+    BODIES.iter().position(|b| b.name == name)
+}
+
+struct Series {
+    terms: usize,
+    granules: usize,
+    start: f64,
+    length: f64,
+    data: Vec<f64>,
+}
+
+/// The position tables, one series per body in the order of BODIES.
+pub struct Sky {
+    series: Vec<Series>,
+}
+
+fn bytes<const N: usize>(from: &[u8], at: usize) -> Option<[u8; N]> {
+    let part = from.get(at..at.checked_add(N)?)?;
+    let mut out = [0; N];
+    out.copy_from_slice(part);
+    Some(out)
+}
+
+fn whole(from: &[u8], at: usize) -> Option<usize> {
+    usize::try_from(i32::from_le_bytes(bytes(from, at)?)).ok()
+}
+
+fn number(from: &[u8], at: usize) -> Option<f64> {
+    Some(f64::from_le_bytes(bytes(from, at)?))
+}
+
+/// Reads the series of one body, if the table has it.
+fn read_series(table: &[u8], name: &str) -> Option<Series> {
+    if table.get(..8)? != b"SOLTAB01" {
+        return None;
+    }
+    for i in 0..whole(table, 8)? {
+        let at = 12 + 44 * i;
+        let label: [u8; 12] = bytes(table, at)?;
+        let used = label.iter().position(|&b| b == 0).unwrap_or(12);
+        if &label[..used] != name.as_bytes() {
+            continue;
+        }
+        let (terms, granules) = (whole(table, at + 12)?, whole(table, at + 16)?);
+        let offset = usize::try_from(i64::from_le_bytes(bytes(table, at + 36)?)).ok()?;
+        if terms < 2 || granules == 0 {
+            return None;
+        }
+        let count = terms.checked_mul(granules)?.checked_mul(3)?;
+        let block = table.get(offset..offset.checked_add(count.checked_mul(8)?)?)?;
+        let mut data = Vec::with_capacity(count);
+        for k in 0..count {
+            data.push(number(block, 8 * k)?);
+        }
+        return Some(Series { terms, granules, start: number(table, at + 20)?, length: number(table, at + 28)?, data });
+    }
+    None
+}
+
+impl Sky {
+    pub fn load(paths: &[String]) -> io::Result<Sky> {
+        let mut tables = Vec::new();
+        for path in paths {
+            match std::fs::read(path) {
+                Ok(table) => tables.push(table),
+                Err(e) => return Err(io::Error::other(format!("can't read {path}: {e}"))),
+            }
+        }
+        let mut series = Vec::new();
+        for body in BODIES.iter() {
+            match tables.iter().find_map(|t| read_series(t, body.name)) {
+                Some(s) => series.push(s),
+                None => return Err(io::Error::other(format!("the position tables lack {}", body.name))),
+            }
+        }
+        Ok(Sky { series })
+    }
+
+    /// Position (m) and velocity (m/s).  NaN outside the table's dates, which every solver step rejects.
+    pub fn state(&self, body: usize, t: f64) -> (Vec3, Vec3) {
+        let s = &self.series[body];
+        let q = (t - s.start) / s.length;
+        if !(q >= 0.0 && q < s.granules as f64) {
+            let nan = vec3(f64::NAN, f64::NAN, f64::NAN);
+            return (nan, nan);
+        }
+        let granule = q as usize;
+        let x = 2.0 * (q - granule as f64) - 1.0;
+        let at = 3 * s.terms * granule;
+        let axis = |k: usize| {
+            let c = &s.data[at + k * s.terms..at + (k + 1) * s.terms];
+            let (mut t0, mut t1) = (1.0, x);
+            let (mut d0, mut d1) = (0.0, 1.0);
+            let (mut place, mut rate) = (c[0] + c[1] * x, c[1]);
+            for &term in &c[2..] {
+                let (t2, d2) = (2.0 * x * t1 - t0, 2.0 * t1 + 2.0 * x * d1 - d0);
+                place += term * t2;
+                rate += term * d2;
+                (t0, t1, d0, d1) = (t1, t2, d1, d2);
+            }
+            (place, rate * 2.0 / s.length)
+        };
+        let (x, y, z) = (axis(0), axis(1), axis(2));
+        (vec3(x.0, y.0, z.0), vec3(x.1, y.1, z.1))
+    }
+
+    pub fn place(&self, body: usize, t: f64) -> Vec3 {
+        self.state(body, t).0
+    }
+}
+
+/// Seconds from J2000 at 00:00 on a Gregorian date.
+pub fn seconds(year: i64, month: i64, day: i64) -> f64 {
+    let a = (14 - month) / 12;
+    let (y, m) = (year + 4800 - a, month + 12 * a - 3);
+    let number = day + (153 * m + 2) / 5 + 365 * y + y / 4 - y / 100 + y / 400 - 32045;
+    ((number - 2451545) as f64 - 0.5) * DAY
+}
