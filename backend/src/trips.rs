@@ -7,7 +7,7 @@ use crate::json::{Value, Writer};
 use crate::lambert::lambert;
 use crate::plan::{plan, Found};
 use crate::stop::Stop;
-use crate::thrust::{coast_grid, Direct, Flight, Full, Seed, Task, BURN_STEPS, COAST_STEPS};
+use crate::thrust::{burn_up, coast_grid, Direct, Flight, Full, Seed, Setting, Task, COAST_STEPS};
 use crate::vector::{linspace, vec3, Vec3};
 
 const FIRST_DATE: &str = "1950-01-01";
@@ -16,6 +16,16 @@ const LAST_DATE: &str = "2130-12-31";
 const BUDGETS: (f64, f64) = (1.0, 1e6);
 /// g
 const ACCELERATIONS: (f64, f64) = (0.01, 1e5);
+/// A ship described by its engine: specific impulse in s, thrust in N, mass without propellant in t, and
+/// propellant mass over that.
+const ENGINE: [(&str, (f64, f64)); 4] = [
+    ("isp_s", (100.0, 3e7)),
+    ("thrust_n", (0.001, 1e12)),
+    ("dry_t", (0.001, 1e9)),
+    ("propellant_ratio", (0.01, 1000.0)),
+];
+/// Its acceleration with full tanks, g
+const START: (f64, f64) = (5e-6, 1e5);
 const MOST_DAYS: f64 = 120000.0;
 /// Keep-out distance from the Sun, AU
 const SUN_MIN: f64 = 0.1;
@@ -50,6 +60,40 @@ pub fn parse_date(text: Option<&str>) -> Result<f64, String> {
     Ok(seconds(year, month, day))
 }
 
+fn number(from: &Value, key: &str, (low, high): (f64, f64)) -> Result<f64, String> {
+    match from.get(key) {
+        Some(&Value::Number(n)) if n >= low && n <= high => Ok(n),
+        _ => Err(format!("{key} must be a number from {low} to {high}")),
+    }
+}
+
+/// A number with three digits that count.
+fn brief(value: f64) -> String {
+    let digits = 2.0 - value.abs().max(1e-12).log10().floor();
+    format!("{value:.*}", digits.clamp(0.0, 14.0) as usize)
+}
+
+/// Delta-v budget, acceleration at departure and exhaust speed of a ship described by its engine.
+fn read_ship(ship: &Value) -> Result<(f64, f64, f64), String> {
+    let Value::Object(_) = ship else { return Err("ship must be an object".into()) };
+    let mut values = [0.0; ENGINE.len()];
+    for (value, (key, limits)) in values.iter_mut().zip(ENGINE) {
+        *value = number(ship, key, limits)?;
+    }
+    let [isp, thrust, dry, ratio] = values;
+    let exhaust = isp * G0;
+    let budget = exhaust * ratio.ln_1p();
+    let accel = thrust / (dry * 1e3 * (1.0 + ratio));
+    let (km_s, start) = (budget / 1e3, accel / G0);
+    if !(km_s >= BUDGETS.0 && km_s <= BUDGETS.1) {
+        return Err(format!("this ship has {} km/s of delta-v; it must have {} to {}", brief(km_s), BUDGETS.0, BUDGETS.1));
+    }
+    if !(start >= START.0 && start <= START.1) {
+        return Err(format!("this ship starts at {} g; it must start at {} to {} g", brief(start), START.0, START.1));
+    }
+    Ok((budget, accel, exhaust))
+}
+
 /// A checked trip request.
 #[derive(Clone, Copy)]
 pub struct Query {
@@ -70,10 +114,6 @@ impl Query {
                 format!("{key} must be one of: {}", names.join(", "))
             })
         };
-        let number = |key: &str, (low, high): (f64, f64)| match q.get(key) {
-            Some(&Value::Number(n)) if n >= low && n <= high => Ok(n),
-            _ => Err(format!("{key} must be a number from {low} to {high}")),
-        };
         let (origin, destination) = (body("origin")?, body("destination")?);
         if origin == destination {
             return Err("origin and destination must differ".into());
@@ -84,15 +124,17 @@ impl Query {
             Some(&Value::Bool(b)) => b,
             _ => return Err("may_wait must be true or false".into()),
         };
-        let budget = number("dv_km_s", BUDGETS)? * 1e3;
-        let accel = number("accel_g", ACCELERATIONS)? * G0;
-        Ok(Query { task: Task { origin, destination, t0, accel, budget, sun_min: SUN_MIN }, may_wait })
+        let (budget, accel, exhaust) = match q.get("ship") {
+            Some(ship) => read_ship(ship)?,
+            None => (number(q, "dv_km_s", BUDGETS)? * 1e3, number(q, "accel_g", ACCELERATIONS)? * G0, f64::INFINITY),
+        };
+        Ok(Query { task: Task { origin, destination, t0, accel, exhaust, budget, sun_min: SUN_MIN }, may_wait })
     }
 
     /// Text that is the same for equal requests only.
     pub fn key(&self) -> String {
-        let Task { origin, destination, t0, accel, budget, .. } = self.task;
-        format!("{origin} {destination} {t0} {accel} {budget} {}", self.may_wait)
+        let Task { origin, destination, t0, accel, exhaust, budget, .. } = self.task;
+        format!("{origin} {destination} {t0} {accel} {exhaust} {budget} {}", self.may_wait)
     }
 }
 
@@ -148,6 +190,15 @@ pub fn catalog() -> String {
     range(&mut w, BUDGETS);
     w.raw(",\"accel_g\":");
     range(&mut w, ACCELERATIONS);
+    w.raw(",\"ship\":{");
+    for (key, limits) in ENGINE {
+        w.text(key).raw(":");
+        range(&mut w, limits);
+        w.raw(",");
+    }
+    w.raw("\"start_g\":");
+    range(&mut w, START);
+    w.raw("}");
     w.raw("},\"sun_min_au\":").number(SUN_MIN).raw(",\"bodies\":");
     let mut order: Vec<&Facts> = BODIES.iter().collect();
     order.sort_by(|a, b| a.axis.total_cmp(&b.axis));
@@ -305,22 +356,24 @@ pub fn trips(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)
     if failed { Err("the solver failed: a trip came out with values that aren't numbers".into()) } else { Ok(()) }
 }
 
-fn ends(task: &Task, arrive: f64, dv: (f64, f64), burn: (f64, f64)) -> Vec<Event> {
+fn ends(task: &Task, days: (f64, f64), dv: (f64, f64), burn: (f64, f64)) -> Vec<Event> {
     vec![
-        Event { kind: "depart", body: Some(task.origin), day: 0.0, dv: dv.0, burn: burn.0, altitude: None },
-        Event { kind: "arrive", body: Some(task.destination), day: arrive, dv: dv.1, burn: burn.1, altitude: None },
+        Event { kind: "depart", body: Some(task.origin), day: days.0, dv: dv.0, burn: burn.0, altitude: None },
+        Event { kind: "arrive", body: Some(task.destination), day: days.1, dv: dv.1, burn: burn.1, altitude: None },
     ]
 }
 
 fn full_thrust(sky: &Sky, task: &Task, full: &Full) -> Trip {
     let gamma = |u: Vec3| (1.0 + u.dot(u) / (C * C)).sqrt();
-    let (r0, v0) = sky.state(task.origin, task.t0);
-    let mut path: Vec<Point> = vec![(0.0, r0, v0)];
+    let (r0, v0) = sky.state(task.origin, task.t0 + full.delay);
+    let mut path: Vec<Point> = vec![(full.delay / DAY, r0, v0)];
     let mut thrust = Vec::with_capacity(full.path.len());
     let mut before = (1.0 / (1.0 - v0.dot(v0) / (C * C)).sqrt(), 0.0);
-    let mut start = 0.0;
+    let mut start = full.delay;
     let mut rest = &full.path[..];
-    for (steps, length) in [(BURN_STEPS, full.burn1), (COAST_STEPS, full.coast), (BURN_STEPS, full.burn2)] {
+    for (steps, length, powered) in
+        [(full.burn_steps, full.burn1, true), (COAST_STEPS, full.coast, false), (full.burn_steps, full.burn2, true)]
+    {
         // the path stores ship time; dt = gamma ds, then pin each phase to its exact length
         let (phase, after) = rest.split_at(steps.min(rest.len()));
         rest = after;
@@ -334,17 +387,17 @@ fn full_thrust(sky: &Sky, task: &Task, full: &Full) -> Trip {
         }
         for (&(r, u, _), time) in phase.iter().zip(times) {
             path.push(((start + time * length / t) / DAY, r, u / gamma(u)));
-            thrust.push(steps == BURN_STEPS);
+            thrust.push(powered);
         }
         start += length;
     }
     Trip {
-        kind: "direct",
+        kind: if full.delay < 0.5 * DAY { "direct" } else { "window" },
         via: Vec::new(),
         model: "full-thrust",
         by_acceleration: full.accel_limited,
         ship_days: full.ship_time / DAY,
-        events: ends(task, start / DAY, (full.dv1, full.dv - full.dv1), (full.burn1, full.burn2)),
+        events: ends(task, (full.delay / DAY, start / DAY), (full.dv1, full.dv - full.dv1), (full.burn1, full.burn2)),
         path,
         thrust,
     }
@@ -352,11 +405,10 @@ fn full_thrust(sky: &Sky, task: &Task, full: &Full) -> Trip {
 
 /// The refinement failed: draw the fast model's coasting arc between its two kicks.
 fn estimate(sky: &Sky, task: &Task, seed: &Seed) -> Trip {
-    let lag = C / task.accel * (seed.dv1 / C / 2.0).tanh();
     let (r0, v0) = sky.state(task.origin, task.t0);
     let (r1, v1) = sky.state(task.destination, task.t0 + seed.tof);
     let mut path = vec![(0.0, r0, v0)];
-    path.extend(coast(seed.r1, seed.w1, seed.eff).into_iter().map(|(t, r, v)| ((lag + t) / DAY, r, v)));
+    path.extend(coast(seed.r1, seed.w1, seed.eff).into_iter().map(|(t, r, v)| ((seed.lag1 + t) / DAY, r, v)));
     path.push((seed.tof / DAY, r1, v1));
     let last = path.len() - 2;
     Trip {
@@ -365,7 +417,7 @@ fn estimate(sky: &Sky, task: &Task, seed: &Seed) -> Trip {
         model: "estimate",
         by_acceleration: seed.coast <= 0.0105 * seed.tof,
         ship_days: seed.tof / DAY,
-        events: ends(task, seed.tof / DAY, (seed.dv1, seed.dv2), (seed.b1, seed.b2)),
+        events: ends(task, (0.0, seed.tof / DAY), (seed.dv1, seed.dv2), (seed.b1, seed.b2)),
         thrust: (0..=last).map(|i| i == 0 || i == last).collect(),
         path,
     }
@@ -380,7 +432,8 @@ fn coast(r: Vec3, v: Vec3, time: f64) -> Vec<Point> {
     let steps = coast_grid(start.r, start.u, time / unit, 160, 1.0);
     let mut out = vec![(0.0, r, v)];
     let (mut share, mut i) = (0.0, 0);
-    start.fly(time / unit, &steps, false, 1.0, f64::INFINITY, |x| {
+    let on = Setting { mu: 1.0, c: f64::INFINITY, lighter: 0.0 };
+    start.fly(time / unit, &steps, 0.0, &on, |x| {
         share += steps[i];
         i += 1;
         out.push((share * time, x.r * length, x.u * speed));
@@ -398,6 +451,7 @@ fn patched(sky: &Sky, task: &Task, stop: &Stop, route: &[usize], plan: &Plan) ->
     let mut path = vec![(day(first.t), first.place, first.speed)];
     let mut thrust = Vec::new();
     let mut events = Vec::new();
+    let mut spent = 0.0; // delta-v, which makes later burns shorter
     for (i, part) in parts.iter().enumerate() {
         let kind = match part.body {
             _ if i == 0 => "depart",
@@ -405,12 +459,14 @@ fn patched(sky: &Sky, task: &Task, stop: &Stop, route: &[usize], plan: &Plan) ->
             None => "burn",
             Some(_) => "flyby",
         };
+        let (burn, _) = burn_up(part.dv / C, task.accel * (spent / task.exhaust).exp(), task.exhaust);
+        spent += part.dv;
         events.push(Event {
             kind,
             body: part.body,
             day: day(part.t).max(0.0),
             dv: part.dv,
-            burn: C / task.accel * (part.dv / C).sinh(),
+            burn,
             altitude: part.body.and_then(|b| part.periapsis.map(|p| p - BODIES[b].radius)),
         });
         if let Some(next) = parts.get(i + 1) {

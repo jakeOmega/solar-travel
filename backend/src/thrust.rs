@@ -1,9 +1,14 @@
 //! Finite-thrust, relativistic, minimum-time rendezvous, by indirect single shooting.
 //!
 //! The method is the one in prototype/thrust.py.  State: r, u (u = gamma v), costates p (position) and
-//! q (velocity), delta-v used, ship time.  Thrust gives constant proper acceleration along the
-//! optimal direction.  With W = sqrt(q.q + (q.u)^2/c^2), the ship thrusts while W > 1, so W = 1
-//! marks both switches of burn, coast, burn.
+//! q (velocity), delta-v used, ship time, budget multiplier m.  Thrust gives proper acceleration
+//! A exp(dv / ve) along the optimal direction: the thrust is constant and the ship gets lighter, with
+//! exhaust speed ve.  An infinite ve is constant acceleration.
+//!
+//! With W = sqrt(q.q + (q.u)^2/c^2), the ship thrusts while W > m, so W = m marks both switches of
+//! burn, coast, burn.  When the budget is not used up, the engine runs except for the shortest
+//! allowed coast: then W is equal at both switches and m ends at 0.  The costates and m share an
+//! arbitrary scale, fixed by their starting size, which keeps Newton's method well scaled.
 use crate::bodies::{Sky, AU, C, DAY, MU_SUN};
 use crate::lambert::{lambert, min_sun_distance};
 use crate::stop::Stop;
@@ -13,9 +18,17 @@ use crate::vector::{geomspace, linspace, solve_linear, vec3, Vec3};
 pub const LONGEST: f64 = 120000.0 * DAY;
 /// Smallest coast as a share of the trip, the time to turn the ship over.
 const FLIP: f64 = 0.01;
-/// Integration steps in each burn and in the coast.
-pub const BURN_STEPS: usize = 40;
+/// Integration steps in the coast.
 pub const COAST_STEPS: usize = 300;
+
+/// What a flight needs to know, in its own units.
+#[derive(Clone, Copy)]
+pub struct Setting {
+    pub mu: f64,
+    pub c: f64,
+    /// One over the exhaust speed
+    pub lighter: f64,
+}
 
 #[derive(Clone, Copy)]
 pub struct Flight {
@@ -25,11 +38,12 @@ pub struct Flight {
     q: Vec3,
     pub dv: f64,
     pub ship: f64,
+    m: f64,
 }
 
 impl Flight {
     pub fn coasting(r: Vec3, u: Vec3) -> Flight {
-        Flight { r, u, p: Vec3::ZERO, q: Vec3::ZERO, dv: 0.0, ship: 0.0 }
+        Flight { r, u, p: Vec3::ZERO, q: Vec3::ZERO, dv: 0.0, ship: 0.0, m: 0.0 }
     }
 
     fn after(&self, h: f64, rate: &Flight) -> Flight {
@@ -40,6 +54,7 @@ impl Flight {
             q: self.q + rate.q * h,
             dv: self.dv + rate.dv * h,
             ship: self.ship + rate.ship * h,
+            m: self.m + rate.m * h,
         }
     }
 
@@ -48,14 +63,14 @@ impl Flight {
         (self.q.dot(self.q) + qu * qu / (c * c)).sqrt()
     }
 
-    /// Rates of change.  Accelerations are scaled so that thrust is 1.
-    fn rate(&self, thrusting: bool, mu: f64, c: f64) -> Flight {
+    /// Rates of change.  `power` is the acceleration of the full ship, 0 for a coast.
+    fn rate(&self, power: f64, on: &Setting) -> Flight {
         let Flight { r, u, p, q, .. } = *self;
-        let c2 = c * c;
+        let c2 = on.c * on.c;
         let g2 = 1.0 + u.dot(u) / c2;
         let g = g2.sqrt();
         let r2 = r.dot(r);
-        let k = mu / (r2 * r2.sqrt());
+        let k = on.mu / (r2 * r2.sqrt());
         let (pu, qu) = (p.dot(u), q.dot(u));
         let mut d = Flight {
             r: u / g,
@@ -64,25 +79,28 @@ impl Flight {
             q: u * (pu / (c2 * g * g2)) - p / g,
             dv: 0.0,
             ship: 1.0 / g,
+            m: 0.0,
         };
-        if thrusting {
+        if power > 0.0 {
+            let a = power * (on.lighter * self.dv).min(60.0).exp();
             let w = (q.dot(q) + qu * qu / c2).sqrt();
-            d.u = d.u + (q + u * (qu / c2)) / (g * w);
-            d.q = d.q - (q * (qu / (c2 * w * g)) - u * ((w - 1.0) / (c2 * g * g2)));
-            d.dv = 1.0 / g;
+            d.u = d.u + (q + u * (qu / c2)) * (a / (g * w));
+            d.q = d.q - (q * (qu / (c2 * w * g)) - u * ((w - self.m) / (c2 * g * g2))) * a;
+            d.dv = a / g;
+            d.m = a / g * on.lighter * (w - self.m);
         }
         d
     }
 
     /// Flies for `time` in steps of the given shares of it, showing each point to `keep`.
-    pub fn fly(self, time: f64, steps: &[f64], thrusting: bool, mu: f64, c: f64, mut keep: impl FnMut(&Flight)) -> Flight {
+    pub fn fly(self, time: f64, steps: &[f64], power: f64, on: &Setting, mut keep: impl FnMut(&Flight)) -> Flight {
         let mut x = self;
         for share in steps {
             let h = time * *share;
-            let k1 = x.rate(thrusting, mu, c);
-            let k2 = x.after(h / 2.0, &k1).rate(thrusting, mu, c);
-            let k3 = x.after(h / 2.0, &k2).rate(thrusting, mu, c);
-            let k4 = x.after(h, &k3).rate(thrusting, mu, c);
+            let k1 = x.rate(power, on);
+            let k2 = x.after(h / 2.0, &k1).rate(power, on);
+            let k3 = x.after(h / 2.0, &k2).rate(power, on);
+            let k4 = x.after(h, &k3).rate(power, on);
             x = x.after(h / 6.0, &k1).after(h / 3.0, &k2).after(h / 3.0, &k3).after(h / 6.0, &k4);
             keep(&x);
         }
@@ -90,10 +108,29 @@ impl Flight {
     }
 }
 
+/// Integral of exp(-a y) for y from 0 to x.
+fn grow(a: f64, x: f64) -> f64 {
+    if (a * x).abs() < 1e-12 { x } else { -(-a * x).exp_m1() / a }
+}
+
+/// Time and distance of a burn from rest to a rapidity, starting at acceleration `a`.
+pub fn burn_up(rapidity: f64, a: f64, exhaust: f64) -> (f64, f64) {
+    let k = C / exhaust;
+    let (p, m) = (grow(k - 1.0, rapidity), grow(k + 1.0, rapidity));
+    (C / a * 0.5 * (p + m), C * C / a * 0.5 * (p - m))
+}
+
+/// The same from a rapidity to rest.
+fn burn_down(rapidity: f64, a: f64, exhaust: f64) -> (f64, f64) {
+    let k = C / exhaust;
+    let (p, m) = (rapidity.exp() * grow(k + 1.0, rapidity), (-rapidity).exp() * grow(k - 1.0, rapidity));
+    (C / a * 0.5 * (p + m), C * C / a * 0.5 * (p - m))
+}
+
 /// The fast model: each burn replaced by an impulse at its effective instant.
 ///
-/// A burn to rapidity phi at proper acceleration A lags an instant jump by (c/A) tanh(phi/2), so the
-/// arc between the two instants is a plain Lambert arc lasting `eff`.  Delta-v is rapidity times c.
+/// A burn taking time t and covering distance x lags an instant jump to its final speed v by t - x / v,
+/// so the arc between the two instants is a plain Lambert arc lasting `eff`.  Delta-v is rapidity times c.
 #[derive(Clone, Copy)]
 pub struct Seed {
     pub eff: f64,
@@ -104,6 +141,8 @@ pub struct Seed {
     /// Burn times, s
     pub b1: f64,
     pub b2: f64,
+    /// How far the first burn's effective instant is behind departure, s
+    pub lag1: f64,
     e1: Vec3,
     e2: Vec3,
     pub w1: Vec3,
@@ -117,7 +156,10 @@ pub struct Task {
     pub origin: usize,
     pub destination: usize,
     pub t0: f64,
+    /// Acceleration at departure
     pub accel: f64,
+    /// Exhaust speed, which makes the acceleration rise as the ship gets lighter.  Infinite if it stays.
+    pub exhaust: f64,
     pub budget: f64,
     /// Keep-out distance from the Sun, AU
     pub sun_min: f64,
@@ -135,17 +177,18 @@ fn fast_model(sky: &Sky, task: &Task, eff: f64, retro: bool) -> Option<Seed> {
         let (n1, n2) = (e1.norm(), e2.norm());
         let kick = |n: f64| C * (n / C).min(0.9999).atanh();
         let (dv1, dv2) = (kick(n1), kick(n2));
-        lag1 = (C / a * (dv1 / C / 2.0).tanh()).min(eff);
+        let (b1, x1) = burn_up(dv1 / C, a, task.exhaust);
+        let (b2, x2) = burn_down(dv2 / C, a * (dv1 / task.exhaust).min(600.0).exp(), task.exhaust);
+        lag1 = (b1 - x1 / (C * (dv1 / C).tanh()).max(1e-9)).min(eff);
         if !(n1 < 0.9999 * C && n2 < 0.9999 * C) {
             // too fast for this lag, though the next pass may find a slower arc
             out = None;
             continue;
         }
-        let lag2 = C / a * (dv2 / C / 2.0).tanh();
-        let (b1, b2) = (C / a * (dv1 / C).sinh(), C / a * (dv2 / C).sinh());
+        let lag2 = b2 - x2 / (C * (dv2 / C).tanh()).max(1e-9);
         let tof = eff + lag1 + lag2;
         out = Some(Seed {
-            eff, tof, dv1, dv2, coast: tof - b1 - b2, b1, b2, e1: e1 / n1, e2: e2 / n2, w1, r1,
+            eff, tof, dv1, dv2, coast: tof - b1 - b2, b1, b2, lag1, e1: e1 / n1, e2: e2 / n2, w1, r1,
             sun: min_sun_distance(r1, w1, r2, w2, MU_SUN),
         });
     }
@@ -153,16 +196,16 @@ fn fast_model(sky: &Sky, task: &Task, eff: f64, retro: bool) -> Option<Seed> {
 }
 
 /// Shortest trip whose fast-model cost fits the budget.  It also covers a trip limited by acceleration,
-/// where the coast shrinks to its floor first.
-fn seed(sky: &Sky, task: &Task, sun_min: f64) -> Option<Seed> {
+/// where the coast shrinks to its floor first.  `points`: trip times tried at first, normally 600.
+pub fn seed(sky: &Sky, task: &Task, sun_min: f64, points: usize) -> Option<Seed> {
     let (r1, r2) = (sky.place(task.origin, task.t0), sky.place(task.destination, task.t0));
     let d = (r2 - r1).norm();
-    let low = 0.3 * (d / task.accel + (d / C) * (d / C)).sqrt();
+    let low = 0.3 * (d / (task.accel * (task.budget / task.exhaust).min(600.0).exp()) + (d / C) * (d / C)).sqrt();
     let mean = 0.5 * (r2.norm() + r1.norm());
     let high = (4.0 * std::f64::consts::PI * (mean * mean * mean / MU_SUN).sqrt()).min(LONGEST);
     let mut best: Option<Seed> = None;
     for retro in [false, true] {
-        let mut grid = geomspace(low, high, 600);
+        let mut grid = geomspace(low, high, points);
         let mut found = None;
         for _ in 0..6 {
             found = None;
@@ -187,6 +230,26 @@ fn seed(sky: &Sky, task: &Task, sun_min: f64) -> Option<Seed> {
         }
     }
     best
+}
+
+/// The seed that arrives first among departures up to `window` from t0, with its delay.
+fn best_seed(sky: &Sky, task: &Task, window: f64, stop: &Stop) -> Option<(f64, Seed)> {
+    let step = (25.0 * DAY).max(window / 60.0);
+    let later = |delay: f64| Task { t0: task.t0 + delay, ..*task };
+    let mut best: Option<(f64, Seed)> = None;
+    for i in 0..=(window / step) as usize {
+        if stop.asked() {
+            return None;
+        }
+        let delay = i as f64 * step;
+        if let Some(s) = seed(sky, &later(delay), task.sun_min, 80) {
+            if best.is_none_or(|(wait, b)| delay + s.tof < wait + b.tof) {
+                best = Some((delay, s));
+            }
+        }
+    }
+    let (delay, rough) = best?;
+    Some((delay, seed(sky, &later(delay), task.sun_min, 600).unwrap_or(rough)))
 }
 
 /// Step shares for a coast, spaced as r^1.5 along the orbit from (r, v).
@@ -225,8 +288,9 @@ pub fn coast_grid(r: Vec3, v: Vec3, time: f64, n: usize, mu: f64) -> Vec<f64> {
     (0..n).map(|i| (grid[i + 1] - grid[i]) / grid[n]).collect()
 }
 
-/// A direct trip that leaves at once.
+/// A trip with one burn at each end.
 pub struct Direct {
+    /// It leaves at once.
     pub seed: Seed,
     /// None if the refinement failed, so that only the seed stands.
     pub full: Option<Full>,
@@ -234,6 +298,9 @@ pub struct Direct {
 
 /// The refined optimum, in SI units.
 pub struct Full {
+    /// Departure after t0
+    pub delay: f64,
+    /// From departure to arrival
     pub tof: f64,
     pub burn1: f64,
     pub coast: f64,
@@ -244,74 +311,163 @@ pub struct Full {
     pub accel_limited: bool,
     /// Above 1, another burn on the way would help.
     pub most_coast_switch: f64,
+    /// Points of the path in each burn
+    pub burn_steps: usize,
     /// After each step: position, gamma v, ship time
     pub path: Vec<(Vec3, Vec3, f64)>,
 }
 
-const UNKNOWNS: usize = 9;
+/// Costates p and q at departure, lengths of the three phases, budget multiplier m at departure.
+const UNKNOWNS: usize = 10;
 type Unknowns = [f64; UNKNOWNS];
+/// Largest miss of an accepted answer.
+const CLOSE: f64 = 1e-6;
 
-/// The boundary-value problem in units where the trip is about 1 long and thrust is 1.
+/// Where Newton's method ended, and its largest miss.
+#[derive(Clone, Copy)]
+struct Answer {
+    z: Unknowns,
+    end: Flight,
+    err: f64,
+}
+
+impl Answer {
+    fn good(&self) -> bool {
+        self.err < CLOSE
+    }
+}
+
+fn even(n: usize) -> Vec<f64> {
+    vec![1.0 / n as f64; n]
+}
+
+fn costates(z: &Unknowns) -> (Vec3, Vec3) {
+    (vec3(z[0], z[1], z[2]), vec3(z[3], z[4], z[5]))
+}
+
+/// The boundary-value problem in units where the trip is about 1 long and the thrust is 1.
 struct Shooting<'a> {
     sky: &'a Sky,
+    stop: &'a Stop,
     task: &'a Task,
+    /// How long after t0 it may leave, if the best departure date is wanted
+    wait: Option<f64>,
     length: f64,
     speed: f64,
     time: f64,
-    mu: f64,
-    c: f64,
+    on: Setting,
     budget: f64,
+    /// Step shares for burns and coasts: fine, then coarse for following an answer to low thrust
+    burn: [Vec<f64>; 2],
+    coast: [Vec<f64>; 2],
+    rough: bool,
+    /// Thrust multiplier
+    power: f64,
+    /// The engine, not the budget, is the limit.
+    limited: bool,
+    /// Fixes the scale of the costates
+    unit: [f64; 6],
+    delay: f64,
     start: Flight,
-    burn: Vec<f64>,
-    coast: Vec<f64>,
 }
 
 impl Shooting<'_> {
-    /// How far the flight with these costates and phase lengths misses its conditions.
-    fn miss(&self, z: &Unknowns, limited: bool, mut keep: impl FnMut(&Flight)) -> (Unknowns, Flight) {
-        let (mu, c) = (self.mu, self.c);
-        let start = Flight { p: vec3(z[0], z[1], z[2]), q: vec3(z[3], z[4], z[5]), ..self.start };
-        let x1 = start.fly(z[6], &self.burn, true, mu, c, &mut keep);
-        let x2 = x1.fly(z[7], &self.coast, false, mu, c, &mut keep);
-        let x3 = x2.fly(z[8], &self.burn, true, mu, c, &mut keep);
-        let total = z[6] + z[7] + z[8];
-        let (r, v) = self.sky.state(self.task.destination, self.task.t0 + total * self.time);
-        let dr = x3.r - r / self.length;
-        let du = x3.u - v / (self.speed * (1.0 - v.dot(v) / (C * C)).sqrt());
-        let scale = self.budget.min(1.0);
-        let last = if limited { z[7] - FLIP * total } else { (x3.dv - self.budget) / scale };
-        ([dr.x, dr.y, dr.z, du.x, du.y, du.z, x1.switch(c) - 1.0, x2.switch(c) - 1.0, last], x3)
+    /// Moves the departure.
+    fn leave(&mut self, delay: f64) {
+        let (r, v) = self.sky.state(self.task.origin, self.task.t0 + delay);
+        self.delay = delay;
+        self.start = Flight::coasting(r / self.length, v / (self.speed * (1.0 - v.dot(v) / (C * C)).sqrt()));
     }
 
-    /// Newton's method with step halving.  Returns the best point, where it ends and its largest miss.
-    fn newton(&self, mut z: Unknowns, limited: bool, stop: &Stop) -> (Unknowns, Flight, f64) {
-        let (mut f, mut end) = self.miss(&z, limited, |_| {});
-        for _ in 0..40 {
+    /// Unknowns from the fast model: costates that point the primer along each burn, through the
+    /// linear coast map.  Also sets the coast's steps and guesses what limits the trip.
+    fn guess(&mut self, seed: &Seed) -> Option<Unknowns> {
+        let (b1, b2) = ((seed.b1 / self.time).max(1e-9), (seed.b2 / self.time).max(1e-9));
+        let tc = (seed.tof / self.time - b1 - b2).max(FLIP * seed.tof / self.time);
+        let gam = 1.0 / (1.0 - seed.w1.dot(seed.w1) / (C * C)).sqrt();
+        let after = Flight::coasting(seed.r1 / self.length, seed.w1 / self.speed * gam);
+        self.coast = [COAST_STEPS, COAST_STEPS / 3].map(|n| coast_grid(after.r, after.u, tc, n, self.on.mu));
+        let across = |from: Flight| from.fly(tc, &self.coast[0], 0.0, &self.on, |_| {}).q;
+        let mut slopes = [[0.0; 3]; 3];
+        for (i, axis) in [vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0)].into_iter().enumerate() {
+            let q = across(Flight { p: axis, ..after });
+            (slopes[0][i], slopes[1][i], slopes[2][i]) = (q.x, q.y, q.z);
+        }
+        // W = m = 1 at both ends of the coast
+        let right = seed.e2 / gam - across(Flight { q: seed.e1 / gam, ..after });
+        let p = solve_linear(slopes, [right.x, right.y, right.z])?;
+        let p = vec3(p[0], p[1], p[2]);
+        let q = seed.e1 + p * (b1 / (seed.dv1 / C).cosh());
+        let size = (p.dot(p) + q.dot(q)).sqrt();
+        let (p, q) = (p / size, q / size);
+        // when neither the budget nor the Sun binds, the smallest allowed coast does
+        self.limited = seed.dv1 + seed.dv2 < self.task.budget * (1.0 - 1e-3)
+            && (seed.coast <= 1.05 * FLIP * seed.tof || seed.sun > 1.5 * self.task.sun_min * AU);
+        Some([p.x, p.y, p.z, q.x, q.y, q.z, b1, tc, b2, 1.0 / size])
+    }
+
+    /// How far the flight with these unknowns misses its conditions.
+    fn miss(&self, z: &Unknowns, mut keep: impl FnMut(&Flight)) -> (Unknowns, Flight) {
+        let c = self.on.c;
+        let (burn, coast) = (&self.burn[self.rough as usize], &self.coast[self.rough as usize]);
+        let (p, q) = costates(z);
+        let start = Flight { p, q, m: z[9], ..self.start };
+        let x1 = start.fly(z[6], burn, self.power, &self.on, &mut keep);
+        let x2 = x1.fly(z[7], coast, 0.0, &self.on, &mut keep);
+        let x3 = x2.fly(z[8], burn, self.power, &self.on, &mut keep);
+        let total = z[6] + z[7] + z[8];
+        let (r, v) = self.sky.state(self.task.destination, self.task.t0 + self.delay + total * self.time);
+        let dr = x3.r - r / self.length;
+        let du = x3.u - v / (self.speed * (1.0 - v.dot(v) / (C * C)).sqrt());
+        // spare budget is worth nothing
+        let (first, last) = if self.limited {
+            (x3.m, z[7] - FLIP * total)
+        } else {
+            (x1.switch(c) - x1.m, (x3.dv - self.budget) / self.budget.min(1.0))
+        };
+        let size: f64 = self.unit.iter().zip(z).map(|(a, b)| a * b).sum();
+        ([dr.x, dr.y, dr.z, du.x, du.y, du.z, first, x2.switch(c) - x1.switch(c), last, size - 1.0], x3)
+    }
+
+    fn slopes(&self, z: &Unknowns, here: &Unknowns) -> [Unknowns; UNKNOWNS] {
+        let mut slopes = [[0.0; UNKNOWNS]; UNKNOWNS];
+        for i in 0..UNKNOWNS {
+            let h = 1e-7 * z[i].abs().max(1e-3);
+            let beside = |h: f64| {
+                let mut moved = *z;
+                moved[i] += h;
+                self.miss(&moved, |_| {}).0
+            };
+            let up = beside(h);
+            let (down, gap) = if self.rough { (*here, h) } else { (beside(-h), 2.0 * h) };
+            for k in 0..UNKNOWNS {
+                slopes[k][i] = (up[k] - down[k]) / gap;
+            }
+        }
+        slopes
+    }
+
+    /// Newton's method with step halving.
+    fn newton(&self, mut z: Unknowns) -> Answer {
+        let (mut f, mut end) = self.miss(&z, |_| {});
+        let mut seen: Vec<f64> = Vec::new();
+        for i in 0..40 {
             let err = largest(&f);
-            if err < 1e-9 || !err.is_finite() || stop.asked() {
+            let stuck = i >= 6 && err > 0.5 * seen[i - 6];
+            seen.push(err);
+            if err < if self.rough { 1e-7 } else { 1e-9 } || !err.is_finite() || stuck || self.stop.asked() {
                 break;
             }
-            let mut slopes = [[0.0; UNKNOWNS]; UNKNOWNS];
-            for i in 0..UNKNOWNS {
-                let h = 1e-7 * z[i].abs().max(1e-3);
-                let (mut up, mut down) = (z, z);
-                up[i] += h;
-                down[i] -= h;
-                let (a, b) = (self.miss(&up, limited, |_| {}).0, self.miss(&down, limited, |_| {}).0);
-                for k in 0..UNKNOWNS {
-                    slopes[k][i] = (a[k] - b[k]) / (2.0 * h);
-                }
-            }
-            let Some(step) = solve_linear(slopes, f) else { return (z, end, f64::INFINITY) };
+            let Some(step) = solve_linear(self.slopes(&z, &f), f) else { return Answer { z, end, err: f64::INFINITY } };
             let mut share = 1.0;
             let mut better = None;
-            while share > 1e-4 {
+            while share > 1e-3 {
                 let mut next = z;
                 for i in 0..UNKNOWNS {
                     next[i] -= share * step[i];
                 }
                 if next[6] > 0.0 && next[7] > 0.0 && next[8] > 0.0 {
-                    let (g, x) = self.miss(&next, limited, |_| {});
+                    let (g, x) = self.miss(&next, |_| {});
                     if largest(&g) < err * (1.0 - 0.1 * share) {
                         better = Some((next, g, x));
                         break;
@@ -322,7 +478,152 @@ impl Shooting<'_> {
             let Some(next) = better else { break };
             (z, f, end) = next;
         }
-        (z, end, largest(&f))
+        Answer { z, end, err: largest(&f) }
+    }
+
+    /// Newton's method, then a check of which limit binds against the answer.
+    fn settle(&mut self, mut z: Unknowns) -> Answer {
+        for round in 0.. {
+            let size: f64 = z[..6].iter().map(|x| x * x).sum();
+            for i in 0..6 {
+                self.unit[i] = z[i] / size;
+            }
+            let answer = self.newton(z);
+            z = answer.z;
+            let wrong = if self.limited {
+                answer.end.dv > self.budget * (1.0 + 1e-9)
+            } else {
+                z[7] < FLIP * (z[6] + z[7] + z[8]) * (1.0 - 1e-9)
+            };
+            if !answer.good() || !wrong || round == 2 {
+                return answer;
+            }
+            self.limited = !self.limited;
+        }
+        unreachable!()
+    }
+
+    /// Moves the departure to the best date, solving again from the last answer each time.
+    ///
+    /// Waiting outside the gravity well is just coasting along the body's orbit, so W = m at departure
+    /// when the date is best, and W > m means that leaving earlier would help.
+    fn best_date(&mut self, mut got: Answer, tolerance: f64) -> Answer {
+        let Some(wait) = self.wait else { return got };
+        let mut step = 8.0 * DAY;
+        // delay and slope where leaving later helps, and where leaving earlier does
+        let (mut low, mut high): (Option<(f64, f64)>, Option<(f64, f64)>) = (None, None);
+        for _ in 0..40 {
+            if self.stop.asked() {
+                break;
+            }
+            let was = self.delay;
+            let (p, q) = costates(&got.z);
+            let slope = Flight { p, q, ..self.start }.switch(self.on.c) - got.z[9];
+            let earlier = slope > 0.0;
+            *(if earlier { &mut high } else { &mut low }) = Some((was, slope));
+            let to = match (low, high) {
+                (Some(l), Some(h)) => {
+                    if h.0 - l.0 < tolerance {
+                        break;
+                    }
+                    l.0 + (l.1 / (l.1 - h.1)).clamp(0.1, 0.9) * (h.0 - l.0)
+                }
+                _ => {
+                    let to = (was + if earlier { -step } else { step }).clamp(0.0, wait);
+                    step *= 1.5;
+                    if to == was {
+                        break;
+                    }
+                    to
+                }
+            };
+            let limited = self.limited;
+            self.leave(to);
+            let new = self.settle(got.z);
+            if new.good() {
+                got = new;
+                continue;
+            }
+            // too far in one go
+            self.leave(was);
+            self.limited = limited;
+            step = (to - was).abs() / 4.0;
+            if step < tolerance {
+                break;
+            }
+            if low.is_some() && high.is_some() {
+                *(if earlier { &mut low } else { &mut high }) = None;
+            }
+        }
+        got
+    }
+
+    /// Low thrust: the fast model is a poor start, so solve for a stronger engine and weaken it step
+    /// by step, extrapolating from the last two answers.
+    fn from_stronger(&mut self) -> Option<Answer> {
+        let powers: &[f64] = match self.wait {
+            Some(_) => &[4.0, 8.0, 32.0, 256.0, 1024.0],
+            None => &[2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 256.0, 1024.0],
+        };
+        let mut got = powers.iter().find_map(|&power| {
+            if self.stop.asked() {
+                return None;
+            }
+            self.power = power;
+            let strong = Task { accel: self.task.accel * power, ..*self.task };
+            let (delay, near) = match self.wait {
+                Some(wait) => best_seed(self.sky, &strong, wait, self.stop)?,
+                None => (0.0, seed(self.sky, &strong, self.task.sun_min, 600)?),
+            };
+            self.leave(delay);
+            let z = self.guess(&near)?;
+            Some(self.settle(z)).filter(Answer::good)
+        })?;
+        got = self.best_date(got, 2.0 * DAY);
+        let mut last: Option<(f64, Unknowns)> = None;
+        let mut step = 1.4_f64.ln();
+        let mut dated = self.power;
+        while self.power > 1.0 {
+            if self.stop.asked() {
+                return None;
+            }
+            let (was, limited) = (self.power, self.limited);
+            let at = was.ln();
+            step = step.min(at);
+            let mut z = got.z;
+            if let Some((before, old)) = last {
+                for i in 0..UNKNOWNS {
+                    z[i] += (z[i] - old[i]) / (before - at) * step;
+                }
+                for i in 6..9 {
+                    z[i] = z[i].max(0.2 * got.z[i]);
+                }
+            }
+            self.power = if step < at { (at - step).exp() } else { 1.0 };
+            let mut new = self.settle(z);
+            if !new.good() && !self.limited && got.z[7] < 5.0 * FLIP * (got.z[6] + got.z[7] + got.z[8]) {
+                self.limited = true; // the coast is about to shrink to its floor
+                new = self.settle(z);
+            }
+            if new.good() {
+                last = Some((at, got.z));
+                got = new;
+                step *= 1.5;
+                if self.wait.is_some() && self.power < 0.7 * dated {
+                    last = None;
+                    got = self.best_date(got, 2.0 * DAY);
+                    dated = self.power;
+                }
+            } else {
+                self.power = was;
+                self.limited = limited;
+                step /= 3.0;
+                if step < 0.01 {
+                    return None;
+                }
+            }
+        }
+        Some(got)
     }
 }
 
@@ -331,76 +632,94 @@ fn largest(f: &Unknowns) -> f64 {
     f.iter().fold(0.0, |most: f64, v| if v.is_finite() { most.max(v.abs()) } else { f64::INFINITY })
 }
 
-/// The direct trip leaving at once: the fast model's answer, refined to a full finite-thrust optimum.
-pub fn solve(sky: &Sky, task: &Task, stop: &Stop) -> Option<Direct> {
-    let kept = seed(sky, task, task.sun_min);
-    // A fast trip whose straight path merely grazes the keep-out sphere needs a small bend, not
-    // another orbit.  Fly the unconstrained path; the trip says how close to the Sun it came.
-    let free = seed(sky, task, 0.0);
-    let seed = match (kept, free) {
-        (kept, Some(f)) if f.tof < 30.0 * DAY && kept.is_none_or(|k| f.tof < 0.95 * k.tof) => f,
-        (kept, _) => kept?,
-    };
-    Some(Direct { full: refine(sky, task, &seed, stop), seed })
-}
-
-fn refine(sky: &Sky, task: &Task, seed: &Seed, stop: &Stop) -> Option<Full> {
-    let (r0, v0) = sky.state(task.origin, task.t0);
-    let length = (sky.place(task.destination, task.t0 + seed.tof) - r0).norm();
-    let time = (length / task.accel).sqrt();
-    let speed = length / time;
-    let (mu, c) = (MU_SUN / (length * speed * speed), C / speed);
-    let budget = task.budget / speed;
-    let (b1, b2) = ((seed.b1 / time).max(1e-9), (seed.b2 / time).max(1e-9));
-    let tc = (seed.tof / time - b1 - b2).max(FLIP * seed.tof / time);
-
-    // costates that point the primer along each burn, through the linear coast map
-    let gam = 1.0 / (1.0 - seed.w1.dot(seed.w1) / (C * C)).sqrt();
-    let after = Flight::coasting(seed.r1 / length, seed.w1 / speed * gam);
-    let coast = coast_grid(after.r, after.u, tc, COAST_STEPS, mu);
-    let mut slopes = [[0.0; 3]; 3];
-    for (i, axis) in [vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0)].into_iter().enumerate() {
-        let q = Flight { p: axis, ..after }.fly(tc, &coast, false, mu, c, |_| {}).q;
-        (slopes[0][i], slopes[1][i], slopes[2][i]) = (q.x, q.y, q.z);
-    }
-    let q1 = seed.e1 / gam; // W = 1 at both ends of the coast
-    let right = seed.e2 / gam - Flight { q: q1, ..after }.fly(tc, &coast, false, mu, c, |_| {}).q;
-    let p = solve_linear(slopes, [right.x, right.y, right.z])?;
-    let q = seed.e1 + vec3(p[0], p[1], p[2]) * (c * (seed.dv1 / C).tanh());
-    let first = [p[0], p[1], p[2], q.x, q.y, q.z, b1, tc, b2];
-
-    let u0 = v0 / (speed * (1.0 - v0.dot(v0) / (C * C)).sqrt());
-    let shooting = Shooting {
-        sky, task, length, speed, time, mu, c, budget, coast,
-        start: Flight::coasting(r0 / length, u0),
-        burn: vec![1.0 / BURN_STEPS as f64; BURN_STEPS],
-    };
-    let mut limited = seed.dv1 + seed.dv2 < task.budget * (1.0 - 1e-6) && seed.coast <= 1.05 * FLIP * seed.tof;
-    let (mut z, mut end, mut err) = shooting.newton(first, limited, stop);
-    if err < 1e-6 {
-        // check the guess of what limits the trip against the answer
-        let wrong = if limited { end.dv > budget * (1.0 + 1e-9) } else { z[7] < FLIP * (z[6] + z[7] + z[8]) };
-        if wrong {
-            limited = !limited;
-            (z, end, err) = shooting.newton(z, limited, stop);
+/// The direct trip: the fast model's answer, refined to a full finite-thrust optimum.
+///
+/// It leaves at once, or on the best date within `wait` seconds.
+pub fn solve(sky: &Sky, task: &Task, wait: Option<f64>, stop: &Stop) -> Option<Direct> {
+    let (delay, mut found) = match wait {
+        Some(window) => match best_seed(sky, task, window, stop) {
+            Some((delay, seed)) => (delay, Some(seed)),
+            None => (0.0, None),
+        },
+        None => {
+            let kept = seed(sky, task, task.sun_min, 600);
+            // A fast trip whose straight path merely grazes the keep-out sphere needs a small bend, not
+            // another orbit.  Fly the unconstrained path; the trip says how close to the Sun it came.
+            let free = seed(sky, task, 0.0, 600);
+            (0.0, match (kept, free) {
+                (kept, Some(f)) if f.tof < 30.0 * DAY && kept.is_none_or(|k| f.tof < 0.95 * k.tof) => Some(f),
+                (kept, _) => kept,
+            })
         }
+    };
+    let weak = found.is_none(); // the fast model fails outright at very low thrust
+    for stronger in [4.0, 16.0, 64.0] {
+        found = found.or_else(|| seed(sky, &Task { accel: task.accel * stronger, ..*task }, task.sun_min, 600));
     }
-    if !(err < 1e-6) {
+    let seed = found?;
+    if weak && seed.tof < 20.0 * DAY || stop.asked() {
         return None;
     }
-    let mut points = Vec::with_capacity(2 * BURN_STEPS + COAST_STEPS);
-    shooting.miss(&z, limited, |x| points.push(*x));
-    let coasting = &points[BURN_STEPS..BURN_STEPS + COAST_STEPS];
+    let full = refine(sky, task, wait, stop, delay, &seed, weak);
+    if weak && full.is_none() { None } else { Some(Direct { seed, full }) }
+}
+
+fn refine(sky: &Sky, task: &Task, wait: Option<f64>, stop: &Stop, delay: f64, seed: &Seed, weak: bool) -> Option<Full> {
+    let r0 = sky.place(task.origin, task.t0 + delay);
+    let r1 = sky.place(task.destination, task.t0 + delay + seed.tof);
+    let length = (r1 - r0).norm();
+    let time = (length / task.accel).sqrt();
+    let speed = length / time;
+    // long burns bend around the Sun and need finer steps
+    let near = r0.norm().min(seed.sun).min(r1.norm());
+    let steps = if seed.b1.max(seed.b2) * (MU_SUN / (near * near * near)).sqrt() < 0.3 { 40 } else { 120 };
+    let mut shooting = Shooting {
+        sky, stop, task, wait, length, speed, time,
+        on: Setting { mu: MU_SUN / (length * speed * speed), c: C / speed, lighter: speed / task.exhaust },
+        budget: task.budget / speed,
+        burn: [even(steps), even(steps / 2)],
+        coast: [Vec::new(), Vec::new()],
+        rough: false,
+        power: 1.0,
+        limited: false,
+        unit: [0.0; 6],
+        delay,
+        start: Flight::coasting(Vec3::ZERO, Vec3::ZERO),
+    };
+    shooting.leave(delay);
+    let mut answer = if weak {
+        None
+    } else {
+        let z = shooting.guess(seed)?;
+        Some(shooting.settle(z)).filter(Answer::good)
+    };
+    if let Some(found) = answer {
+        answer = Some(shooting.best_date(found, 0.2 * DAY));
+    } else if seed.tof > 20.0 * DAY {
+        shooting.rough = true;
+        let found = shooting.from_stronger()?;
+        let found = shooting.best_date(found, 0.2 * DAY);
+        shooting.rough = false;
+        shooting.power = 1.0;
+        answer = Some(shooting.settle(found.z)).filter(Answer::good);
+    }
+    let Answer { z, end, .. } = answer?;
+    let mut points = Vec::with_capacity(2 * steps + COAST_STEPS);
+    shooting.miss(&z, |x| points.push(*x));
+    // from the end of the first burn to the end of the coast
+    let switches: Vec<f64> = points[steps - 1..steps + COAST_STEPS].iter().map(|x| x.switch(shooting.on.c)).collect();
     Some(Full {
+        delay: shooting.delay,
         tof: (z[6] + z[7] + z[8]) * time,
         burn1: z[6] * time,
         coast: z[7] * time,
         burn2: z[8] * time,
         dv: end.dv * speed,
-        dv1: points[BURN_STEPS - 1].dv * speed,
+        dv1: points[steps - 1].dv * speed,
         ship_time: end.ship * time,
-        accel_limited: limited,
-        most_coast_switch: coasting.iter().map(|x| x.switch(c)).fold(0.0, f64::max),
+        accel_limited: shooting.limited,
+        most_coast_switch: switches.iter().copied().fold(0.0, f64::max) / switches[0],
+        burn_steps: steps,
         path: points.iter().map(|x| (x.r * length, x.u * speed, x.ship * time)).collect(),
     })
 }

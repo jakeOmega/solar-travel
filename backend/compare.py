@@ -8,6 +8,7 @@ Prints every trip that differs, and how close the rest are.
 import argparse
 import collections
 import json
+import math
 import random
 import time
 import urllib.request
@@ -22,12 +23,24 @@ def post(base, q):
     return [x["trip"] for x in lines if "trip" in x], lines[-1], time.time() - start
 
 
+def random_ship(rng):
+    """A ship within every limit, over the range of real and proposed engines."""
+    while True:
+        isp, ratio, start = 10 ** rng.uniform(2.4, 6.5), 10 ** rng.uniform(-1.5, 1.7), 10 ** rng.uniform(-5, 1.5)
+        if 1 <= isp * 9.80665e-3 * math.log1p(ratio) <= 1e6:
+            thrust = start * 9.80665 * 1e5 * (1 + ratio)
+            return dict(isp_s=float("%.4g" % isp), thrust_n=float("%.4g" % thrust), dry_t=100,
+                        propellant_ratio=float("%.3g" % ratio))
+
+
 def random_case(rng, bodies, kind):
     a, b = rng.sample([b["id"] for b in bodies if b["major"] or rng.random() < 0.5], 2)
+    day = "%d-%02d-%02d" % (rng.randint(1950, 2130), rng.randint(1, 12), rng.randint(1, 28))
+    if kind == "ship":
+        return dict(origin=a, destination=b, date=day, ship=random_ship(rng), may_wait=rng.random() < 0.7)
     dv = 10 ** {"low": rng.uniform(0.6, 1.7), "middle": rng.uniform(1.7, 3), "high": rng.uniform(3, 6)}[kind]
     accel = 10 ** (rng.uniform(-2, 5) if rng.random() < 0.5 else rng.uniform(-0.5, 1.5))
-    return dict(origin=a, destination=b, date="%d-%02d-%02d" % (rng.randint(1950, 2130), rng.randint(1, 12), rng.randint(1, 28)),
-                dv_km_s=round(dv, 3), accel_g=round(accel, 3), may_wait=rng.random() < 0.7)
+    return dict(origin=a, destination=b, date=day, dv_km_s=round(dv, 3), accel_g=round(accel, 3), may_wait=rng.random() < 0.7)
 
 
 def main():
@@ -36,7 +49,7 @@ def main():
     p.add_argument("other")
     p.add_argument("--count", type=int, default=60)
     p.add_argument("--seed", type=int, default=1)
-    p.add_argument("--kinds", default="low,middle,high", help="budgets to draw: low, middle, high")
+    p.add_argument("--kinds", default="low,middle,high,ship", help="budgets to draw: low, middle, high; or ship")
     p.add_argument("--jobs", type=int, default=4)
     a = p.parse_args()
     with urllib.request.urlopen(a.reference + "/api/catalog") as r:
@@ -49,7 +62,8 @@ def main():
 
     tally, gaps = collections.Counter(), []
     for q, (ref, end1, _), (new, end2, _) in zip(cases, want, got):
-        name = "%(origin)s to %(destination)s, %(date)s, %(dv_km_s)g km/s, %(accel_g)g g, wait %(may_wait)s" % q
+        power = "%(dv_km_s)g km/s, %(accel_g)g g" % q if "ship" not in q else str(q["ship"])
+        name = "%(origin)s to %(destination)s, %(date)s" % q + ", %s, wait %s" % (power, q["may_wait"])
         if "done" not in end1 or "done" not in end2:
             print("UNFINISHED", name, end1, end2)
         if not ref or not new:
