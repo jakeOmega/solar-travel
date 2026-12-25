@@ -15,7 +15,7 @@ Errors are `{"error": "message"}` with status 400 for a bad request and 404 for 
 ```json
 {"solver": "python-prototype",
  "limits": {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1000000], "accel_g": [0.01, 100000]},
- "sun_min_au": 0.1,
+ "sun_min_au": 0.1, "sun_orbit_au": 0.1,
  "bodies": [{"id": "mercury", "name": "Mercury", "radius_km": 2439.7,
              "group": "planet", "major": true}]}
 ```
@@ -24,6 +24,11 @@ Bodies are listed outward from the Sun. `group` is `planet`, `dwarf` (which incl
 candidates) or `asteroid`. `major` marks the eight planets and Pluto, for anything that should not
 grow with the list. The page takes the ends of its sliders and the range of its
 boxes from `limits`.
+
+`sun_orbit_au` is optional. If it is there, `/api/trips` also takes `"sun"` as the origin or the
+destination, meaning a circular orbit that far from the Sun, in the plane of the other body's orbit.
+A ship may join or leave it at any point, moving with it. The Sun is not in `bodies`, because it has
+no orbit or ephemeris. The Rattle backend has it and the Python one doesn't.
 
 ## GET /api/orbits?date=2026-12-24
 
@@ -61,8 +66,9 @@ page can show a quick answer while a long search goes on.
 
 If the client closes the connection, the solve should stop.
 
-The travel-time map (`times.html`) sends 72 of these requests, up to five at a time. Keeping recent
-replies in memory makes a reload instant.
+The travel-time map (`times.html`) sends one of these requests for each ordered pair of bodies it plots, up to
+five at a time: 90 to start with, and 462 for every body. Keeping recent replies in memory makes a
+reload instant.
 
 ### Trip
 

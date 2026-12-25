@@ -12,6 +12,7 @@ a server for your own computer, not a public one.
 | `src/thrust.rs` | Direct trips with continuous thrust and relativity |
 | `src/assist.rs` | Waiting, flybys and burns on the way, with instant burns |
 | `src/plan.rs` | Decides which of those to try |
+| `src/sun.rs` | Trips to and from the Sun, over the places on the orbit where they may end |
 | `src/lambert.rs`, `src/bodies.rs`, `src/vector.rs` | Coasting arcs, body positions, small maths |
 | `src/trips.rs`, `src/json.rs`, `src/main.rs` | Requests, replies and the web server |
 | `data/planets.bin` | Planet positions from JPL's DE440, 1950 to 2470, made by `make_planets.py` |

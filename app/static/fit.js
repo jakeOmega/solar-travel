@@ -9,7 +9,8 @@ export const COSTS = {
   share: t => 1 / (t * t),   // squared error as a share of each trip
 };
 
-const MAX_STEPS = 4000, STARTS = 40;
+const MAX_STEPS = 4000;
+const startsFor = n => (n > 12 ? 12 : 40);      // big maps settle from few starts, and each costs more
 
 function random(seed) {      // mulberry32
   return () => {
@@ -117,7 +118,7 @@ export function fit(ids, target, like, costName = "days") {
 
   const real = ids.map(like), reach = Math.max(...real.map(p => Math.hypot(...p))) || 1;
   const rand = random(1), starts = [real.map(p => [p[0] / reach, p[1] / reach])];
-  while (starts.length < STARTS) starts.push(ids.map(() => [2 * rand() - 1, 2 * rand() - 1]));
+  while (starts.length < startsFor(n)) starts.push(ids.map(() => [2 * rand() - 1, 2 * rand() - 1]));
   let best = null;
   for (const s of starts) {
     const r = descend(s, pairs, inverse);

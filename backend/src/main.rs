@@ -7,6 +7,7 @@ mod json;
 mod lambert;
 mod plan;
 mod stop;
+mod sun;
 mod thrust;
 mod trips;
 mod vector;
@@ -25,7 +26,7 @@ use bodies::Sky;
 use stop::{Stop, SOLVE_LIMIT};
 use trips::Query;
 
-const CACHE_SIZE: usize = 720; // ten travel-time maps, about 20 MB
+const CACHE_SIZE: usize = 1400; // three travel-time maps of every body, about 40 MB
 const LONGEST_HEAD: usize = 16384;
 const LONGEST_BODY: usize = 9999;
 const PATIENCE: Duration = Duration::from_secs(20);
