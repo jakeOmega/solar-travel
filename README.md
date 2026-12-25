@@ -33,6 +33,14 @@ trips, more slowly. It needs Python 3.10 or later, and the install includes JPL'
 - **WSL with a Windows browser:** add `--host 0.0.0.0` to the last line.
 - **Windows without WSL:** use `py` for `python3`, and `.venv\Scripts\python` for `.venv/bin/python`.
 
+## Arrive by a date
+
+"Find" in the planner can look for the lowest delta-v, the lowest acceleration, or with an engine the
+least propellant that arrives by the end of a date. The page does this by solving about 60 trips
+(`app/static/arrive.js`), so a backend needs nothing extra. That takes seconds, or from half a minute to
+many minutes with the Python version. Slow trips are not always solved to the best answer, so it checks a range of
+values below each answer instead of only closing in on one.
+
 ## Draw the travel-time map
 
 http://localhost:8000/times.html solves the trips between every two bodies you tick, both ways, then
@@ -64,5 +72,6 @@ These need the Python version's setup. `backend/README.md` has the checks on the
 
     .venv/bin/python app/test_app.py
     node app/test_fit.mjs
+    node app/test_arrive.mjs
     .venv/bin/python -m pip install scipy
     .venv/bin/python prototype/test_solver.py

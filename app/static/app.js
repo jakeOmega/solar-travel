@@ -1,3 +1,4 @@
+import { findLowest, safeArrival } from "./arrive.js";
 import { add, duration, getJSON, lines, num } from "./common.js";
 import { DRIVES, GROUPS } from "./drives.js";
 import { SkyMap, locate } from "./map.js";
@@ -16,6 +17,7 @@ function when(d, fine) {
   const o = { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" };
   return t.toLocaleString("en-GB", fine ? { ...o, hour: "2-digit", minute: "2-digit", ...(fine === "seconds" && { second: "2-digit" }) } : o);
 }
+const date = text => new Date(text + "T00:00Z").toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const short = t => {
   const days = t.arrive_day - t.depart_day;
   return days < 0.1 ? "seconds" : days < 30;
@@ -36,6 +38,12 @@ const SHIP = {
   isp: ["isp_s", "Specific impulse"], thrust: ["thrust_n", "Thrust"], dry: ["dry_t", "Payload mass"],
   ratio: ["propellant_ratio", "Propellant to payload"],
 };
+// what "arrive by" can look for: the box it fills, and its words
+const GOALS = {
+  dv: { ship: false, menu: "Lowest delta-v by a date", lowest: "lowest delta-v", any: "delta-v", show: x => `${exact(x)} km/s` },
+  accel: { ship: false, menu: "Lowest acceleration by a date", lowest: "lowest acceleration", any: "acceleration", show: x => `${exact(x)} g` },
+  ratio: { ship: true, menu: "Least propellant by a date", lowest: "least propellant", any: "propellant load", show: x => `${exact(x)} : 1` },
+};
 const SLIDERS = ["dv", "accel", "ratio"];
 const G0 = 9.80665;
 const byShip = () => $("mode").value === "ship";
@@ -49,11 +57,27 @@ function abilities(s) {
 }
 const budget = q => q.ship ? abilities(q.ship).dv : q.dv_km_s;
 
+/** The request with one input set to x. */
+const withValue = (q, goal, x) => goal === "ratio" ? { ...q, ship: { ...q.ship, propellant_ratio: x } }
+  : { ...q, [NUMBERS[goal][0]]: x };
+
+/** The values of the input being looked for that the planner accepts. */
+function searchRange(q, goal) {
+  if (goal !== "ratio") return catalog.limits[NUMBERS[goal][0]];
+  const { ve, end } = abilities(q.ship), { propellant_ratio: [lo, hi], start_g: [weak, strong] } = catalog.limits.ship;
+  const [slow, fast] = catalog.limits.dv_km_s;
+  return [Math.max(lo, 1.001 * Math.expm1(slow / ve), 1.001 * (end / strong - 1)),
+    Math.min(hi, 0.999 * Math.expm1(fast / ve), 0.999 * (end / weak - 1))];
+}
+
+/** Days from the start of the departure date to the end of the arrive-by date. */
+const deadline = q => (Date.parse(q.arrive_by) - Date.parse(q.date)) / DAY_MS + 1;
+
 function readBoxes(fields, limits) {
   const out = {};
   let problem;
   for (const [id, [key, label]] of Object.entries(fields)) {
-    const v = typed(id), [lo, hi] = limits[key], bad = !(v >= lo && v <= hi);
+    const [lo, hi] = limits[key], sought = $("goal").value === id, v = sought && !(typed(id) >= lo && typed(id) <= hi) ? lo : typed(id), bad = !(v >= lo && v <= hi);
     $(id).setAttribute("aria-invalid", bad);
     if (bad) problem ??= `${label} must be from ${num(lo)} to ${num(hi)}.`;
     out[key] = v;
@@ -68,16 +92,23 @@ function readForm() {
   };
   const ship = byShip(), { out, problem } = ship ? readBoxes(SHIP, catalog.limits.ship) : readBoxes(NUMBERS, catalog.limits);
   if (problem) return { problem };
-  if (ship) {
+  const goal = $("goal").value;
+  if (ship && !goal) {
     const can = abilities(out), [slow, fast] = catalog.limits.dv_km_s, [weak, strong] = catalog.limits.ship.start_g;
     if (can.dv < slow || can.dv > fast) return { problem: `This ship has ${num(can.dv)} km/s of delta-v. The planner covers ${num(slow)} to ${num(fast)}.` };
     if (can.start < weak) return { problem: `This ship starts at only ${num(can.start, 2)} g, too weak for the planner. Give it more thrust, less payload or less propellant.` };
     if (can.start > strong) return { problem: `This ship starts at ${num(can.start)} g. The planner stops at ${num(strong)}.` };
-    q.ship = out;
-  } else Object.assign(q, out);
+  }
+  if (ship) q.ship = out; else Object.assign(q, out);
   const [from, to] = catalog.limits.date;
   if (!q.date || q.date < from || q.date > to) return { problem: `Pick a date from ${from.slice(0, 4)} to ${to.slice(0, 4)}.` };
   if (q.origin === q.destination) return { problem: "Pick two different bodies." };
+  if (goal) {
+    Object.assign(q, { goal, arrive_by: $("arrive-by").value });
+    if (!(deadline(q) >= 1)) return { problem: "Pick an arrive-by date on or after the departure date." };
+    const [lo, hi] = searchRange(q, goal);
+    if (!(lo < hi)) return { problem: "This engine is too weak for the planner at any amount of propellant. Give it more thrust or less payload." };
+  }
   return { q };
 }
 
@@ -85,7 +116,7 @@ function setBox(id, v, text = num) {
   $(id).value = text(v);
   if (SLIDERS.includes(id)) $(id + "-slide").value = Math.log10(v);
 }
-function fillForm({ q, ship, count, drive, mode }) {
+function fillForm({ q, ship, count, drive, mode, goal, arriveBy }) {
   $("origin").value = q.origin; $("destination").value = q.destination; $("date").value = q.date;
   $("may-wait").checked = q.may_wait;
   for (const [id, [key]] of Object.entries(NUMBERS)) setBox(id, q[key]);
@@ -93,13 +124,24 @@ function fillForm({ q, ship, count, drive, mode }) {
   setBox("count", count, exact);
   $("drive").value = drive;
   $("mode").value = mode;
+  $("arrive-by").value = arriveBy;
+  showGoals(goal);
   showShip();
+}
+
+/** Offer what can be looked for with this way of describing the ship, and hide its box. */
+function showGoals(goal = $("goal").value) {
+  const offered = Object.entries(GOALS).filter(([, g]) => g.ship === byShip());
+  $("goal").replaceChildren(new Option("Soonest arrival", ""), ...offered.map(([id, g]) => new Option(g.menu, id)));
+  $("goal").value = offered.some(([id]) => id === goal) ? goal : "";
+  $("by-row").hidden = !$("goal").value;
+  for (const id of Object.keys(GOALS)) $(id).closest(".slider").hidden = $("goal").value === id;
 }
 
 const chosenDrive = () => DRIVES.find(d => d.id === $("drive").value);
 
-/** Show the chosen way to describe the ship, and what the ship adds up to. */
-function showShip() {
+/** Show the chosen way to describe the ship, and what it adds up to once its propellant load is known. */
+function showShip(loaded = $("goal").value !== "ratio") {
   $("by-numbers").hidden = byShip();
   $("by-ship").hidden = !byShip();
   const d = chosenDrive(), note = $("drive-note"), sum = $("ship-sum");
@@ -112,7 +154,7 @@ function showShip() {
     a.href = d.source; a.target = "_blank"; a.rel = "noopener";
   }
   const s = Object.fromEntries(Object.entries(SHIP).map(([id, [key]]) => [key, typed(id)])), can = abilities(s);
-  if (!(can.dv > 0 && can.start > 0 && isFinite(can.end))) return;
+  if (!loaded || !(can.dv > 0 && can.start > 0 && isFinite(can.end))) return;
   add(sum, "b", `${num(can.dv)} km/s of delta-v`);
   sum.append(`Starts at ${num(can.start, 2)} g with full tanks and reaches ${num(can.end, 2)} g as they empty. Leaves weighing ${num(s.dry_t * (1 + s.propellant_ratio))} t.`);
   const engines = d?.engine_t * typed("count");
@@ -132,12 +174,67 @@ function changed(delay = 0) {
   timer = setTimeout(() => {
     const { q, problem } = readForm();
     if (problem) { request?.abort(); request = null; $("results").classList.add("stale"); return status(problem, true); }
-    solve(q);
+    if (q.goal) search(q); else solve(q);
   }, delay);
 }
 function status(text, error) { $("status").textContent = text; $("status").classList.toggle("error", !!error); }
 
 // ---- solving ----
+
+async function search(q) {
+  request?.abort();
+  const mine = request = new AbortController(), signal = mine.signal, start = performance.now(), goal = GOALS[q.goal];
+  history.replaceState(null, "", "#" + address(q));
+  $("results").classList.add("stale");
+  let tried = 0, failed = 0;
+  const say = () => status(`Looking for the ${goal.lowest}. ${tried} trips solved, ${Math.round((performance.now() - start) / 1000)} s.`);
+  const clock = setInterval(say, 250);
+  say();
+  try {
+    const [lo, hi] = searchRange(q, q.goal);
+    const found = await findLowest({
+      lo, hi, by: deadline(q),
+      solve: async x => {
+        const r = await fetch("/api/trips", { method: "POST", body: requestBody(withValue(q, q.goal, x)), signal });
+        if (!r.ok) throw new Error((await r.json()).error);
+        let soonest = null;
+        for await (const { trip, error } of lines(r.body)) {
+          const day = trip ? safeArrival(trip) : null;
+          if (day !== null) soonest = Math.min(soonest ?? Infinity, day);
+          if (error) failed++;                   // one failed solve is not the end of the search
+        }
+        tried++;
+        return soonest;
+      },
+    });
+    clearInterval(clock);
+    if (tried && failed === tried) throw new Error("no trip could be solved");
+    if (found.lowest !== null) {
+      setBox(q.goal, found.lowest, exact);
+      showShip(true);
+      return solve({ ...withValue(q, q.goal, found.lowest), found: { ...found, tried } });
+    }
+    const [rings, sky] = await Promise.all([getJSON(`/api/orbits?date=${q.date}`, signal), getJSON(`/api/ephemeris?date=${q.date}&days=1`, signal)]);
+    orbits = rings.orbits; eph = sky; eph.days = 1;
+    query = { ...q, found }; trips = []; picked = false;
+    $("results").classList.remove("stale");
+    show(null);
+    status("");
+  } catch (e) {
+    if (!signal.aborted) solveFailed(e);
+  } finally {
+    clearInterval(clock);
+    if (request === mine) request = null;
+  }
+}
+
+/** The request itself, without what only the page uses. */
+const requestBody = ({ goal, arrive_by, found, ...q }) => JSON.stringify(q);
+
+function solveFailed(e) {
+  status(e instanceof TypeError ? "Can't reach the solver. Check that the server is still running, then change any input to try again."
+    : `The solve failed: ${e.message}`, true);
+}
 
 async function solve(q) {
   request?.abort();
@@ -159,7 +256,7 @@ async function solve(q) {
   };
   try {
     const rings = (await getJSON(`/api/orbits?date=${q.date}`, signal)).orbits;
-    const r = await fetch("/api/trips", { method: "POST", body: JSON.stringify(q), signal });
+    const r = await fetch("/api/trips", { method: "POST", body: requestBody(q), signal });
     if (!r.ok) throw new Error((await r.json()).error);
     for await (const msg of lines(r.body)) {
       if (msg.error) throw new Error(msg.error);
@@ -168,6 +265,7 @@ async function solve(q) {
       if (first) await reset();
       orbits = rings; eph = sky; eph.days = Math.max(days, eph.days ?? 0);
       $("results").classList.remove("stale");
+      if (msg.trip && q.found && !(safeArrival(msg.trip) !== null && safeArrival(msg.trip) <= deadline(q))) continue;
       if (msg.trip) {
         trips.push(msg.trip);
         trips.sort((a, b) => a.arrive_day - b.arrive_day);
@@ -176,13 +274,11 @@ async function solve(q) {
       } else {
         if (!trips.length) show(null);
         clearInterval(clock);
-        status(trips.length ? `Solved in ${num(msg.seconds, 2)} s.` : "");
+        status(q.found ? `Found after solving ${q.found.tried} trips.` : trips.length ? `Solved in ${num(msg.seconds, 2)} s.` : "");
       }
     }
   } catch (e) {
-    if (signal.aborted) return;
-    status(e instanceof TypeError ? "Can't reach the solver. Check that the server is still running, then change any input to try again."
-      : `The solve failed: ${e.message}`, true);
+    if (!signal.aborted) solveFailed(e);
   } finally {
     clearInterval(clock);
     if (request === mine) request = null;
@@ -207,6 +303,14 @@ function show(trip) {
 function results() {
   for (const id of ["answer", "others", "log", "notes"]) $(id).replaceChildren();
   const t = shown, route = `${names[query.origin]} to ${names[query.destination]}`;
+  const goal = GOALS[query.goal], by = goal && date(query.arrive_by);
+  if (!t && goal) {
+    const { soonest } = query.found, [, hi] = searchRange(query, query.goal);
+    add($("answer"), "p", "Can't arrive in time", "big");
+    add($("answer"), "p", `${route} by ${by}. No ${goal.any} up to ${goal.show(hi)} gets there by then.`, "how");
+    add($("answer"), "p", soonest ? `The soonest arrival found is ${when(soonest.day)}, with ${goal.show(soonest.x)}.` : "No trip was found at any value.");
+    return;
+  }
   if (!t) {
     add($("answer"), "p", "No trip found", "big");
     add($("answer"), "p", `${route} on ${num(budget(query))} km/s. Try ${query.ship ? "more propellant or a stronger engine" : "a larger budget"}`
@@ -216,9 +320,11 @@ function results() {
     return;
   }
   const fine = short(t);
-  add($("answer"), "p", duration(t.arrive_day - t.depart_day), "big");
-  add($("answer"), "p", `${route}. ${how(t)}.`, "how");
+  add($("answer"), "p", goal ? goal.show(query.goal === "ratio" ? query.ship.propellant_ratio : query[NUMBERS[query.goal][0]])
+    : duration(t.arrive_day - t.depart_day), "big");
+  add($("answer"), "p", goal ? `${goal.lowest[0].toUpperCase() + goal.lowest.slice(1)} found that reaches ${names[query.destination]} by ${by}. ${how(t)}.` : `${route}. ${how(t)}.`, "how");
   const dl = add($("answer"), "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
+  if (goal) row("Trip length", duration(t.arrive_day - t.depart_day));
   row("Leave", when(t.depart_day, fine));
   if (t.depart_day >= 1) row("Wait first", duration(t.depart_day));
   row("Arrive", when(t.arrive_day, fine));
@@ -259,10 +365,12 @@ function results() {
   }
 
   const burning = t.events.reduce((s, e) => s + e.burn_days, 0) / (t.arrive_day - t.depart_day);
+  if (goal) note(query.found.atFloor ? "This is the lowest value the planner tries. Less might do."
+    : "Slow trips are not always solved to the best answer, so a slightly lower value may exist.");
   if (t.inside_sun_limit) note(`This path passes ${num(t.sun_min_au, 2)} AU from the Sun, inside the ${catalog.sun_min_au} AU limit. The solver does not bend fast trips around it yet.`, true);
   if (t.model === "estimate") note("The precise solve failed here. This is the fast model's estimate, and the path shown is approximate.", true);
-  if (t.model === "impulsive" && burning > 0.02) note(`Burns take ${num(100 * burning, 2)}% of this trip, but this search treats them as instant. The real trip would be slower.`, true);
-  if (t.limited_by === "acceleration") note(query.ship ? "Thrust is the limit here, and the unused propellant is dead weight. Carrying less would make this trip faster."
+  if (t.model === "impulsive" && burning > 0.02) note(`Burns take ${num(100 * burning, 2)}% of this trip, but this search treats them as instant. The real trip would be slower${goal ? ", and the search allows for that" : ""}.`, true);
+  if (t.limited_by === "acceleration" && !goal) note(query.ship ? "Thrust is the limit here, and the unused propellant is dead weight. Carrying less would make this trip faster."
     : "Acceleration is the limit here. A larger budget would not make this trip faster.");
   if (query.ship) note("Thrust stays constant while the ship gets lighter, so it accelerates harder as it burns.");
   if (t.dv_used_km_s > C_KM_S) note("Delta-v is what the engine delivers as felt on board, so it can exceed the speed of light. The ship never does.");
@@ -376,7 +484,7 @@ function play() {
 // ---- start ----
 
 function listen() {
-  for (const id of ["origin", "destination", "date", "may-wait"]) $(id).addEventListener("change", () => changed());
+  for (const id of ["origin", "destination", "date", "may-wait", "arrive-by"]) $(id).addEventListener("change", () => changed());
   for (const id of SLIDERS) {
     $(id + "-slide").addEventListener("input", () => {
       $(id).value = num(+(10 ** $(id + "-slide").value).toPrecision(3));
@@ -392,7 +500,8 @@ function listen() {
       changed(600);
     });
   }
-  $("mode").addEventListener("change", () => { showShip(); changed(); });
+  $("mode").addEventListener("change", () => { showGoals(); showShip(); changed(); });
+  $("goal").addEventListener("change", () => { showGoals(); changed(); });
   $("drive").addEventListener("change", pickDrive);
   $("count").addEventListener("input", () => {
     const n = typed("count"), bad = !(n >= 1 && Number.isInteger(n));
@@ -429,7 +538,7 @@ function listen() {
 
 /** The trip as an address, so that it can be bookmarked. */
 function address(q) {
-  const { ship, ...rest } = q;
+  const { ship, found, ...rest } = q;
   return new URLSearchParams({ ...rest, ...ship, ...(ship && $("drive").value && { drive: $("drive").value }) });
 }
 
@@ -449,7 +558,8 @@ function fromAddress() {
   for (const k in ship) if (+p.get(k) > 0) ship[k] = +p.get(k);
   const count = Math.max(1, Math.round(ship.thrust_n / drive.thrust_n));
   const listed = drive.isp_s === ship.isp_s && Math.abs(drive.thrust_n * count / ship.thrust_n - 1) < 1e-4;
-  return { q, ship, count, drive: listed ? drive.id : "", mode: p.has("isp_s") && catalog.limits.ship ? "ship" : "numbers" };
+  return { q, ship, count, drive: listed ? drive.id : "", mode: p.has("isp_s") && catalog.limits.ship ? "ship" : "numbers",
+    goal: p.get("goal"), arriveBy: p.get("arrive_by") ?? new Date(Date.parse(q.date) + 365 * DAY_MS).toISOString().slice(0, 10) };
 }
 
 try {
