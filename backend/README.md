@@ -55,6 +55,8 @@ same trip on 3% less, which should never arrive in time.
 Trips without flybys normally agree in kind, and in arrival to better than 0.01%. Slow trips with a burn on the way
 can arrive sooner here, because this version restarts that search and tries more starting points. So can trips on
 small budgets, or only this version finds one, because it looks for longer chains of flybys.
+This version also looks for an extra burn when the direct trip shows no need of one. When the bodies lie badly, a way
+past the Sun can take a fraction of the time.
 This version also bends direct trips around the Sun (`src/around.rs`), where the Python version flies through
 the limit or waits. It solves many direct trips precisely that the Python version only estimates, because it
 searches longer when its first guess fails (`search` in `src/thrust.rs`). That can take seconds.
