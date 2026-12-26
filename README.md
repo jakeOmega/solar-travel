@@ -164,10 +164,11 @@ Sun, the planets and Pluto. This takes seconds, or minutes with the Python versi
 lets trips take as long as they like. "By a deadline" makes every trip arrive within some years of the date, and shorter
 deadlines cost more.
 
-- **Count leaving and entering low orbits** adds what it takes to get from a low orbit around one body to a low orbit around the
-  other. The ship burns low down, where that does the most good. Orbits are 200 to 300 km up at the rocky planets, just above the
-  clouds at the giants, and outside the main rings at Saturn (`low_orbit` in `backend/src/bodies.rs`). A weak engine gains
-  less from burning low down. Turning into the orbit's plane is left out.
+- **Count leaving and entering orbits** adds what it takes to get from an orbit around one body to an orbit around the other.
+  They are low orbits unless you set an altitude, for every body at once or body by body: 200 to 300 km up at the rocky
+  planets, just above the clouds at the giants, and outside the main rings at Saturn. An altitude that is too low or too far out
+  for a body becomes the nearest one that works there. From a high orbit, the ship may first drop close to the body and burn
+  there. A weak engine gains less from that. Taking off, landing and turning into the orbit's plane are left out.
 - With that off, trips start and end moving along with each body but far outside its gravity, as everywhere else in this app.
 - With no deadline the search looks 300 years ahead, or 100,000 for stars. Star trips that slow are only roughly solved.
 - With a deadline of 100 years, no low orbits and the ten bodies it starts with, half of the distances are within about 6% of the truth if flybys are off, and

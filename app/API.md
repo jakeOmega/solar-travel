@@ -20,7 +20,7 @@ Errors are `{"error": "message"}` with status 400 for a bad request and 404 for 
             "within_days": [30, 109575], "any_days": 36525000},
  "sun_min_au": 0.1, "sun_orbit_au": 0.1,
  "bodies": [{"id": "mercury", "name": "Mercury", "radius_km": 2439.7,
-             "group": "planet", "major": true}]}
+             "group": "planet", "major": true, "orbit_km": {"usual": 200, "range": [50, 107869]}}]}
 ```
 
 Bodies are listed outward from the Sun. `group` is `planet`, `dwarf` (which includes likely
@@ -94,7 +94,8 @@ to allow them (default true):
 
 The ship may wait, but has to arrive within that many days of the start. For no deadline, send `limits.any_days`: the
 search then looks 300 years ahead, or all of it for a star. `low_orbits` (default false) counts leaving a low orbit and
-entering one, in the first and last events, in place of starting and ending far outside each body's gravity. `may_wait` and `ship` don't apply. The trip
+entering one, in the first and last events, in place of starting and ending far outside each body's gravity. `origin_orbit_km` and `destination_orbit_km` set the
+altitudes of those orbits, within the body's `orbit_km.range` in the catalog. Without them it is `orbit_km.usual`. `may_wait` and `ship` don't apply. The trip
 with the lowest `dv_used_km_s` is best, and one without flybys comes first if there is one. The Rattle backend has this
 and the Python one doesn't.
 
