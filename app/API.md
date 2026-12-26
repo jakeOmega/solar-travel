@@ -16,7 +16,8 @@ Errors are `{"error": "message"}` with status 400 for a bad request and 404 for 
 {"solver": "python-prototype",
  "limits": {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1000000], "accel_g": [0.01, 100000],
             "ship": {"isp_s": [100, 30570322], "thrust_n": [0.001, 1e12], "dry_t": [0.001, 1e9],
-                     "propellant_ratio": [0.01, 1000], "start_g": [5e-6, 100000]}},
+                     "propellant_ratio": [0.01, 1000], "start_g": [5e-6, 100000]},
+            "within_days": [30, 109575]},
  "sun_min_au": 0.1, "sun_orbit_au": 0.1,
  "bodies": [{"id": "mercury", "name": "Mercury", "radius_km": 2439.7,
              "group": "planet", "major": true}]}
@@ -26,7 +27,7 @@ Bodies are listed outward from the Sun. `group` is `planet`, `dwarf` (which incl
 candidates) or `asteroid`. `major` marks the eight planets and Pluto, for anything that should not
 grow with the list. The page takes the ends of its sliders and the range of its
 boxes from `limits`. If `limits.ship` is missing, it hides the choice of describing the ship by its
-engine, so a backend can leave that out.
+engine, so a backend can leave that out. The same goes for `limits.within_days` and the map of least delta-v.
 
 `sun_orbit_au` is optional. If it is there, `/api/trips` also takes `"sun"` as the origin or the
 destination, meaning a circular orbit that far from the Sun, in the plane of the other body's orbit.
@@ -84,12 +85,23 @@ are sent, `ship` is used. The replies have the same form either way.
 reply then count from that moment. The start has to be within the limits on `date`. The grand tour (`tour.html`) uses
 it to leave a body as soon as a stay is over.
 
+To ask for the least delta-v instead of the earliest arrival, send `within_days` in place of `dv_km_s`, and `flybys`
+to allow them (default true):
+
+```json
+{"origin": "earth", "destination": "saturn", "date": "2026-12-26", "accel_g": 3, "within_days": 36525, "flybys": true}
+```
+
+The ship may wait, but has to arrive within that many days of the start. `may_wait` and `ship` don't apply. The trip
+with the lowest `dv_used_km_s` is best, and one without flybys comes first if there is one. The Rattle backend has this
+and the Python one doesn't.
+
 The reply is `application/x-ndjson`: one JSON object per line, sent as soon as it is known, so the
 page can show a quick answer while a long search goes on.
 
 | Line | Meaning |
 |---|---|
-| `{"trip": {...}}` | A trip was found. They come in any order; the earliest `arrive_day` is best |
+| `{"trip": {...}}` | A trip was found. They come in any order; the earliest `arrive_day` is best, or with `within_days` the lowest `dv_used_km_s` |
 | `{"done": true, "seconds": 3.1}` | Last line. No trip lines before it means none was found |
 | `{"error": "..."}` | Last line, if the solve failed. Trips already sent still stand |
 
@@ -97,7 +109,7 @@ If the client closes the connection, the solve should stop.
 
 The travel-time map (`times.html`) sends one of these requests for each ordered pair of bodies it plots, up to
 five at a time: 90 to start with, and 462 for every body. Its
-animation sends them again for each date. Keeping recent replies in memory makes a
+animation sends them again for each date. With flybys, its map of least delta-v first asks for every trip without them. Keeping recent replies in memory makes a
 reload instant.
 
 The launch window chart (`launch.html`) sends up to 4,800 of these with `may_wait` false, five at a time.

@@ -158,6 +158,21 @@ Sun, the planets and Pluto. This takes seconds, or minutes with the Python versi
 - The fit minimises the squared error in time, or in percent, which treats short trips as fairly
   as long ones. `app/static/fit.js` does this in the page, so a new backend needs nothing extra.
 
+### Map by least delta-v
+
+**Distances show** switches the map from travel time to the least delta-v between each two bodies, in km/s. A deadline takes
+the place of the budget: every trip has to arrive within that many years of the date, 100 to start with. Shorter
+deadlines cost more.
+
+- With 100 years and the ten bodies it starts with, half of the distances are within 4% of the truth if flybys are off, and
+  within 14% if they are on. Flybys make some far places cheaper to reach than near ones, which no flat map can show.
+- Without flybys the map takes a few seconds. With them it takes about a minute and a half on a four-core computer, so
+  the page draws the map without them first.
+- Trips start and end outside each planet's gravity well, as everywhere in this app. Taking off and landing cost extra.
+- Point at a body or a number in the table to see that trip's route and dates.
+- The search for flybys tries departures in the first five years for trips away from the Sun, and arrivals in the last five of
+  40 years for trips toward it. A cheaper route may exist outside that. The Python version doesn't have this map.
+
 ### Animate it over dates
 
 **Animate** under the map solves the same trips for a run of dates, from three months to 30 years, then

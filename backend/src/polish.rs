@@ -4,7 +4,7 @@
 //! a burn vanishes: the cost is a sum of lengths, each with a sharp corner at zero, and the best trips sit in
 //! those corners.  So the corners are rounded off, by less and less, and each step is solved by BFGS.
 use crate::assist::{price, route_cost, Bend, Burn, Plan, Search, NEVER};
-use crate::bodies::{AU, DAY, MU_SUN};
+use crate::bodies::{AU, DAY, MU_SUN, SUN};
 use crate::flybys::kepler;
 use crate::lambert::lambert;
 use crate::vector::{vec3, Vec3};
@@ -250,6 +250,70 @@ pub fn polish(on: &Search, route: &[usize], start: &Plan, latest: f64) -> Option
         }
     }
     best.ok()
+}
+
+/// The cheapest trip found near `start` that arrives by `latest`, and its delta-v.  Every date may move.
+/// With `more`, burns are added to legs where they help.
+pub fn cheapen(on: &Search, route: &[usize], start: &Plan, latest: f64, more: bool) -> (f64, Plan) {
+    let mut best = settle(on, route, start, latest);
+    if !more {
+        return best;
+    }
+    for leg in 0..route.len() - 1 {
+        let now = &best.1;
+        if now.burns.iter().any(|b| b.leg == leg) || now.turns.get(leg).is_some_and(|t| t.full > 0) {
+            continue;
+        }
+        let Some(more) = add_burn(on, route, now, leg) else { continue };
+        let better = settle(on, route, &more, latest);
+        if better.0 < best.0 - 10.0 {
+            best = better;
+        }
+    }
+    best
+}
+
+/// `cheapen` with the burns it has.
+fn settle(on: &Search, route: &[usize], start: &Plan, latest: f64) -> (f64, Plan) {
+    // Dates and places move in steps that suit the distance from the Sun: 10 days and 0.05 AU at Earth.
+    let pace = |r: f64| (r / AU).powf(1.5) * DAYS * DAY;
+    let last = start.dates.len() - 1;
+    let paces: Vec<f64> = route.iter().zip(&start.dates).map(|(&body, &t)| {
+        // the Sun's spots hold still, so what counts there is the other end
+        pace(on.sky.place(if body > SUN { route[if body == route[0] { last } else { 0 }] } else { body }, t).norm())
+    }).collect();
+    let sizes: Vec<f64> = start.burns.iter().map(|b| b.place.norm()).collect();
+    let mut z = vec![0.0; start.dates.len() + 4 * start.burns.len()];
+    let unpack = |z: &[f64], plan: &mut Plan| {
+        for (i, date) in plan.dates.iter_mut().enumerate() {
+            *date = start.dates[i] + z[i] * paces[i];
+        }
+        plan.dates[0] = plan.dates[0].max(on.earliest);
+        plan.dates[last] = plan.dates[last].min(latest);
+        for (i, burn) in plan.burns.iter_mut().enumerate() {
+            let x = &z[last + 1 + 4 * i..];
+            burn.t = start.burns[i].t + x[0] * pace(sizes[i]);
+            burn.place = start.burns[i].place + vec3(x[1], x[2], x[3]) * (PLACE * sizes[i]);
+        }
+    };
+    let mut trial = start.clone();
+    let mut best = (route_cost(on, route, start, |_| {}), start.clone());
+    for soft in ROUNDING {
+        if on.stop.asked() {
+            break;
+        }
+        let mut f = |z: &[f64]| {
+            unpack(z, &mut trial);
+            smooth_cost(on, route, &trial, soft)
+        };
+        descend(&mut f, &mut z, 200, 0.005 * soft);
+        unpack(&z, &mut trial);
+        let cost = route_cost(on, route, &trial, |_| {});
+        if cost < best.0 {
+            best = (cost, trial.clone());
+        }
+    }
+    best
 }
 
 /// The same trip with a burn of nothing halfway along one leg.

@@ -1,15 +1,23 @@
-// Travel-time map: solves every ordered pair of bodies through /api/trips, then fits the map.
-import { GROUPS_OF_PLACES, add, duration, getJSON, lines, num, placesOf, startOf } from "./common.js";
+// Map of the Solar System by travel time, or by least delta-v: solves every ordered pair of bodies through
+// /api/trips, then fits the map.  Both kinds of map share everything but their inputs and units.
+import { GROUPS_OF_PLACES, add, duration, getJSON, lines, list as listed, num, placesOf, startOf } from "./common.js";
 import { filmStrip } from "./film.js";
 import { fit } from "./fit.js";
 import { around } from "./series.js";
 import { fitSlider } from "./sliders.js";
 
 const $ = id => document.getElementById(id);
-const FIELDS = { dv: "dv_km_s", accel: "accel_g" };
+const YEAR = 365.25;
+/** Boxes with a slider: the solver's name for each, its size in the solver's units, and what to call it. */
+const FIELDS = {
+  dv: { key: "dv_km_s", per: 1, name: "Delta-v", by: "time", start: 100 },
+  within: { key: "within_days", per: YEAR, name: "Years to arrive", by: "dv", start: 100 * YEAR },
+  accel: { key: "accel_g", per: 1, name: "Acceleration", start: 3 },
+};
 const PARALLEL = Math.min(5, navigator.hardwareConcurrency || 4);   // browsers allow 6 connections per server
 const INNER = ["sun", "mercury", "venus", "earth", "mars"];
 
+let by = "time";                             // what distances show: "time" or "dv"
 let catalog, names, everyone, ids = [];      // everyone: all bodies on offer, outward; ids: those on the map
 let query, sky, trips = new Map(), drawn = null, center = "earth", request = null;
 const view = { x: 0, y: 0, scale: 1 };      // days at the middle, pixels per day
@@ -22,17 +30,30 @@ const key = (a, b) => a + ">" + b;
 // ---- inputs ----
 
 function readForm() {
-  const q = { date: $("date").value, may_wait: $("may-wait").checked };
-  for (const [id, k] of Object.entries(FIELDS)) {
-    const v = parseFloat($(id).value.replace(/,/g, "")), [lo, hi] = catalog.limits[k];
-    const bad = !(v >= lo && v <= hi);
+  const q = { date: $("date").value, ...(by === "dv" ? { flybys: $("flybys").checked } : { may_wait: $("may-wait").checked }) };
+  for (const [id, f] of fields()) {
+    const v = parseFloat($(id).value.replace(/,/g, "")), [lo, hi] = limits(f);
+    // the ends of the range are shown rounded
+    const bad = !(v >= lo * 0.99 && v <= hi * 1.01);
     $(id).setAttribute("aria-invalid", bad);
-    if (bad) return { problem: `${id === "dv" ? "Delta-v" : "Acceleration"} must be from ${num(lo)} to ${num(hi)}.` };
-    q[k] = v;
+    if (bad) return { problem: `${f.name} must be from ${num(lo)} to ${num(hi)}.` };
+    q[f.key] = Math.min(hi, Math.max(lo, v)) * f.per;
   }
   const [from, to] = catalog.limits.date;
   if (!q.date || q.date < from || q.date > to) return { problem: `Pick a date from ${from.slice(0, 4)} to ${to.slice(0, 4)}.` };
   return { q };
+}
+
+/** The boxes in use, and the range of one in its own units. */
+const fields = () => Object.entries(FIELDS).filter(([, f]) => !f.by || f.by === by);
+const limits = f => catalog.limits[f.key].map(x => x / f.per);
+
+function setBy(kind) {
+  by = document.body.dataset.by = $("by").value = kind;
+  const dv = by === "dv";
+  document.title = $("title").textContent = dv ? "Solar System map by least delta-v" : "Solar System travel-time map";
+  $("cost-plain").textContent = `Smallest squared error in ${dv ? "km/s" : "time"}`;
+  $("jump-text").textContent = `${dv ? "Least delta-v" : "Travel time"} just jumped`;
 }
 
 const picked = () => everyone.filter(id => $("show-" + id).checked);
@@ -55,10 +76,9 @@ function changed(delay = 0) {
 
 function address() {
   const { date, dv_km_s, accel_g, may_wait } = query;
-  const p = { date, dv_km_s, accel_g, may_wait };
-  history.replaceState(null, "", "#" + new URLSearchParams({ ...p, count: $("count").value, cost: $("cost").value, center, bodies: ids.join(),
+  history.replaceState(null, "", "#" + new URLSearchParams({ ...(by === "dv" && { by }), ...query, count: $("count").value, cost: $("cost").value, center, bodies: ids.join(),
     span: $("span").value, every: $("every").value }));
-  $("to-planner").href = "./#" + new URLSearchParams(p);
+  $("to-planner").href = "./#" + new URLSearchParams(by === "dv" ? { date, accel_g } : { date, dv_km_s, accel_g, may_wait });
 }
 
 // ---- solving ----
@@ -69,13 +89,15 @@ async function solvePair(q, origin, destination, signal) {
   let best = null, error = null;
   for await (const m of lines(r.body)) {
     if (m.error) error = m.error;
-    if (m.trip && (!best || m.trip.arrive_day < best.arrive_day)) best = m.trip;
+    if (m.trip && (!best || rank(m.trip) < rank(best))) best = m.trip;
   }
   if (best) { delete best.path; delete best.events; }
   return { trip: best, error };
 }
+/** What the solver was asked to make small */
+const rank = t => by === "dv" ? t.dv_used_km_s : t.arrive_day;
 
-const same = (a, b) => ["date", "dv_km_s", "accel_g", "may_wait"].every(k => a[k] === b[k]);
+const same = (a, b) => ["date", "dv_km_s", "accel_g", "may_wait", "within_days", "flybys"].every(k => a[k] === b[k]);
 
 async function solveAll(q) {
   request?.abort();
@@ -86,17 +108,21 @@ async function solveAll(q) {
   // trips already solved for these settings still stand, so ticking a body solves only what it adds
   const found = query && same(q, query) ? trips : new Map();
   const missing = ([a, b]) => !found.has(key(a, b)) || found.get(key(a, b)).error;
+  // flybys take most of the time, so the first map does without them
+  const twice = q.flybys, wanted = want.flatMap(a => want.filter(b => b !== a).map(b => [a, b])), more = twice ? wanted.filter(p => missing(p) || found.get(key(...p)).rough) : [];
   // one direction of every pair first, so a first map can be drawn at half time
   const there = [], back = [];
   want.forEach((a, i) => want.slice(i + 1).forEach(b => { there.push([a, b]); back.push([b, a]); }));
   const jobs = [...there, ...back].filter(missing);
   let next = 0, solved = 0, early = false;
   stale(jobs.length > 0);
-  $("progress").hidden = !jobs.length;
+  $("progress").hidden = !jobs.length && !more.length;
+  let improved = null;           // trips solved again with flybys, once that has begun
   const tell = () => {
-    $("progress").value = solved / jobs.length;
-    const s = Math.round((performance.now() - start) / 1000);
-    status(`${solved} of ${jobs.length} trips solved${s > 1 ? `, ${s} s` : ""}.` + (s > 10 && q.dv_km_s < 200 ? " Low budgets take longer." : ""));
+    const s = Math.round((performance.now() - start) / 1000), spent = s > 1 ? `, ${s} s` : "";
+    $("progress").value = improved == null ? solved / jobs.length : improved / more.length;
+    status(improved == null ? `${solved} of ${jobs.length} trips solved${spent}.` + (s > 10 && q.dv_km_s < 200 ? " Low budgets take longer." : "")
+      : `This map has no flybys yet. Looking for them: ${improved} of ${more.length} trips${spent}.`);
   };
   const put = now => { ids = want; query = q; shownDate = q.date; sky = now; trips = found; address(); refit(); stale(false); };
   const clock = setInterval(tell, 1000);
@@ -105,8 +131,8 @@ async function solveAll(q) {
     if (jobs.length) tell();
     const worker = async () => {
       while (next < jobs.length) {
-        const [a, b] = jobs[next++], answer = await solvePair(q, a, b, signal);
-        found.set(key(a, b), answer);
+        const [a, b] = jobs[next++], answer = await solvePair(twice ? { ...q, flybys: false } : q, a, b, signal);
+        found.set(key(a, b), twice ? { ...answer, rough: true } : answer);
         solved++;
         tell();
         if (!early && there.every(([x, y]) => found.has(key(x, y)) || found.has(key(y, x)))) { early = true; put(now); }
@@ -115,9 +141,24 @@ async function solveAll(q) {
     };
     await Promise.all(Array.from({ length: PARALLEL }, worker));
     put(now);
+    if (more.length) {
+      improved = 0; next = 0;
+      tell();
+      await Promise.all(Array.from({ length: PARALLEL }, async () => {
+        while (next < more.length) {
+          const [a, b] = more[next++], answer = await solvePair(q, a, b, signal);
+          found.set(key(a, b), answer);
+          improved++;
+          tell();
+          table();
+        }
+      }));
+      put(now);
+    }
     if (request === mine) request = null;
     strip.offer();
-    status(jobs.length ? `All ${jobs.length} trips solved in ${num((performance.now() - start) / 1000, 2)} s.` : `All ${2 * there.length} trips solved.`);
+    status(more.length ? `All ${more.length} trips solved in ${num((performance.now() - start) / 1000, 2)} s.`
+      : jobs.length ? `All ${jobs.length} trips solved in ${num((performance.now() - start) / 1000, 2)} s.` : `All ${2 * there.length} trips solved.`);
   } catch (e) {
     if (signal.aborted) return;
     mine.abort();
@@ -129,15 +170,17 @@ async function solveAll(q) {
   }
 }
 
-// ---- times ----
+// ---- times, or delta-v ----
 
-const daysOf = t => t.arrive_day - ($("count").value === "underway" ? t.depart_day : 0);
-/** Days from a to b, or null when no trip was found. */
+/** What a trip counts as on the map: days or km/s */
+const sizeOf = t => by === "dv" ? t.dv_used_km_s : t.arrive_day - ($("count").value === "underway" ? t.depart_day : 0);
+const say = x => by === "dv" ? `${num(x)} km/s` : duration(x);
+/** The size of the trip from a to b, or null when none was found. */
 function oneWay(a, b, from = trips) {
   const t = from.get(key(a, b))?.trip;
-  return t ? daysOf(t) : null;
+  return t ? sizeOf(t) : null;
 }
-/** The time the map aims for: the mean of the two directions, or the only one found. */
+/** The size the map aims for: the mean of the two directions, or the only one found. */
 function target(a, b, from = trips) {
   const both = [oneWay(a, b, from), oneWay(b, a, from)].filter(t => t != null);
   return both.length ? both.reduce((s, t) => s + t, 0) / both.length : null;
@@ -231,7 +274,11 @@ function zoom(factor, x, y) {
   draw();
 }
 
-function ringStep(reach) {   // a round time giving a few rings
+function ringStep(reach) {   // a round size giving a few rings
+  if (by === "dv") {
+    const raw = reach / 7, ten = 10 ** Math.floor(Math.log10(raw));
+    return [1, 2, 5, 10].map(k => k * ten).find(k => k >= raw);
+  }
   const clock = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720].map(m => m / 1440).find(d => d >= reach / 7);
   if (clock && reach > 5 / 1440) return clock;
   const unit = reach < 5 / 1440 ? 1 / 86400 : reach < 1000 ? 1 : 365.25, raw = reach / unit / 7;
@@ -239,7 +286,7 @@ function ringStep(reach) {   // a round time giving a few rings
   return [1, 2, 5, 10].map(k => k * ten).find(k => k >= raw) * unit;
 }
 
-const ringLabel = (days, step) => step < 365 ? duration(days) : `${num(days / 365.25)} year${days < 366 ? "" : "s"}`;
+const ringLabel = (days, step) => by === "dv" ? say(+days.toPrecision(6)) : step < 365 ? duration(days) : `${num(days / 365.25)} year${days < 366 ? "" : "s"}`;
 
 function draw() {
   const svg = $("plane"), focus = document.activeElement?.dataset?.id, [w, h] = size();
@@ -249,7 +296,7 @@ function draw() {
   const c = px(drawn.at[center]);
   const spot = Object.fromEntries(Object.entries(drawn.at).map(([id, p]) => [id, px(p)]));
 
-  // rings of equal time around the chosen body, out to the far corner
+  // rings of equal size around the chosen body, out to the far corner
   const reach = Math.hypot(Math.max(c[0], w - c[0]), Math.max(c[1], h - c[1])) / view.scale;
   const step = ringStep(drawn.film ? Math.min(w, h) / view.scale : Math.min(reach, Math.min(w, h) / view.scale)), rings = make(svg, "g", { class: "rings" });
   const count = Math.min(60, Math.floor(reach / step)), taken = [];
@@ -258,7 +305,7 @@ function draw() {
 
   if (drawn.film) trailsAndJumps(svg, spot);
 
-  // from the chosen body: a line to each other body, and how far its true time falls from the map
+  // from the chosen body: a line to each other body, and how far its true size falls from the map
   const near = drawn.pairs.filter(p => p.a === center || p.b === center);
   for (const p of near) {
     const o = spot[p.a === center ? p.b : p.a];
@@ -349,8 +396,26 @@ function trailsAndJumps(svg, spot) {
 }
 
 function pairText(a, b) {
-  const say = t => t == null ? "no trip found" : duration(t);
-  return `${names[a]} to ${names[b]}: ${say(oneWay(a, b))}. ${names[b]} to ${names[a]}: ${say(oneWay(b, a))}.`;
+  const tell = t => t == null ? "no trip found" : say(t);
+  return `${names[a]} to ${names[b]}: ${tell(oneWay(a, b))}. ${names[b]} to ${names[a]}: ${tell(oneWay(b, a))}.`;
+}
+
+/** The way a trip of least delta-v goes. */
+function route({ via, depart_day, arrive_day, kind }) {
+  const date = day => new Date(Date.parse(shownDate) + day * 86400000), near = arrive_day < 3 * YEAR;
+  const when = day => near ? date(day).toLocaleDateString("en-GB", { month: "short", year: "numeric", timeZone: "UTC" }) : date(day).getUTCFullYear();
+  // the same planet several times running is named once
+  const stops = [];
+  for (const id of via) if (stops.at(-1)?.id === id) stops.at(-1).times++; else stops.push({ id, times: 1 });
+  const past = listed(stops.map(({ id, times }) => names[id] + (times > 1 ? times > 2 ? ` (${times} times)` : " (twice)" : "")));
+  return `${past ? `Past ${past}` : kind === "midcourse" ? "No flybys, one burn on the way" : "No flybys"}, leaving ${when(depart_day)}, arriving ${when(arrive_day)}`;
+}
+/** Shows one trip of the table above the map. */
+function showTrip(a, b) {
+  const box = $("readout"), { trip } = trips.get(key(a, b));
+  box.replaceChildren();
+  add(box, "b", `${names[a]} to ${names[b]}`);
+  add(box, "div", `${say(sizeOf(trip))}. ${route(trip)}`);
 }
 function readout(id) {
   const box = $("readout");
@@ -361,8 +426,12 @@ function readout(id) {
   add(box, "b", `${names[center]} to ${names[id]}`);
   if (!p) return void add(box, "span", "No trip found");
   const there = oneWay(center, id), back = oneWay(id, center);
-  add(box, "div", `There ${there == null ? "not possible" : duration(there)}, back ${back == null ? "not possible" : duration(back)}`);
-  add(box, "div", `Drawn at ${duration(p.d)}`);
+  add(box, "div", `There ${there == null ? "not possible" : say(there)}, back ${back == null ? "not possible" : say(back)}`);
+  add(box, "div", `Drawn at ${say(p.d)}`);
+  if (by === "dv") for (const [word, a, b] of [["There", center, id], ["Back", id, center]]) {
+    const t = trips.get(key(a, b))?.trip;
+    if (t) add(box, "div", `${word}: ${route(t).replace(/^[A-Z]/, c => c.toLowerCase())}`);
+  }
 }
 
 // ---- results ----
@@ -374,7 +443,8 @@ function results() {
   for (const id of ["answer", "from", "notes"]) $(id).replaceChildren();
   if (!drawn) {
     add($("answer"), "p", "No trips found", "big");
-    add($("answer"), "p", `No two bodies can be linked on ${num(query.dv_km_s)} km/s. Try a larger budget.`, "how");
+    add($("answer"), "p", by === "dv" ? "No ship with this acceleration arrives in time. Allow more years or more acceleration."
+      : `No two bodies can be linked on ${num(query.dv_km_s)} km/s. Try a larger budget.`, "how");
     return;
   }
   const solved = ids.flatMap(a => ids.map(b => trips.get(key(a, b)))).filter(Boolean);
@@ -385,47 +455,52 @@ function results() {
   const farthest = drawn.pairs.reduce((a, b) => (Math.abs(b.d - b.t) > Math.abs(a.d - a.t) ? b : a));
   const name = p => `${names[p.a]} and ${names[p.b]}`;
   add($("answer"), "p", percent(typical), "big");
-  add($("answer"), "p", `Typical error: half of the ${drawn.pairs.length} pairs are drawn closer to their true time than this.`
-    + (complete ? "" : " Provisional, using one direction for some pairs."), "how");
+  add($("answer"), "p", `Typical error: half of the ${drawn.pairs.length} pairs are drawn closer to their true ${by === "dv" ? "delta-v" : "time"} than this.`
+    + (!complete ? " Provisional, using one direction for some pairs." : solved.some(r => r.rough) ? " Provisional, without flybys." : ""), "how");
   const dl = add($("answer"), "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
-  row("Root mean square error", duration(drawn.rms));
+  row("Root mean square error", say(drawn.rms));
   row("Largest error in percent", percent(off(worst)));
   row(name(worst), "");
-  row("Largest error in time", duration(Math.abs(farthest.d - farthest.t)));
+  row(`Largest error in ${by === "dv" ? "km/s" : "time"}`, say(Math.abs(farthest.d - farthest.t)));
   row(name(farthest), "");
 
   add($("from"), "h2", `From ${names[center]}`);
   const t = add($("from"), "table"), head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
-  for (const h of ["", "Mean time", "Drawn at", "Error"]) add(head, "th", h);
+  for (const h of ["", by === "dv" ? "Mean" : "Mean time", "Drawn at", "Error"]) add(head, "th", h);
   for (const id of ids) {
     if (id === center) continue;
     const p = drawn.pairs.find(p => (p.a === center && p.b === id) || (p.b === center && p.a === id));
     const tr = add(body, "tr");
     add(tr, "td", names[id]);
     if (!p) { add(tr, "td", "No trip"); add(tr, "td", ""); add(tr, "td", ""); continue; }
-    add(tr, "td", duration(p.t)); add(tr, "td", duration(p.d));
+    add(tr, "td", say(p.t)); add(tr, "td", say(p.d));
     add(tr, "td", `${p.d >= p.t ? "+" : "−"}${percent(off(p))}`);
   }
 
   const lost = ids.filter(id => !drawn.at[id]);
   if (lost.length) note(`Not on the map, because no trip was found: ${lost.map(id => names[id]).join(", ")}.`, true);
   const failed = solved.filter(r => r.error).length;
-  if (failed) note(`Solves that stopped with an error: ${failed} of ${solved.length}. Those times may be missing or not the best.`, true);
+  if (failed) note(`Solves that stopped with an error: ${failed} of ${solved.length}. Those trips may be missing or not the best.`, true);
   const all = solved.map(r => r.trip).filter(Boolean), total = all.length;
   const sun = all.filter(t => t.inside_sun_limit).length, rough = all.filter(t => t.model === "estimate").length;
   if (sun) note(`Trips passing inside the ${catalog.sun_min_au} AU limit around the Sun: ${sun} of ${total}. The solver could not bend them further out.`, true);
   if (rough) note(`Times that are only estimates, because the precise solve failed: ${rough} of ${total}.`, true);
   if (all.some(t => t.model === "impulsive")) note("Trips that wait, fly by a planet or burn on the way are the best the search found. They may not be the best possible.");
-  const slow = all.filter(t => t.arrive_day > 15 * 365.25).length;
+  if (by === "dv") {
+    note(`Every trip has to arrive within ${num(query.within_days / YEAR)} years of the date, and may wait before it leaves.`
+      + (query.flybys && query.within_days > 40 * YEAR ? " The search for flybys starts from routes that fit in 40 years." : ""));
+    note("Trips start and end outside each planet's gravity well, so launching from the ground or an orbit, and stopping in one, costs extra.");
+  }
+  const slow = by === "dv" ? 0 : all.filter(t => t.arrive_day > 15 * YEAR).length;
   const starry = ids.some(id => isDistant(id) && id !== "lens-focus");
   if (starry) note("Stars are so far away that they push everything else together. Zoom in on a group, or fit errors in percent to give short trips their due.");
   if (slow && !starry) note(`Trips arriving more than 15 years after the date: ${slow} of ${total}. The search for flybys stops there, so faster ones may exist.`, true);
-  if (drawn.at.sun) note(`A ship can't stop at the Sun, so its distance is the time to or from a circular orbit ${catalog.sun_orbit_au} AU out, joined wherever suits the trip best.`);
+  if (drawn.at.sun) note(`A ship can't stop at the Sun, so its distance is ${by === "dv" ? "for a trip" : "the time"} to or from a circular orbit ${catalog.sun_orbit_au} AU out, joined wherever suits the trip best.`);
   const uneven = drawn.pairs.map(({ a, b }) => [a, b, oneWay(a, b), oneWay(b, a)]).filter(r => r[2] != null && r[3] != null)
     .sort((r, s) => Math.abs(Math.log(s[2] / s[3])) - Math.abs(Math.log(r[2] / r[3])))[0];
   note("A map distance is the same both ways, so it aims for the mean of the two directions."
     + (uneven && Math.abs(Math.log(uneven[2] / uneven[3])) > 0.01
-      ? ` They differ most for ${names[uneven[0]]} to ${names[uneven[1]]}: ${duration(uneven[2])} there, ${duration(uneven[3])} back.` : ""));
+      ? ` They differ most for ${names[uneven[0]]} to ${names[uneven[1]]}: ${say(uneven[2])} there, ${say(uneven[3])} back.` : ""));
   note("Only distances carry meaning. " + (drawn.film
     ? `${names[center]} is held still, and each map is turned and mirrored around it to match the one before, starting from the bodies' rough real directions on the first date.`
     : "The map is turned to put bodies roughly in their real directions from the Sun on the date."));
@@ -436,8 +511,8 @@ function table() {
   const t = $("table");
   t.replaceChildren();
   const known = ids.flatMap(a => ids.map(b => a === b ? null : oneWay(a, b))).filter(x => x != null);
-  const top = Math.max(0, ...known), [unit, per] = top < 0.5 ? ["minutes", 1 / 1440] : top < 2 ? ["hours", 1 / 24] : top < 3000 ? ["days", 1] : ["years", 365.25];
-  $("table-title").textContent = `Travel times in ${unit}, from each row to each column`;
+  const top = Math.max(0, ...known), [unit, per] = by === "dv" ? ["km/s", 1] : top < 0.5 ? ["minutes", 1 / 1440] : top < 2 ? ["hours", 1 / 24] : top < 3000 ? ["days", 1] : ["years", 365.25];
+  $("table-title").textContent = `${by === "dv" ? "Least delta-v" : "Travel times"} in ${unit}, from each row to each column`;
   const head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
   add(head, "td");
   for (const b of ids) add(head, "th", names[b], b === center ? "center" : "").scope = "col";
@@ -447,6 +522,14 @@ function table() {
     for (const b of ids) {
       const v = a === b ? null : oneWay(a, b);
       if (v == null) { add(tr, "td", a === b ? "" : trips.has(key(a, b)) ? "none" : "…", "none"); continue; }
+      if (by === "dv") {
+        const cell = add(add(tr, "td"), "button", num(v / per));
+        cell.type = "button";
+        cell.title = route(trips.get(key(a, b)).trip);
+        cell.onclick = cell.onfocus = cell.onpointerenter = () => showTrip(a, b);
+        cell.onblur = cell.onpointerleave = () => readout(null);
+        continue;
+      }
       if (a === "sun" || b === "sun") { add(tr, "td", num(v / per), "plain"); continue; }     // the planner has no Sun trips
       const link = add(add(tr, "td"), "a", num(v / per));
       link.href = "./#" + new URLSearchParams({ ...query, date: shownDate, origin: a, destination: b });
@@ -460,7 +543,7 @@ function table() {
 const isMain = id => id === "sun" || !!catalog.bodies.find(b => b.id === id)?.major;
 const isDistant = id => !!catalog.distant?.some(b => b.id === id);
 
-/** The times count or the errors weigh differently: the trips stand, but every map is fitted again. */
+/** Times count or errors weigh differently: the trips stand, but every map is fitted again. */
 async function recount() {
   if (!query) return;
   address();
@@ -472,7 +555,17 @@ async function recount() {
 }
 
 function listen() {
-  for (const id of ["date", "may-wait"]) $(id).addEventListener("change", () => changed());
+  $("by").addEventListener("change", () => {
+    // the trips so far have no size of the other kind
+    strip.reset();
+    request?.abort();
+    trips = new Map(); drawn = query = null;
+    for (const id of ["answer", "from", "notes", "table"]) $(id).replaceChildren();
+    setBy($("by").value);
+    showAll();
+    changed();
+  });
+  for (const id of ["date", "may-wait", "flybys"]) $(id).addEventListener("change", () => changed());
   for (const id of ["count", "cost"]) $(id).addEventListener("change", recount);
   for (const id of Object.keys(FIELDS)) {
     const slide = $(id + "-slide");
@@ -522,9 +615,9 @@ function listen() {
 
 function fromAddress() {
   const now = new Date(), pad = n => String(n).padStart(2, "0"), p = new URLSearchParams(location.hash.slice(1));
-  const q = { dv_km_s: 100, accel_g: 3, may_wait: p.get("may_wait") !== "false",
+  const q = { may_wait: p.get("may_wait") !== "false", flybys: p.get("flybys") !== "false",
     date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}` };
-  for (const k of ["dv_km_s", "accel_g"]) if (+p.get(k) > 0) q[k] = +p.get(k);
+  setBy(p.get("by") === "dv" && catalog.limits.within_days ? "dv" : "time");
   if (/^\d{4}-\d\d-\d\d$/.test(p.get("date"))) q.date = p.get("date");
   for (const id of ["count", "cost"]) if ([...$(id).options].some(o => o.value === p.get(id))) $(id).value = p.get(id);
   const chosen = p.get("bodies")?.split(",").filter(id => names[id]);
@@ -533,7 +626,11 @@ function fromAddress() {
   if (names[p.get("center")]) center = p.get("center");
   $("date").value = q.date;
   $("may-wait").checked = q.may_wait;
-  for (const [id, k] of Object.entries(FIELDS)) { $(id).value = num(q[k]); $(id + "-slide").value = Math.log10(q[k]); }
+  $("flybys").checked = q.flybys;
+  for (const [id, { key, per, start }] of Object.entries(FIELDS)) {
+    const v = (+p.get(key) > 0 ? +p.get(key) : start) / per;
+    $(id).value = num(v); $(id + "-slide").value = Math.log10(v);
+  }
 }
 
 try {
@@ -552,13 +649,14 @@ try {
     }
   }
   [$("date").min, $("date").max] = catalog.limits.date;
-  for (const [id, k] of Object.entries(FIELDS)) fitSlider($(id + "-slide"), catalog.limits[k]);
+  $("by").parentElement.hidden = !catalog.limits.within_days;       // a solver that can't do it
+  for (const [id, f] of Object.entries(FIELDS)) if (catalog.limits[f.key]) fitSlider($(id + "-slide"), limits(f));
   fromAddress();
   strip = filmStrip({
     names, last: catalog.limits.date[1], parallel: PARALLEL, place, solve: solvePair, show: showFilm, close: closeFilm,
-    now: () => query && !request ? { q: query, ids, cost: $("cost").value, days: daysOf } : null,
+    now: () => query && !request ? { q: query, ids, cost: $("cost").value, size: sizeOf } : null,
     aim: from => (a, b) => target(a, b, from),
-    saved: address,
+    saved: address, say, what: () => by === "dv" ? "least delta-v" : "travel time",
   });
   listen();
   changed();

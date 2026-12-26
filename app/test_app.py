@@ -286,6 +286,39 @@ def test_sun():
         raise AssertionError("accepted the Sun twice")
 
 
+def least(**kw):
+    q = dict(Q, **kw)
+    del q["dv_km_s"], q["may_wait"]
+    return sorted(solve(q), key=lambda t: t["dv_used_km_s"])
+
+
+def test_least_dv():
+    if "within_days" not in get("/api/catalog")["limits"]:
+        print("    this backend doesn't look for the least delta-v")
+        return
+    years = 365.25
+    cases = [dict(within_days=20 * years, flybys=False), dict(destination="saturn", within_days=40 * years), dict(origin="neptune", destination="earth", within_days=40 * years),
+             dict(destination="jupiter", within_days=years, flybys=False), dict(destination="mars", within_days=40, accel_g=0.05),
+             dict(destination="sun", within_days=5 * years, flybys=False)]
+    with ThreadPoolExecutor(min(4, os.cpu_count())) as pool:
+        found = list(pool.map(lambda c: least(**c), cases))
+    for c, ts in zip(cases, found):
+        assert ts, c
+        for t in ts:
+            if c.get("destination") != "sun":
+                check_trip(dict(Q, dv_km_s=t["dv_used_km_s"], **c), t)
+            assert t["arrive_day"] <= c["within_days"] + 0.01 and (c.get("flybys", True) or not t["via"])
+    mars, saturn, home, jupiter, soon, sun = (ts[0]["dv_used_km_s"] for ts in found)
+    # half an ellipse between circles takes 5.59, 15.7 and 49.9 km/s
+    assert abs(mars - 5.59) < 0.1 and abs(sun - 49.9) < 0.5
+    assert saturn < 6 and home < 7 and found[1][0]["via"]
+    assert jupiter > 20 and soon > 20
+    # more time never costs more
+    dvs = [least(destination="mars", within_days=d, flybys=False)[0]["dv_used_km_s"] for d in (60, 120, 300, 1000, 10000)]
+    assert dvs == sorted(dvs, reverse=True), dvs
+    assert least(destination="neptune", within_days=30, accel_g=0.01) == []
+
+
 def test_start_day():
     whole = solve(dict(Q, date="2027-01-03", dv_km_s=100))
     assert solve(dict(Q, date="2026-12-24", start_day=10, dv_km_s=100)) == whole
@@ -299,6 +332,7 @@ def test_bad_requests():
     for bad in (dict(Q, origin="moon"), dict(Q, destination="earth"), dict(Q, date="2026-02-30"),
                 dict(Q, dv_km_s="fast"), dict(Q, accel_g=0), dict(Q, dv_km_s=1.1e6), dict(Q, accel_g=1.1e5), dict(Q, may_wait="no"), [],
                 dict(Q, start_day=-1), dict(Q, start_day="1"), dict(Q, date="2130-12-31", start_day=1.5), dict(Q, date="1800-01-01"),
+                *([dict(Q, within_days=0), dict(Q, within_days=1e6), dict(Q, within_days=99, flybys=1)] if "within_days" in get("/api/catalog")["limits"] else []),
                 ship(900, 1e5, 100, 0), ship(4e7, 1e5, 100, 1), ship(900, 1e-3, 1e6, 1), ship(3e7, 1e9, 1, 1000)):
         try:
             solve(bad)

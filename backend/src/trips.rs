@@ -5,6 +5,7 @@ use crate::assist::{route_cost, Part, Plan, Search};
 use crate::bodies::*;
 use crate::json::{Value, Writer};
 use crate::lambert::lambert_turns;
+use crate::least;
 use crate::plan::{plan, Found};
 use crate::spiral::{self, Spiral};
 use crate::stop::Stop;
@@ -29,8 +30,12 @@ const ENGINE: [(&str, (f64, f64)); 4] = [
 /// Its acceleration with full tanks, g
 const START: (f64, f64) = (5e-6, 1e5);
 const MOST_DAYS: f64 = 120000.0;
+/// Deadlines for the least delta-v, days
+const DEADLINES: (f64, f64) = (30.0, 109575.0);
 /// Keep-out distance from the Sun, AU
 const SUN_MIN: f64 = 0.1;
+
+const NOT_NUMBERS: &str = "the solver failed: a trip came out with values that aren't numbers";
 
 // ---- request checks ----
 
@@ -101,6 +106,15 @@ fn read_ship(ship: &Value) -> Result<(f64, f64, f64), String> {
 pub struct Query {
     task: Task,
     may_wait: bool,
+    least: Option<Least>,
+}
+
+/// A request for the least delta-v instead of the earliest arrival
+#[derive(Clone, Copy)]
+struct Least {
+    /// Longest time from the date to arrival, s
+    within: f64,
+    flybys: bool,
 }
 
 impl Query {
@@ -128,22 +142,29 @@ impl Query {
                 _ => return Err(format!("start_day must be a number of days from 0 to the end of {LAST_DATE}")),
             }
         }
-        let may_wait = match q.get("may_wait") {
-            None => true,
-            Some(&Value::Bool(b)) => b,
-            _ => return Err("may_wait must be true or false".into()),
+        let choice = |key: &str| match q.get(key) {
+            None => Ok(true),
+            Some(&Value::Bool(b)) => Ok(b),
+            _ => Err(format!("{key} must be true or false")),
+        };
+        let may_wait = choice("may_wait")?;
+        let least = match q.get("within_days") {
+            None => None,
+            Some(_) => Some(Least { within: number(q, "within_days", DEADLINES)? * DAY, flybys: choice("flybys")? }),
         };
         let (budget, accel, exhaust) = match q.get("ship") {
+            _ if least.is_some() => (0.0, number(q, "accel_g", ACCELERATIONS)? * G0, f64::INFINITY),
             Some(ship) => read_ship(ship)?,
             None => (number(q, "dv_km_s", BUDGETS)? * 1e3, number(q, "accel_g", ACCELERATIONS)? * G0, f64::INFINITY),
         };
-        Ok(Query { task: Task { origin, destination, t0, accel, exhaust, budget, sun_min: SUN_MIN }, may_wait })
+        Ok(Query { task: Task { origin, destination, t0, accel, exhaust, budget, sun_min: SUN_MIN }, may_wait, least })
     }
 
     /// Text that is the same for equal requests only.
     pub fn key(&self) -> String {
         let Task { origin, destination, t0, accel, exhaust, budget, .. } = self.task;
-        format!("{origin} {destination} {t0} {accel} {exhaust} {budget} {}", self.may_wait)
+        let least = self.least.map_or(String::new(), |l| format!(" {} {}", l.within, l.flybys));
+        format!("{origin} {destination} {t0} {accel} {exhaust} {budget} {}{least}", self.may_wait)
     }
 }
 
@@ -207,7 +228,9 @@ pub fn catalog() -> String {
     }
     w.raw("\"start_g\":");
     range(&mut w, START);
-    w.raw("}},\"sun_min_au\":").number(SUN_MIN);
+    w.raw("},\"within_days\":");
+    range(&mut w, DEADLINES);
+    w.raw("},\"sun_min_au\":").number(SUN_MIN);
     w.raw(",\"sun_orbit_au\":").number(SUN_ORBIT).raw(",\"bodies\":");
     let mut order: Vec<&Facts> = BODIES.iter().collect();
     order.sort_by(|a, b| a.axis.total_cmp(&b.axis));
@@ -376,6 +399,22 @@ impl Trip {
 pub fn trips(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)) -> Result<(), String> {
     let mut failed = false;
     let task = &query.task;
+    if let Some(Least { within, flybys }) = query.least {
+        least::plan(sky, task, within, flybys, stop, &mut |task, found| {
+            if stop.asked() {
+                return;
+            }
+            let trip = match &found {
+                Found::Direct(Direct { full, .. }) => full.as_ref().map(|full| full_thrust(sky, task, full)),
+                Found::Patched { route, plan } => patched(sky, task, stop, route, plan),
+            };
+            match trip.and_then(|t| t.line()) {
+                Some(line) => emit(line),
+                None => failed = true,
+            }
+        });
+        return if failed { Err(NOT_NUMBERS.into()) } else { Ok(()) };
+    }
     let mut soonest = f64::INFINITY; // arrival of a spiral, s
     if let Some((one, spiral)) = spiral::plan(sky, task, query.may_wait, stop) {
         match spiral_trip(sky, &one, &spiral).line() {
@@ -415,7 +454,7 @@ pub fn trips(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)
     } else {
         plan(sky, task, query.may_wait, true, soonest, stop, &mut |found| report(task, found));
     }
-    if failed { Err("the solver failed: a trip came out with values that aren't numbers".into()) } else { Ok(()) }
+    if failed { Err(NOT_NUMBERS.into()) } else { Ok(()) }
 }
 
 fn ends(task: &Task, days: (f64, f64), dv: (f64, f64), burn: (f64, f64)) -> Vec<Event> {

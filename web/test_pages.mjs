@@ -80,6 +80,15 @@ const tests = {
   },
   phone: () => visit("", big, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }),
   map: () => visit("#map", "/All \\d+ trips solved/.test(" + status + ")"),
+  least: async () => {
+    const v = await visit("#map-by-3ddv-26flybys-3dfalse-26date-3d2026-2d12-2d26", "/All \\d+ trips solved/.test(" + status + ")");
+    assert.match(await v.inner().evaluate(() => document.querySelector("#table-title").textContent), /^Least delta-v in km\/s/);
+    await v.inner().check("#flybys");
+    await v.until("/no flybys yet/.test(" + status + ")");
+    await v.inner().selectOption("#by", "time");
+    await v.until("/All \\d+ trips solved/.test(" + status + ") && /^Travel times/.test(document.querySelector('#table-title').textContent)");
+    return v;
+  },
   tour: () => visit("#tour", "document.querySelector('.big') && " + big),
   race: () => visit("#race", "/\\d (days|years|hours)/.test(document.body.innerText)"),
   launch: () => visit("#launch", "/\\d (days|years)/.test(document.querySelector('aside')?.innerText)"),

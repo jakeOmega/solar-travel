@@ -26,6 +26,25 @@ export function useLaterTrips(frames) {
   return out;
 }
 
+/**
+ * For maps of the least delta-v: a trip found on one date is open on any other before it leaves, as long as it still
+ * arrives within `within` days.  So each date takes the cheapest trip that any of them found.
+ * Takes and returns the same as useLaterTrips.
+ */
+export function shareTrips(frames, within) {
+  const day = frames.map(f => daysBetween(frames[0].date, f.date));
+  return frames.map((frame, k) => new Map([...frame.trips].map(([pair, now]) => {
+    let best = now.trip;
+    frames.forEach((f, i) => {
+      const trip = f.trips.get(pair)?.trip, wait = day[i] - day[k];
+      if (!trip || (best && trip.dv_used_km_s >= best.dv_used_km_s)) return;
+      const depart_day = trip.depart_day + wait, arrive_day = trip.arrive_day + wait;
+      if (depart_day >= 0 && arrive_day <= within) best = { ...trip, depart_day, arrive_day };
+    });
+    return [pair, { ...now, trip: best }];
+  })));
+}
+
 const LEAST = 0.1, TIMES_USUAL = 5;
 
 /**

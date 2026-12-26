@@ -1,8 +1,8 @@
 // The strip under the travel-time map that animates it over a run of dates.
 // It solves every date's trips, has series.js line the maps up, then plays them.
-import { add, duration, getJSON, startOf } from "./common.js";
+import { add, getJSON, startOf } from "./common.js";
 import { player } from "./playback.js";
-import { jumps, sequence, useLaterTrips } from "./series.js";
+import { jumps, sequence, shareTrips, useLaterTrips } from "./series.js";
 
 const $ = id => document.getElementById(id);
 const DAY_MS = 86400000, MOST = 400;          // more maps than this would take too long to solve and fit
@@ -23,9 +23,10 @@ export function dateRun(start, span, every, last) {
 /**
  * page: {
  *   names, last (latest date), parallel,
- *   now(): { q, ids, cost, days } or null while the page has no map to start from; q: solver settings,
- *     days(trip): the time a trip counts as,
- *   aim(trips): function (a, b) giving the time the map aims for,
+ *   now(): { q, ids, cost, size } or null while the page has no map to start from; q: solver settings,
+ *     size(trip): what a trip counts as on the map, a time or a delta-v,
+ *   say(size): that in words,  what(): what sizes are,
+ *   aim(trips): function (a, b) giving the size the map aims for,
  *   place(id, sky): real position,  solve(q, a, b, signal): { trip, error },
  *   show(film, t, newDate): draw the film at t (0 is the first date, 1.5 is between the second and third),
  *   close(): go back to the single map,  saved(): settings changed
@@ -47,7 +48,7 @@ export function filmStrip(page) {
     const p = plan(), n = p?.dates.length ?? 0;
     $("animate").disabled = !p || n < 2 || n > MOST;
     say(!p ? "" : n < 2 ? `The solver's dates end on ${sayDate(page.last)}.`
-      : n > MOST ? `That is ${n} maps. Pick a longer step or a shorter span, for ${MOST} at most.` : `${n} maps to solve.`);
+      : n > MOST ? `That is ${n} maps. Pick a longer step or a shorter span, for ${MOST} at most.` : `${n} maps to solve.${p.q.flybys ? " With flybys, each can take a minute or more." : ""}`);
   }
 
   function reset() {
@@ -97,7 +98,7 @@ export function filmStrip(page) {
         while (next < jobs.length && !enough) {
           const [date, a, b] = jobs[next++], { trip, error } = await page.solve({ ...ship, date }, a, b, signal);
           store.trips.set(name(date, a, b), { error, trip: trip && Object.fromEntries(
-            ["depart_day", "arrive_day", "kind", "model", "inside_sun_limit"].map(k => [k, trip[k]])) });
+            ["depart_day", "arrive_day", "kind", "via", "model", "inside_sun_limit", "dv_used_km_s"].map(k => [k, trip[k]])) });
           solved++;
         }
       };
@@ -110,7 +111,7 @@ export function filmStrip(page) {
       const dates = whole();
       if (dates.length < 2) { work = null; $("film").className = ""; return offer(); }
       let trips = dates.map(date => ({ date, trips: new Map(pairs.map(([a, b]) => [`${a}>${b}`, store.trips.get(name(date, a, b))])) }));
-      trips = p.q.may_wait ? useLaterTrips(trips) : trips.map(f => f.trips);
+      trips = p.q.within_days ? shareTrips(trips, p.q.within_days) : p.q.may_wait ? useLaterTrips(trips) : trips.map(f => f.trips);
       const made = { ids: p.ids, dates, trips, skies: dates.map(d => store.skies.get(d)) };
       clearInterval(clock);
       if (!await fitAll(made, signal)) { work = null; $("film").className = ""; return say("Too few trips were found to draw these maps."); }
@@ -132,7 +133,7 @@ export function filmStrip(page) {
 
   /** Lay out every date and find the jumps.  False if some date has no map. */
   async function fitAll(made, signal) {
-    const { cost, days } = page.now(), n = made.dates.length;
+    const { cost, size: sizeOf } = page.now(), n = made.dates.length;
     const maps = await sequence(made.ids, made.trips.map(page.aim), made.skies.map(sky => id => page.place(id, sky)), cost, async k => {
       $("film-progress").value = k / n;
       say(`Lining up map ${k + 1} of ${n}.`);
@@ -146,7 +147,7 @@ export function filmStrip(page) {
     made.jumps = made.dates.slice(1).map(() => []);
     for (const pair of made.trips[0].keys()) {
       const [a, b] = pair.split(">");
-      for (const j of jumps(made.trips.map(m => { const t = m.get(pair).trip; return t ? days(t) : null; }))) {
+      for (const j of jumps(made.trips.map(m => { const t = m.get(pair).trip; return t ? sizeOf(t) : null; }))) {
         const size = j.from == null || j.to == null ? Infinity : Math.abs(Math.log(j.to / j.from));
         const list = made.jumps[j.step], twin = list.findIndex(o => o.a === b && o.b === a);
         if (twin >= 0 && list[twin].size >= size) continue;
@@ -160,7 +161,7 @@ export function filmStrip(page) {
 
   // ---- showing ----
 
-  const change = j => j.to == null ? "no trip any more" : j.from == null ? `now possible, ${duration(j.to)}` : `${duration(j.from)}, then ${duration(j.to)}`;
+  const change = j => j.to == null ? "no trip any more" : j.from == null ? `now possible, ${page.say(j.to)}` : `${page.say(j.from)}, then ${page.say(j.to)}`;
 
   function open(made) {
     film = made;
@@ -191,8 +192,8 @@ export function filmStrip(page) {
   function list() {
     const box = $("film-jumps"), count = film.jumps.flat().length, top = biggest().sort((x, y) => x.step - y.step);
     box.replaceChildren();
-    add(box, "h2", count > top.length ? `Biggest jumps in travel time, of ${count}` : "Jumps in travel time");
-    if (!count) add(box, "p", "None. Every travel time changes smoothly over these dates.", "hint");
+    add(box, "h2", count > top.length ? `Biggest jumps in ${page.what()}, of ${count}` : `Jumps in ${page.what()}`);
+    if (!count) add(box, "p", `None. Every ${page.what()} changes smoothly over these dates.`, "hint");
     for (const j of top) {
       const b = add(box, "button", `${page.names[j.a]} to ${page.names[j.b]}`);
       b.type = "button";
@@ -201,7 +202,7 @@ export function filmStrip(page) {
     }
     if (film.rearranged.length) add(box, "p", `The best layout itself changed on ${film.rearranged.length === 1 ? "one date" : `${film.rearranged.length} dates`} `
       + `(${film.rearranged.slice(0, 6).map(k => sayDate(film.dates[k])).join(", ")}${film.rearranged.length > 6 ? " and later" : ""}). `
-      + "Bodies move more than their travel times do there, so those dates are not marked as jumps.", "hint");
+      + `Bodies move more there than their ${page.what()} changes, so those dates are not marked as jumps.`, "hint");
   }
 
   /** The jumps marked at time t: each date's biggest, fading over the next few dates. */

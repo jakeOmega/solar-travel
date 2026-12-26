@@ -10,7 +10,8 @@ use crate::vector::{geomspace, linspace, vec3, Vec3};
 
 impl Search<'_> {
     /// Acceleration for `bend`.  `home` marks a ship that has only been near the body it left.  Leaving is paid for
-    /// far from that body, and falling back to burn deep in its gravity would get round that.
+    /// far from that body, and falling back to burn deep in its gravity would get round that.  So would slowing down
+    /// deep in the gravity of the body it is going to, ahead of arriving.
     pub fn pull_accel(&self, home: bool) -> f64 {
         if home { 0.0 } else { self.accel }
     }
@@ -177,6 +178,8 @@ pub fn price(on: &Search, route: &[usize], plan: &Plan, mut cost: impl FnMut(Par
     let mut arriving = Vec3::ZERO;
     let last = route.len() - 1;
     let mut burns = plan.burns.iter().peekable();
+    // from here on the ship only comes near the body it is going to
+    let there = route.iter().rposition(|&b| b != route[last]).map_or(0, |i| i + 1);
     let (mut r, mut v) = on.sky.state(route[0], plan.dates[0]);
     let (mut t, mut body, mut at, mut home) = (plan.dates[0], Some(route[0]), 0, true);
     loop {
@@ -207,7 +210,7 @@ pub fn price(on: &Search, route: &[usize], plan: &Plan, mut cost: impl FnMut(Par
             Some(body) => {
                 let (a, b) = (arriving - v, out - v);
                 home &= body == route[0];
-                let bend = bend(a, a.norm(), b, b.norm(), facts(body).pull, on.pull_accel(home), true);
+                let bend = bend(a, a.norm(), b, b.norm(), facts(body).pull, on.pull_accel(home || at >= there), true);
                 part.periapsis = Some(bend.periapsis);
                 cost(part, a, b, Some(&bend))
             }
