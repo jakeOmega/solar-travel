@@ -240,6 +240,7 @@ async function solve(q) {
   const mine = request = new AbortController(), signal = mine.signal, start = performance.now();
   history.replaceState(null, "", "#" + address(q));
   const { date, dv_km_s, accel_g, may_wait } = q;
+  $("to-least").href = "times.html#" + new URLSearchParams({ by: "dv", date, accel_g });
   $("to-times").href = "times.html#" + new URLSearchParams({ date, dv_km_s, accel_g, may_wait });
   $("to-race").href = "race.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, may_wait });
   $("to-launch").href = "launch.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, ...(accel_g && { accel_g }) });

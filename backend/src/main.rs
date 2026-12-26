@@ -8,6 +8,7 @@ mod far;
 mod flybys;
 mod json;
 mod lambert;
+mod least;
 mod plan;
 mod polish;
 mod spiral;

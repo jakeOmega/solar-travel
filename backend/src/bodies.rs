@@ -3,6 +3,7 @@
 //! Positions come from two Chebyshev tables, whose format is in prototype/table.py.
 use crate::vector::{vec3, Vec3};
 use std::io;
+use std::sync::Arc;
 
 pub const AU: f64 = 1.495978707e11;
 pub const DAY: f64 = 86400.0;
@@ -185,8 +186,15 @@ pub struct Series {
     data: Vec<f64>,
 }
 
-/// The position tables, one series per body in the order of BODIES.
+/// Where everything is on any date.
 pub struct Sky {
+    tables: Arc<Tables>,
+    /// If set, this is the sky backward and in a mirror, and that a date is this less the one in the tables.  See `reversed`.
+    back: Option<f64>,
+}
+
+/// The position tables, one series per body in the order of BODIES.
+struct Tables {
     series: Vec<Series>,
     /// Position and velocity at each Sun spot, in the order of `sun_spot`
     spots: Vec<(Vec3, Vec3)>,
@@ -258,7 +266,7 @@ impl Sky {
                 None => return Err(format!("the position tables lack {}", body.name)),
             }
         }
-        let mut sky = Sky { series, spots: Vec::new(), distant: Vec::new() };
+        let mut sky = Tables { series, spots: Vec::new(), distant: Vec::new() };
         let radius = SUN_ORBIT * AU;
         for partner in 0..COUNT {
             let (r, v) = sky.state(partner, 0.0);
@@ -280,9 +288,39 @@ impl Sky {
                 (None, None) => (Vec3::ZERO, Vec3::ZERO),
             });
         }
-        Ok(sky)
+        Ok(Sky { tables: Arc::new(sky), back: None })
     }
 
+    /// The same bodies seen in a film played backward and in a mirror, with date t at sum - t.
+    ///
+    /// Backward alone, everything would circle the wrong way.  The mirror, which keeps the ecliptic's pole in
+    /// place, puts that right.  A trip in here is one from its destination to its origin out there, at the same cost.
+    pub fn reversed(&self, sum: f64) -> Sky {
+        Sky { tables: self.tables.clone(), back: Some(sum) }
+    }
+
+    /// Position (m) and velocity (m/s), as in `Tables::state`.
+    pub fn state(&self, body: usize, t: f64) -> (Vec3, Vec3) {
+        match self.back {
+            None => self.tables.state(body, t),
+            Some(sum) => {
+                let (r, v) = self.tables.state(body, sum - t);
+                (mirrored(r), mirrored(v) * -1.0)
+            }
+        }
+    }
+
+    pub fn place(&self, body: usize, t: f64) -> Vec3 {
+        self.state(body, t).0
+    }
+}
+
+/// The other side of the plane that holds the y axis and the ecliptic's pole
+pub fn mirrored(r: Vec3) -> Vec3 {
+    vec3(-r.x, r.y, r.z)
+}
+
+impl Tables {
     /// Position (m) and velocity (m/s).  NaN before the table's dates, which every solver step rejects.
     /// After them, a body goes on along the ellipse it was last on, so its place on it slowly becomes a guess.
     pub fn state(&self, body: usize, t: f64) -> (Vec3, Vec3) {
@@ -322,10 +360,6 @@ impl Sky {
         };
         let (x, y, z) = (axis(0), axis(1), axis(2));
         (vec3(x.0, y.0, z.0), vec3(x.1, y.1, z.1))
-    }
-
-    pub fn place(&self, body: usize, t: f64) -> Vec3 {
-        self.state(body, t).0
     }
 }
 

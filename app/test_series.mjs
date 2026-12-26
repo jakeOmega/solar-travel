@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { dateRun } from "./static/film.js";
 import { fit, motion } from "./static/fit.js";
-import { around, jumps, sequence, useLaterTrips } from "./static/series.js";
+import { around, jumps, sequence, shareTrips, useLaterTrips } from "./static/series.js";
 
 const gap = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
 const ids = [..."abcdefgh"];
@@ -23,6 +23,15 @@ const tests = {
     assert.deepEqual(out[1], { depart_day: 12, arrive_day: 40 });
     assert.deepEqual(out.slice(2), [{ depart_day: 2, arrive_day: 30 }, null]);
     assert.equal(frames[1][1].trip.arrive_day, 100);                   // what was passed in stays as it was
+  },
+  "the cheapest trip serves every date it still suits"() {
+    const cost = (dv_used_km_s, depart_day, arrive_day) => ({ trip: { dv_used_km_s, depart_day, arrive_day } });
+    const frames = [["2027-01-01", cost(9, 0, 50)], ["2027-01-11", cost(5, 12, 95)], ["2027-01-21", cost(7, 3, 60)], ["2027-01-31", { trip: null }]];
+    const out = shareTrips(frames.map(([date, t]) => ({ date, trips: new Map([["a>b", t]]) })), 100).map(m => m.get("a>b").trip);
+    assert.deepEqual(out[0], { dv_used_km_s: 7, depart_day: 23, arrive_day: 80 });      // the 5 would arrive too late
+    assert.deepEqual(out[1], { dv_used_km_s: 5, depart_day: 12, arrive_day: 95 });
+    assert.deepEqual(out[2], { dv_used_km_s: 5, depart_day: 2, arrive_day: 85 });
+    assert.equal(out[3], null);                                                         // all left by then
   },
   "jumps are sudden changes, not steady or small ones"() {
     const steady = Array.from({ length: 30 }, (_, k) => 100 + 12 * k), wave = steady.map((_, k) => 100 + 30 * Math.sin(k / 4));

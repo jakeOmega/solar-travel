@@ -16,6 +16,8 @@ mod flybys;
 mod json;
 #[path = "../../backend/src/lambert.rs"]
 mod lambert;
+#[path = "../../backend/src/least.rs"]
+mod least;
 mod packed;
 #[path = "../../backend/src/plan.rs"]
 mod plan;

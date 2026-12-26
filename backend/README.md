@@ -15,6 +15,7 @@ a server for your own computer, not a public one.
 | `src/assist.rs` | Waiting and a burn on the way, with instant burns, and what any route costs |
 | `src/flybys.rs` | Routes past any number of planets, on a grid of dates |
 | `src/polish.rs` | Moves such a route off the grid, to its earliest arrival |
+| `src/least.rs` | The least delta-v that arrives by a deadline |
 | `src/plan.rs` | Decides which of those to try |
 | `src/sun.rs` | Trips to and from the Sun, over the places on the orbit where they may end |
 | `src/lambert.rs`, `src/bodies.rs`, `src/vector.rs` | Coasting arcs, body positions, small maths |
@@ -47,6 +48,9 @@ These need the Python version's setup from the main README. With `./run.sh` goin
 To compare it with the Python version on random trips, also start `.venv/bin/python app/server.py --port 8100`:
 
     .venv/bin/python backend/compare.py http://localhost:8100 http://localhost:8000
+
+To check trips of the least delta-v, run `python3 backend/check_least.py`. It asks the earliest-arrival search for the
+same trip on 3% less, which should never arrive in time.
 
 Trips without flybys normally agree in kind, and in arrival to better than 0.01%. Slow trips with a burn on the way
 can arrive sooner here, because this version restarts that search and tries more starting points. So can trips on
