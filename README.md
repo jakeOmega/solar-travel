@@ -65,6 +65,15 @@ them unticked, because they push everything else together. The Python version do
 - Trips to stars are direct. Flybys are not searched, though on small budgets they could save centuries. Nor are trips over
   100,000 years. `backend/src/far.rs` explains the method.
 
+## Playing a trip
+
+Every page with a **Play** button has the same two controls beside it, and both can be changed while it plays.
+
+- **Speed** runs from a tenth of normal speed to four times.
+- **Slow down near…** drops to a fifth of the chosen speed around the moments worth watching: flybys, the engine
+  starting or stopping, a close pass of the Sun, stops, arrivals or jumps, depending on the page. The more
+  there are, the less time each gets, so a run takes at most about twice as long. `app/static/playback.js` does this.
+
 ## Onboard view
 
 The strip under the map shows the trip from inside the ship, and follows the time slider and Play.
@@ -207,5 +216,6 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     node app/test_course.mjs
     node app/test_windows.mjs
     node app/test_reach.mjs
+    node app/test_playback.mjs
     .venv/bin/python -m pip install scipy
     .venv/bin/python prototype/test_solver.py

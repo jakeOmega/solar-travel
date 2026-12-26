@@ -3,13 +3,14 @@ import { GROUPS_OF_PLACES, abilities, add, distance, duration, getJSON, lines, l
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap, bodyAt, locate } from "./map.js";
 import { OnboardPanel } from "./onboard.js";
+import { momentsOf, player } from "./playback.js";
 import { fitSlider } from "./sliders.js";
 
 const $ = id => document.getElementById(id);
 const DAY_MS = 86400000, C_KM_S = 299792.458, AU_KM = 149597870.7;
 const map = new SkyMap($("map")), crew = new OnboardPanel($("onboard"));
 let catalog, names, major, orbits, eph;
-let query, trips = [], shown = null, picked = false, day = 0, playing = 0, request = null;
+let query, trips = [], shown = null, picked = false, day = 0, request = null;
 
 // ---- text ----
 
@@ -512,24 +513,22 @@ function setDay(d) {
   }
 }
 
-const PLAY_MS = 9000;
-function stop() { cancelAnimationFrame(playing); playing = 0; $("play").textContent = "Play"; }
-function play() {
-  if (!shown) return;
-  if (day >= shown.arrive_day * 0.9999) setDay(shown.depart_day);
-  let last = performance.now();
-  const rate = (shown.arrive_day - shown.depart_day) / PLAY_MS;
-  $("play").textContent = "Pause";
-  const tick = now => {
-    // a wait plays at the same speed as the trip, but never takes over 3 s
-    const wait = day < shown.depart_day ? Math.max(rate, shown.depart_day / 3000) : rate;
-    const next = Math.min(shown.arrive_day, day + (now - last) * wait);
-    last = now;
-    setDay(next);
-    if (next >= shown.arrive_day) stop(); else playing = requestAnimationFrame(tick);
+const PLAY_MS = 9000, WAIT_MS = 3000;
+/** Playback in ms: first the wait, at the same speed as the trip but never over WAIT_MS, then the trip. */
+function timing() {
+  const { depart_day: leave, arrive_day: end } = shown, rate = (end - leave) / PLAY_MS, wait = Math.min(WAIT_MS, leave / rate);
+  return {
+    wait, ms: d => d < leave ? wait * d / leave : wait + (d - leave) / rate,
+    day: ms => ms < wait ? leave * ms / wait : ms >= wait + PLAY_MS ? end : leave + (ms - wait) * rate,
   };
-  playing = requestAnimationFrame(tick);
 }
+const playback = player({
+  button: $("play"), near: "flybys and burns",
+  length: () => shown ? timing().wait + PLAY_MS : 0,
+  at: () => timing().ms(day), go: ms => setDay(timing().day(ms)), start: () => timing().wait,
+  moments: () => momentsOf(shown).map(timing().ms),
+});
+const { stop } = playback;
 
 // ---- start ----
 
@@ -578,7 +577,6 @@ function listen() {
     $("board").setAttribute("aria-pressed", $("board").getAttribute("aria-pressed") !== "true");
     showOnboard();
   };
-  $("play").onclick = () => playing ? stop() : play();
   $("time").addEventListener("input", () => { stop(); setDay(+$("time").value); });
   const scrub = e => {
     if (!shown) return;
@@ -587,7 +585,7 @@ function listen() {
     setDay(shown.arrive_day * Math.min(1, Math.max(0, (e.offsetX - PAD.l) / w)));
   };
   $("chart").addEventListener("pointerdown", e => { $("chart").setPointerCapture(e.pointerId); scrub(e); });
-  $("chart").addEventListener("pointermove", e => { if (e.buttons || (e.pointerType === "mouse" && !playing)) scrub(e); });
+  $("chart").addEventListener("pointermove", e => { if (e.buttons || (e.pointerType === "mouse" && !playback.playing)) scrub(e); });
   new ResizeObserver(chart).observe($("chart"));
 }
 
