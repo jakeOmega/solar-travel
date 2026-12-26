@@ -1,7 +1,7 @@
 # solar-travel
 
 Plans trips between bodies in the Solar System, from a date and a ship: either a delta-v budget and
-an acceleration limit, or an engine (your own or one of 17 real and proposed drives) and its
+an acceleration limit, or an engine (your own or one of 26 real, proposed and fictional drives) and its
 propellant. It covers the planets, nine dwarf planets and likely candidates, and four asteroids.
 
 ## Run the trip planner
@@ -89,8 +89,8 @@ solver's best trip from the same launch date.
 
 ## Race drives side by side
 
-http://localhost:8000/race.html sends up to six drives on the same trip and plays them together. Each ship
-starts with its drive's own usual mass, so change the ships to compare engines pushing equal payloads.
+http://localhost:8000/race.html sends up to six drives on the same trip and plays them together. Every ship
+starts with the same payload and propellant, so the race compares engines. Change them ship by ship to compare whole designs.
 
 - Finishing order counts from the date, so a ship that waits for a launch window loses that time.
 - The clock normally speeds up as it goes. On a steady clock a fusion ship that takes days would be over in

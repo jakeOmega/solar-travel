@@ -15,7 +15,7 @@ Errors are `{"error": "message"}` with status 400 for a bad request and 404 for 
 ```json
 {"solver": "python-prototype",
  "limits": {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1000000], "accel_g": [0.01, 100000],
-            "ship": {"isp_s": [100, 3e7], "thrust_n": [0.001, 1e12], "dry_t": [0.001, 1e9],
+            "ship": {"isp_s": [100, 30570322], "thrust_n": [0.001, 1e12], "dry_t": [0.001, 1e9],
                      "propellant_ratio": [0.01, 1000], "start_g": [5e-6, 100000]}},
  "sun_min_au": 0.1, "sun_orbit_au": 0.1,
  "bodies": [{"id": "mercury", "name": "Mercury", "radius_km": 2439.7,

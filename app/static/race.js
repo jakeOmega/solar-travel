@@ -2,14 +2,14 @@
 
 import { abilities, add, duration, getJSON, lines, list, num } from "./common.js";
 import { Course, finishers, ignoredBurn, pace } from "./course.js";
-import { DRIVES, GROUPS } from "./drives.js";
+import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap } from "./map.js";
 import { fitSlider } from "./sliders.js";
 
 const $ = id => document.getElementById(id);
 const DAY_MS = 86400000, C_KM_S = 299792.458, MOST = 6, PARALLEL = 4, PLAY_MS = 15000;
 const PLACES = ["1st", "2nd", "3rd", "4th", "5th", "6th"];
-const START = ["nerva", "orion", "discovery2", "daedalus2"];
+const START = ["nerva", "orion", "discovery2", "daedalus2"], PAYLOAD = 500;      // t
 
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 });
@@ -70,10 +70,7 @@ const when = d => new Date(Date.parse(query.date) + d * DAY_MS).toLocaleString("
 
 const driveOf = s => DRIVES.find(d => d.id === s.drive);
 const engine = s => ({ isp_s: driveOf(s).isp_s, thrust_n: driveOf(s).thrust_n * s.count, dry_t: s.dry_t, propellant_ratio: s.ratio });
-const fresh = (drive, ratio) => {
-  const d = DRIVES.find(x => x.id === drive);
-  return { drive, count: d.engines ?? 1, dry_t: d.dry_t, ratio };
-};
+const fresh = (drive, dry_t, ratio) => ({ drive, count: DRIVES.find(d => d.id === drive).engines ?? 1, dry_t, ratio });
 
 function join(ship) {
   const slot = [1, 2, 3, 4, 5, 6].find(n => !ships.some(s => s.slot === n));
@@ -118,7 +115,7 @@ function drawShips() {
     }
     select.value = s.drive;
     select.setAttribute("aria-label", `Drive of ship ${ships.indexOf(s) + 1}`);
-    select.onchange = () => { Object.assign(s, fresh(select.value, s.ratio)); drawShips(); changed(); };
+    select.onchange = () => { Object.assign(s, fresh(select.value, s.dry_t, s.ratio)); drawShips(); changed(); };
     const drop = add(pick, "button", "×");
     drop.type = "button";
     drop.setAttribute("aria-label", `Remove ${s.name}`);
@@ -138,17 +135,19 @@ function drawShips() {
       add(cell, "span", unit);
       box.oninput = () => { s[key] = typed(box); describe(s); changed(600); };
     }
-    const about = add(more, "p", driveOf(s).note + " "), link = add(about, "a", "Source");
-    link.href = driveOf(s).source; link.target = "_blank"; link.rel = "noopener";
+    s.about = add(more, "p");
     describe(s);
   }
   $("add-ship").disabled = ships.length >= MOST;
 }
 
 function describe(s) {
-  const problem = shipProblem(s), can = abilities(engine(s));
+  const problem = shipProblem(s), can = abilities(engine(s)), d = driveOf(s), engines = d.engine_t * s.count;
+  s.about.textContent = `${GROUPS[d.group]}. ${aboutDrive(d, s.count)}`;
+  const link = add(s.about, "a", "Source");
+  link.href = d.source; link.target = "_blank"; link.rel = "noopener";
   s.sum.className = problem ? "warn" : "";
-  s.sum.textContent = problem ?? `${num(can.dv)} km/s of delta-v, starts at ${num(can.start, 2)} g, leaves weighing ${num(s.dry_t * (1 + s.ratio))} t`;
+  s.sum.textContent = problem ?? `${num(can.dv)} km/s of delta-v, starts at ${num(can.start, 2)} g, leaves weighing ${num(s.dry_t * (1 + s.ratio))} t${engines >= s.dry_t ? `. The engine${s.count > 1 ? "s weigh" : " weighs"} ${num(engines)} t, as much as the whole payload or more` : ""}`;
 }
 
 // ---- solving ----
@@ -288,7 +287,10 @@ function results() {
   }
   const note = text => add($("notes"), "p", text);
   note("Times count from the date, waiting included.");
-  note("Each ship starts with its drive's own usual mass, so this compares ships as well as engines. For equal payloads, change the ships. Payload means everything but propellant.");
+  const fair = ships.every(s => s.dry_t === ships[0].dry_t && s.ratio === ships[0].ratio);
+  note((fair ? "Every ship has the same payload and propellant, so this compares engines." : "The ships differ in payload or propellant, so this compares ships as well as engines.")
+    + " Payload means everything but propellant, the engine included.");
+  if (ships.some(s => driveOf(s).group === "fiction")) note("Drives from science fiction are marked in their notes, which say what is estimated.");
   if (ships.some(s => driveOf(s).note.includes("Solar powered"))) note("Solar-powered drives lose thrust far from the Sun. The planner keeps it constant.");
   note("Trips start and end matched to each body's motion, outside its gravity well.");
 }
@@ -389,7 +391,7 @@ function listen() {
   });
   $("add-ship").onclick = () => {
     const unused = DRIVES.find(d => d.group === "proposed" && !ships.some(s => s.drive === d.id)) ?? DRIVES[0], v = typed($("ratio"));
-    join(fresh(unused.id, v > 0 ? v : 2));
+    join(fresh(unused.id, ships.at(-1).dry_t, v > 0 ? v : 2));
     drawShips();
     $("ships").lastChild.querySelector("select").focus();
     changed();
@@ -429,12 +431,11 @@ function fromAddress() {
   for (const text of p.getAll("ship").slice(0, MOST)) {
     const [drive, count, dry_t, ratio] = text.split("~");
     if (!DRIVES.some(d => d.id === drive)) continue;
-    const s = fresh(drive, +ratio > 0 ? +ratio : 2);
+    const s = fresh(drive, +dry_t > 0 ? +dry_t : PAYLOAD, +ratio > 0 ? +ratio : 2);
     if (+count >= 1) s.count = Math.round(+count);
-    if (+dry_t > 0) s.dry_t = +dry_t;
     join(s);
   }
-  if (!ships.length) for (const id of START) join(fresh(id, 2));
+  if (!ships.length) for (const id of START) join(fresh(id, PAYLOAD, 2));
   setRatio(ships[0].ratio);
 }
 

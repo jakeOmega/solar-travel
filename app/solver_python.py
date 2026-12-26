@@ -18,7 +18,7 @@ from thrust import burn_up, coast_grid, rk4  # noqa: E402
 
 NAME = "python-prototype"
 LIMITS = {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1e6], "accel_g": [0.01, 1e5],
-          "ship": {"isp_s": [100, 3e7], "thrust_n": [1e-3, 1e12], "dry_t": [1e-3, 1e9],
+          "ship": {"isp_s": [100, 30570322], "thrust_n": [1e-3, 1e12], "dry_t": [1e-3, 1e9],
                    "propellant_ratio": [0.01, 1000], "start_g": [5e-6, 1e5]}}
 SUN_MIN_AU = 0.1
 DWARFS = ("ceres", "orcus", "haumea", "quaoar", "makemake", "gonggong", "eris", "sedna")

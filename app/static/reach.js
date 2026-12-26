@@ -1,6 +1,6 @@
 // Reachability map: finds the earliest arrival at every body for one ship, then shows who is within reach at any time.
 import { add, duration, getJSON, lines, list, num } from "./common.js";
-import { DRIVES, GROUPS } from "./drives.js";
+import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap, bodyAt, locate } from "./map.js";
 import { abilities, marks, soonest, squeeze, timeScale } from "./reachable.js";
 import { fitSlider } from "./sliders.js";
@@ -136,7 +136,6 @@ function pickShip() {
   const d = chosenDrive();
   if (d) {
     setBox("isp", d.isp_s); setBox("count", d.engines ?? 1); setBox("thrust", d.thrust_n * (d.engines ?? 1));
-    setBox("dry", d.dry_t); setBox("ratio", d.design_ratio ?? 2);
   }
   showShip();
   changed();
@@ -153,7 +152,7 @@ function showShip() {
   note.hidden = !d;
   if (d) {
     add(note, "b", `${GROUPS[d.group]}.`);
-    note.append(d.note + (d.design_ratio ? ` That design's propellant ratio is ${d.design_ratio} : 1. ` : " "));
+    note.append(aboutDrive(d, typed("count")));
     const a = add(note, "a", "Source");
     a.href = d.source; a.target = "_blank"; a.rel = "noopener";
   }

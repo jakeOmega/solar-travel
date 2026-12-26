@@ -19,9 +19,9 @@ const BUDGETS: (f64, f64) = (1.0, 1e6);
 /// g
 const ACCELERATIONS: (f64, f64) = (0.01, 1e5);
 /// A ship described by its engine: specific impulse in s, thrust in N, mass without propellant in t, and
-/// propellant mass over that.
+/// propellant mass over that.  The highest specific impulse is that of light.
 const ENGINE: [(&str, (f64, f64)); 4] = [
-    ("isp_s", (100.0, 3e7)),
+    ("isp_s", (100.0, 30570322.0)),
     ("thrust_n", (0.001, 1e12)),
     ("dry_t", (0.001, 1e9)),
     ("propellant_ratio", (0.01, 1000.0)),
