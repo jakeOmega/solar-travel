@@ -164,7 +164,7 @@ Sun, the planets and Pluto. This takes seconds, or minutes with the Python versi
 the place of the budget: every trip has to arrive within that many years of the date, 100 to start with. Shorter
 deadlines cost more.
 
-- With 100 years and the ten bodies it starts with, half of the distances are within 4% of the truth if flybys are off, and
+- With 100 years and the ten bodies it starts with, half of the distances are within about 6% of the truth if flybys are off, and
   within 14% if they are on. Flybys make some far places cheaper to reach than near ones, which no flat map can show.
 - Without flybys the map takes a few seconds. With them it takes about a minute and a half on a four-core computer, so
   the page draws the map without them first.
