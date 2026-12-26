@@ -1,0 +1,103 @@
+// Opens every page of web/dist in a browser and checks that it solves: node web/test_pages.mjs [SCREENSHOT_FOLDER]
+// Needs Playwright with Chromium.
+import { createRequire } from "node:module";
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const [shots] = process.argv.slice(2), dist = fileURLToPath(new URL("dist/", import.meta.url));
+const TYPES = { html: "text/html", js: "text/javascript", css: "text/css", wasm: "application/wasm" };
+const files = createServer(async (q, r) => {
+  const name = new URL(q.url, "http://x").pathname.slice(1) || "index.html";
+  const content = await readFile(dist + name).catch(() => null);
+  r.writeHead(content ? 200 : 404, { "Content-Type": TYPES[name.split(".").pop()] ?? "application/octet-stream" }).end(content);
+});
+await new Promise(done => files.listen(0, done));
+const home = `http://localhost:${files.address().port}/`;
+const browser = await chromium.launch();
+
+/** Opens an address and gives the page inside it once `ready`, a test run in that page, holds. */
+async function visit(hash, ready, options = {}) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, ...options }), wrong = [];
+  page.on("pageerror", e => wrong.push(e.message));
+  page.on("console", m => m.type() === "error" && wrong.push(m.text()));
+  await page.goto(home + hash);
+  const inner = () => page.frames().find(f => f !== page.mainFrame());
+  const until = async test => {
+    const end = Date.now() + 40000;
+    while (!await inner()?.evaluate(test).catch(() => false)) {
+      if (Date.now() > end) throw new Error(`${hash}: timed out. ${wrong} ${await inner()?.evaluate(() => document.body.innerText).catch(() => "")}`);
+      await page.waitForTimeout(100);
+    }
+  };
+  await until(ready);
+  return { page, inner, until, wrong };
+}
+
+const big = "/\\d (days|years|hours)/.test(document.querySelector('.big')?.textContent)";
+const status = "document.querySelector('#status')?.textContent";
+const tests = {
+  async planner() {
+    const v = await visit("#planner-origin-3dearth-26destination-3dsaturn-26date-3d2026-2d12-2d24-26dv-5fkm-5fs-3d14-26accel-5fg-3d3", big);
+    assert.equal(await v.inner().evaluate(() => document.querySelector("#destination").value), "saturn");
+    await v.until("!/ing/.test(document.querySelector('#status').textContent)");
+    // a change shows in the address, and a click on a page link goes there
+    await v.inner().selectOption("#destination", "mars");
+    await v.page.waitForFunction(() => location.hash.includes("destination-3dmars"));
+    await v.until(big);
+    return v;
+  },
+  async links() {
+    const v = await visit("", big);
+    await v.inner().click("#to-reach");
+    await v.page.waitForFunction(() => location.hash.startsWith("#reach"));
+    await v.until("document.querySelector('#to-planner')");
+    await v.inner().click("#to-planner");
+    await v.page.waitForFunction(() => location.hash.startsWith("#planner"));
+    await v.until(big);
+    const popup = v.page.waitForEvent("popup");
+    await v.page.evaluate(() => { location.hash = "#missions"; });
+    await v.until("[...document.querySelectorAll('a')].some(a => a.textContent === 'Source')");
+    await v.inner().locator("a", { hasText: "Source" }).first().click();
+    await (await popup).close();
+    return v;
+  },
+  dark: async () => {
+    const v = await visit("", big, { colorScheme: "light" });
+    const colour = () => v.inner().evaluate(() => getComputedStyle(document.body).backgroundColor);
+    assert.equal(await colour(), "rgb(247, 249, 251)");
+    await v.page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+    assert.equal(await colour(), "rgb(16, 24, 32)");
+    return v;
+  },
+  phone: () => visit("", big, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }),
+  map: () => visit("#map", "/All \\d+ trips solved/.test(" + status + ")"),
+  tour: () => visit("#tour", "document.querySelector('.big') && " + big),
+  race: () => visit("#race", "/\\d (days|years|hours)/.test(document.body.innerText)"),
+  launch: () => visit("#launch", "/\\d (days|years)/.test(document.querySelector('aside')?.innerText)"),
+  reach: () => visit("#reach", "/\\d (days|years)/.test(document.querySelector('aside')?.innerText)"),
+  missions: () => visit("#missions-cassini", "/Cassini/.test(document.body.innerText) && document.querySelectorAll('canvas').length > 0 && !/olving/.test(document.body.innerText)"),
+};
+let failed = 0;
+const left = Object.entries(tests);
+async function run() {
+  for (let next; next = left.shift();) {
+    const [name, test] = next, start = Date.now();
+    try {
+      const v = await test();
+      assert.deepEqual(v.wrong, []);
+      if (shots) await v.page.screenshot({ path: `${shots}/${name}.png` });
+      await v.page.close();
+      console.log(`ok   ${name} ${((Date.now() - start) / 1000).toFixed(1)} s`);
+    } catch (e) {
+      failed++;
+      console.log(`FAIL ${name}: ${e.message.slice(0, 1500)}`);
+    }
+  }
+}
+await Promise.all([run(), run()]);
+await browser.close();
+files.close();
+process.exit(failed ? 1 : 0);

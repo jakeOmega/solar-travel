@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Solar System trip planner</title>
+<meta name="claude:search" content="Plans trips between planets, dwarf planets and asteroids from a date and a ship's delta-v and acceleration, or a real or proposed engine. Shows the fastest route on an orbit map with a speed chart and time slider. Further pages map travel times, launch windows, drive races, grand tours, what a ship can reach, and real missions beside the solver.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { color-scheme: light dark; --bg: light-dark(#f7f9fb, #101820); --ink: light-dark(#14202b, #e8eef4); --soft: light-dark(#52616f, #9dacba); }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 "Avenir Next", "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+iframe { display: block; width: 100%; height: 100%; border: 0; }
+#loading { position: absolute; inset: 0; display: grid; place-content: center; gap: 10px; padding: 24px; text-align: center; background: var(--bg); }
+#loading[hidden] { display: none; }
+#loading h1 { font-size: 24px; line-height: 1.2; margin: 0; }
+#loading p { margin: 0; color: var(--soft); }
+progress { width: min(320px, 80vw); accent-color: #2a6fdb; margin: auto; }
+</style>
+</head>
+<body>
+<iframe id="page" title="Solar System trip planner"></iframe>
+<div id="loading">
+  <h1>Solar System trip planner</h1>
+  <p id="step" role="status">Loading body positions, 1950 to 2470</p>
+  <progress id="progress" max="1" value="0" aria-label="Loading"></progress>
+</div>
+<script type="module" src="shell.js"></script>
+</body>
+</html>

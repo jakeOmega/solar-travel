@@ -106,7 +106,7 @@ pub fn find(name: &str) -> Option<usize> {
     BODIES.iter().position(|b| b.name == name)
 }
 
-struct Series {
+pub struct Series {
     terms: usize,
     granules: usize,
     start: f64,
@@ -137,7 +137,7 @@ fn number(from: &[u8], at: usize) -> Option<f64> {
 }
 
 /// Reads the series of one body, if the table has it.
-fn read_series(table: &[u8], name: &str) -> Option<Series> {
+pub fn read_series(table: &[u8], name: &str) -> Option<Series> {
     if table.get(..8)? != b"SOLTAB01" {
         return None;
     }
@@ -173,11 +173,16 @@ impl Sky {
                 Err(e) => return Err(io::Error::other(format!("can't read {path}: {e}"))),
             }
         }
+        Sky::collect(&mut |name| tables.iter().find_map(|t| read_series(t, name))).map_err(io::Error::other)
+    }
+
+    /// Takes each body's series from `find`, so that the tables can come from somewhere other than files.
+    pub fn collect(find: &mut dyn FnMut(&str) -> Option<Series>) -> Result<Sky, String> {
         let mut series = Vec::new();
         for body in BODIES.iter() {
-            match tables.iter().find_map(|t| read_series(t, body.name)) {
+            match find(body.name) {
                 Some(s) => series.push(s),
-                None => return Err(io::Error::other(format!("the position tables lack {}", body.name))),
+                None => return Err(format!("the position tables lack {}", body.name)),
             }
         }
         let mut sky = Sky { series, spots: Vec::new() };
