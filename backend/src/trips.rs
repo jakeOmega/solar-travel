@@ -9,7 +9,7 @@ use crate::plan::{plan, Found};
 use crate::spiral::{self, Spiral};
 use crate::stop::Stop;
 use crate::sun;
-use crate::thrust::{burn_up, coast_grid, Direct, Flight, Full, Phase, Seed, Setting, Task};
+use crate::thrust::{burn_up, coast_grid, Direct, Flight, Full, Phase, Seed, Setting, Task, LONGEST_FAR};
 use crate::vector::{linspace, vec3, Vec3};
 
 const FIRST_DATE: &str = "1950-01-01";
@@ -112,7 +112,7 @@ impl Query {
         };
         let body = |key: &str| {
             text(key).and_then(|name| if name == "sun" { Some(SUN) } else { find(name) }).ok_or_else(|| {
-                let names: Vec<&str> = BODIES.iter().map(|b| b.name).chain(["sun"]).collect();
+                let names: Vec<&str> = BODIES.iter().map(|b| b.name).chain(["sun"]).chain(DISTANT.iter().map(|d| d.facts.name)).collect();
                 format!("{key} must be one of: {}", names.join(", "))
             })
         };
@@ -217,6 +217,12 @@ pub fn catalog() -> String {
         w.raw(",\"radius_km\":").number(b.radius / 1e3).raw(",\"group\":").text(b.group);
         w.raw(",\"major\":").flag(b.major).raw("}");
     });
+    w.raw(",\"distant\":");
+    w.list(&DISTANT, |w, d| {
+        w.raw("{\"id\":").text(d.facts.name).raw(",\"name\":").text(d.title);
+        w.raw(",\"radius_km\":").number((d.facts.radius / 1e3).round()).raw(",\"group\":").text(d.facts.group);
+        w.raw(",\"au\":").number(d.facts.axis.round()).raw(",\"major\":false}");
+    });
     w.raw("}");
     w.out
 }
@@ -245,14 +251,18 @@ pub fn orbits(sky: &Sky, date: Option<&str>) -> Result<String, String> {
     }))
 }
 
-/// Position and velocity samples, spaced for cubic Hermite interpolation.
-pub fn ephemeris(sky: &Sky, date: Option<&str>, days: Option<&str>) -> Result<String, String> {
+/// Position and velocity samples, spaced for cubic Hermite interpolation, from `from` days after the date.
+pub fn ephemeris(sky: &Sky, date: Option<&str>, days: Option<&str>, from: Option<&str>) -> Result<String, String> {
     let days: f64 = days.and_then(|d| d.parse().ok()).ok_or("days must be a number")?;
-    let t = parse_date(date)?;
+    let from: f64 = from.map_or(Some(0.0), |d| d.parse().ok()).ok_or("from must be a number")?;
+    if !(from >= 0.0 && from <= LONGEST_FAR / DAY) {
+        return Err(format!("from must be 0 to {}", LONGEST_FAR / DAY));
+    }
+    let t = parse_date(date)? + from * DAY;
     if !(days > 0.0 && days <= MOST_DAYS) {
         return Err(format!("days must be above 0 and at most {MOST_DAYS}"));
     }
-    Ok(by_body("bodies", |w, body| {
+    let mut text = by_body("bodies", |w, body| {
         let steps = (days / sample_days(sky, body)).ceil().max(1.0) as usize;
         let samples: Vec<(Vec3, Vec3)> =
             linspace(0.0, days, steps + 1).into_iter().map(|x| sky.state(body, t + x * DAY)).collect();
@@ -261,7 +271,21 @@ pub fn ephemeris(sky: &Sky, date: Option<&str>, days: Option<&str>) -> Result<St
         w.raw(",\"vel\":");
         w.list(&samples, |w, s| write_vector(w, ecliptic(s.1) / AU * DAY, 10));
         w.raw("}");
-    }))
+    });
+    // a straight line needs no samples
+    let mut w = Writer::new();
+    w.raw(",\"distant\":{");
+    for (i, distant) in DISTANT.iter().enumerate() {
+        let (r, v) = sky.state(FAR + i, t);
+        w.raw(if i > 0 { "," } else { "" }).text(distant.facts.name).raw(":{\"pos\":");
+        write_vector(&mut w, ecliptic(r) / AU, 6);
+        w.raw(",\"vel\":");
+        write_vector(&mut w, ecliptic(v) / AU * DAY, 12);
+        w.raw("}");
+    }
+    w.raw("}}");
+    text.pop();
+    Ok(text + &w.out)
 }
 
 // ---- trips ----

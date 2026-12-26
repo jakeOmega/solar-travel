@@ -2,7 +2,8 @@
 
 Plans trips between bodies in the Solar System, from a date and a ship: either a delta-v budget and
 an acceleration limit, or an engine (your own or one of 29 real, proposed and fictional drives) and its
-propellant. It covers the planets, nine dwarf planets and likely candidates, and four asteroids.
+propellant. It covers the planets, nine dwarf planets and likely candidates, four asteroids, the Sun's
+gravity lens focus at 550 AU, and six nearby stars.
 
 ## Run the trip planner
 
@@ -49,6 +50,20 @@ explains how.
   of all when a budget is only just enough.
 - A ship may burn close to a planet it passes, where a burn does the most good. It gets no such bonus at the planet
   it leaves until it has been to another, because leaving is counted from outside that planet's gravity.
+
+## To the stars
+
+The planner, the drive race and the travel-time map also offer places far beyond the planets. The travel-time map leaves
+them unticked, because they push everything else together. The Python version doesn't have them.
+
+- **Gravity lens focus:** 550 AU out, where the Sun's gravity brings light from a star behind it to a focus. It is
+  placed opposite TRAPPIST-1, and the ship stops there.
+- **Stars:** Alpha Centauri, Barnard's Star, Sirius, Epsilon Eridani, Tau Ceti and TRAPPIST-1, 4.3 to 41 light-years
+  away. They move, and a ship has to match that motion: 143 km/s for Barnard's Star.
+- **How far is that?** in the results sets the distance and the travel time against Neptune's, and **Zoom out from Earth**
+  backs away from the inner planets until the whole trip is in view.
+- Trips to stars are direct. Flybys are not searched, though on small budgets they could save centuries. Nor are trips over
+  100,000 years. `backend/src/far.rs` explains the method.
 
 ## Onboard view
 

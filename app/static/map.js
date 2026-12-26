@@ -1,14 +1,30 @@
 // Canvas map: orbits, bodies at a moment, and the selected trip. Positions are ecliptic AU.
+import { LIGHT_YEAR, distance } from "./common.js";
 
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const TILT = 62 * Math.PI / 180;
 
+/** The samples that hold a day, or the last ones before it, and the day counted from their start. */
+function stretch(eph, id, day) {
+  const late = eph.late?.findLast(l => l.from <= day);
+  return late ? [late.bodies[id], day - late.from] : [eph.bodies[id], day];
+}
+
 export function bodyAt(eph, id, day) {
-  const { step, pos, vel } = eph.bodies[id];
-  const i = Math.max(0, Math.min(Math.floor(day / step), pos.length - 2));
-  const s = day / step - i, q = 1 - s;
+  const far = eph.distant?.[id];
+  if (far) return far.pos.map((x, k) => x + day * far.vel[k]);
+  const [{ step, pos, vel }, since] = stretch(eph, id, day), t = Math.min(since, step * pos.length);
+  const i = Math.max(0, Math.min(Math.floor(t / step), pos.length - 2));
+  const s = t / step - i, q = 1 - s;
   const a = (1 + 2 * s) * q * q, b = s * q * q * step, c = s * s * (3 - 2 * s), d = s * s * (s - 1) * step;
   return [0, 1, 2].map(k => a * pos[i][k] + b * vel[i][k] + c * pos[i + 1][k] + d * vel[i + 1][k]);
+}
+
+/** Whether a body's place on a day is known, and not just where it was last. */
+function known(eph, id, day) {
+  if (eph.distant?.[id]) return true;
+  const [{ step, pos }, since] = stretch(eph, id, day);
+  return since <= step * pos.length;
 }
 
 // Index of the segment holding `day`, and how far along it is.
@@ -42,10 +58,14 @@ export class SkyMap {
   /** The points a fitted view has to hold. */
   toFit(s) {
     if (s.trip) return [...s.trip.path.pos, bodyAt(s.eph, s.origin, 0), bodyAt(s.eph, s.destination, 0), [0, 0, 0]];
-    return [[0, 0, 0], ...s.orbits[s.origin], ...s.orbits[s.destination]];
+    return [[0, 0, 0], ...[s.origin, s.destination].flatMap(id => s.orbits[id] ?? [bodyAt(s.eph, id, 0)])];
   }
 
+  /** The places beyond the planets that this page offers. */
+  distant(s) { return Object.keys(s?.eph?.distant ?? {}).filter(id => s.names[id]); }
+
   fit() {
+    cancelAnimationFrame(this.pulling);
     const s = this.scene;
     if (!s || !this.canvas.clientWidth) return;
     const pts = this.toFit(s).map(p => this.flat(p));
@@ -60,8 +80,27 @@ export class SkyMap {
     this.draw();
   }
 
+  /** Starts at the inner planets and backs away until the whole trip is in view. */
+  pullBack() {
+    this.fit();
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const end = this.view, near = 0.3 * Math.min(this.w, this.h) / 1.6, start = performance.now(), MS = 9000;
+    if (!(end.scale < near)) return;
+    const tick = now => {
+      const f = Math.min(1, Math.max(0, now - start) / MS), scale = near * (end.scale / near) ** f;
+      if (f >= 1) return this.fit();
+      // the Sun moves steadily across the screen from the middle to where it ends up
+      this.view = { x: end.x * end.scale * f / scale, y: end.y * end.scale * f / scale, scale };
+      this.touched = true;
+      this.draw();
+      this.pulling = requestAnimationFrame(tick);
+    };
+    this.pulling = requestAnimationFrame(tick);
+  }
+
   zoom(factor, cx = this.w / 2, cy = this.h / 2) {
-    const v = this.view, scale = Math.min(1e6, Math.max(2, v.scale * factor));
+    cancelAnimationFrame(this.pulling);
+    const v = this.view, least = this.distant(this.scene).length ? 1e-4 : 2, scale = Math.min(1e6, Math.max(least, v.scale * factor));
     const ax = (cx - this.w / 2), ay = -(cy - this.h / 2);
     v.x += ax / v.scale - ax / scale;
     v.y += ay / v.scale - ay / scale;
@@ -81,6 +120,7 @@ export class SkyMap {
     c.addEventListener("pointermove", e => {
       const was = held.get(e.pointerId);
       if (!was) return;
+      cancelAnimationFrame(this.pulling);
       const now = [e.offsetX, e.offsetY], share = 1 / held.size;
       this.view.x -= (now[0] - was[0]) * share / this.view.scale;
       this.view.y += (now[1] - was[1]) * share / this.view.scale;
@@ -108,7 +148,9 @@ export class SkyMap {
     g.font = "13px " + getComputedStyle(document.body).fontFamily;
     g.lineJoin = g.lineCap = "round";
     const ends = s.stops ?? [s.origin, s.destination];
-    const drawn = Object.keys(s.orbits).filter(id => s.major.has(id) || ends.includes(id));   // others would clutter
+    s.sizes ??= Object.fromEntries(Object.entries(s.orbits).map(([id, ring]) => [id, Math.max(...ring.map(p => Math.hypot(...p)))]));
+    const wide = id => !(s.sizes[id] * this.view.scale < 9);       // not lost in the Sun's dot
+    const drawn = Object.keys(s.orbits).filter(id => (s.major.has(id) || ends.includes(id)) && wide(id));   // others would clutter
     this.labels = [];
 
     for (const id of drawn) {
@@ -136,13 +178,20 @@ export class SkyMap {
       }
     }
     this.trails?.(g);                                // for pages that draw more than one trip
+    for (const id of this.distant(s)) {
+      const p = bodyAt(s.eph, id, s.day), at = this.px(p), main = ends.includes(id);
+      if (Math.hypot(at[0] - sun[0], at[1] - sun[1]) < 9) continue;
+      this.dot(g, at, main ? 5.5 : 4, css(id === "lens-focus" ? main ? "--ink" : "--soft" : "--sun"));
+      this.label(g, at, `${s.names[id]}, ${distance(Math.hypot(...p))}`, main ? ink : soft, bg, 9);
+    }
     for (const id of drawn) {
+      if (s.eph && !known(s.eph, id, s.day)) continue;
       const at = this.px(s.eph ? bodyAt(s.eph, id, s.day) : s.orbits[id][0]);
       const main = ends.includes(id);
       this.dot(g, at, main ? 5.5 : 4, main ? ink : soft);
       this.label(g, at, s.names[id], main ? ink : soft, bg, 9);
     }
-    this.label(g, sun, "Sun", soft, bg, 10);
+    this.label(g, sun, wide("neptune") ? "Sun" : "Solar System", soft, bg, 10);
     if (s.trip) {
       const at = this.px(this.shipAt(s.day));
       g.beginPath();
@@ -182,13 +231,13 @@ export class SkyMap {
   }
 
   ruler(g, color) {
-    const raw = 110 / this.view.scale, ten = 10 ** Math.floor(Math.log10(raw));
-    const au = [5, 2, 1].map(k => k * ten).find(k => k <= raw), w = au * this.view.scale, y = this.h - 18;
+    const unit = 110 / this.view.scale > 0.1 * LIGHT_YEAR ? LIGHT_YEAR : 1, raw = 110 / this.view.scale / unit, ten = 10 ** Math.floor(Math.log10(raw));
+    const au = [5, 2, 1].map(k => k * ten).find(k => k <= raw) * unit, w = au * this.view.scale, y = this.h - 18;
     g.strokeStyle = g.fillStyle = color; g.lineWidth = 1.5;
     g.beginPath(); g.moveTo(14, y - 4); g.lineTo(14, y); g.lineTo(14 + w, y); g.lineTo(14 + w, y - 4); g.stroke();
     g.textBaseline = "alphabetic";
     const km = au * 149.6;
-    g.fillText(au >= 0.05 ? `${+au.toPrecision(1)} AU` : `${+km.toPrecision(2)} million km`, 14, y - 9);
+    g.fillText(unit > 1 ? distance(au) : au >= 0.05 ? `${(+au.toPrecision(1)).toLocaleString("en")} AU` : `${+km.toPrecision(2)} million km`, 14, y - 9);
   }
 }
 

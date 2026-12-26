@@ -8,6 +8,8 @@ mod assist;
 #[path = "../../backend/src/bodies.rs"]
 #[allow(dead_code)] // reading files
 mod bodies;
+#[path = "../../backend/src/far.rs"]
+mod far;
 #[path = "../../backend/src/flybys.rs"]
 mod flybys;
 #[path = "../../backend/src/json.rs"]
@@ -104,7 +106,7 @@ fn reply(sky: &Sky, request: &str) -> Result<(), String> {
     match path {
         "GET /api/catalog" => say(&trips::catalog()),
         "GET /api/orbits" => say(&trips::orbits(sky, value("date"))?),
-        "GET /api/ephemeris" => say(&trips::ephemeris(sky, value("date"), value("days"))?),
+        "GET /api/ephemeris" => say(&trips::ephemeris(sky, value("date"), value("days"), value("from"))?),
         "POST /api/trips" => {
             let query = Query::read(&json::parse(body).ok_or("the request body is not valid JSON")?)?;
             let stop = Stop::new();

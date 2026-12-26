@@ -3,7 +3,7 @@ use crate::assist::{best_window, midcourse, Plan, Search};
 use crate::bodies::*;
 use crate::flybys::best_flybys;
 use crate::stop::Stop;
-use crate::thrust::{burn_up, seed, solve, Direct, Effort, Task, LONGEST};
+use crate::thrust::{burn_up, seed, solve, Direct, Effort, Task};
 
 pub enum Found {
     /// One burn at each end, with full thrust.  It may wait for the best date.
@@ -32,7 +32,7 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop:
     let again = synodic(origin, destination).min(15.0 * YEAR);
     // an economical trip to the edge of the system takes far longer than 15 years
     let size = 0.5 * (sky.place(origin, t0).norm() + sky.place(destination, t0).norm()) / AU;
-    let mut horizon = (15.0 * YEAR).max(1.3 * 0.5 * size.powf(1.5) * YEAR).min(LONGEST).min(1.02 * latest);
+    let mut horizon = (15.0 * YEAR).max(1.3 * 0.5 * size.powf(1.5) * YEAR).min(task.longest()).min(1.02 * latest);
 
     let mut found = None;
     if wait {
@@ -42,8 +42,9 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop:
             Some(now) => now.tof > 30.0 * DAY && burning > 0.03 * now.tof,
             None => burning > 30.0 * DAY,
         };
-        if share_matters {
-            let window = (2.2 * YEAR).max(1.1 * again).min(5.0 * YEAR);
+        if share_matters || task.interstellar() {
+            // on the way to a star only the origin's own motion matters
+            let window = if task.interstellar() { 1.1 * again } else { (2.2 * YEAR).max(1.1 * again).min(5.0 * YEAR) };
             found = solve(sky, task, Some(window), Effort::Full, stop).filter(|d| d.full.is_some());
         }
     }
@@ -92,6 +93,10 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop:
             plan.arrive() <= arrive - lead
         })
     };
+    // The searches below look at dates too far apart for a trip of centuries.
+    if task.interstellar() {
+        return;
+    }
     // The searches below treat burns as instant, which would break the acceleration limit when
     // spending the budget takes a real share of the trip.
     if horizon < 30.0 * DAY || burning > 0.1 * horizon {

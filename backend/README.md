@@ -11,6 +11,7 @@ a server for your own computer, not a public one.
 |---|---|
 | `src/thrust.rs` | Direct trips with continuous thrust and relativity |
 | `src/spiral.rs` | Trips with weak engines, with any number of burns and turns around the Sun |
+| `src/far.rs` | Trips to and from the stars |
 | `src/assist.rs` | Waiting and a burn on the way, with instant burns, and what any route costs |
 | `src/flybys.rs` | Routes past any number of planets, on a grid of dates |
 | `src/polish.rs` | Moves such a route off the grid, to its earliest arrival |
