@@ -1,7 +1,8 @@
 // Figures for real, proposed and fictional drives, in vacuum and at full power.
 //
 // isp_s: specific impulse, s.  thrust_n: thrust of one engine, N.
-// engine_t: mass of one engine, t, where the source gives it.
+// engine_t: mass of one engine, t, where a figure was found, so the least a payload can be.  `engine_note` says where
+// it comes from if not from the drive's own source, or what it is based on.
 // engines: how many to start with, where one alone is too weak for a quick trip; otherwise 1.
 // dry_t: a ship mass without propellant that suits it, t.  It is the source's own ship where
 // design_ratio (propellant to everything else on that ship) is given, else a round number.
@@ -27,7 +28,7 @@ export const DRIVES = [
     source: "https://l3harris.com/sites/default/files/2024-07/l3harris-ar-rs-25-spec-sheet.pdf" },
   { id: "spt140", group: "flown", name: "SPT-140 Hall thruster", isp_s: 1800, thrust_n: 0.28, engines: 10, engine_t: 0.0085, dry_t: 1.5,
     note: "Used by the Psyche probe. " + SOLAR, source: "https://en.wikipedia.org/wiki/SPT-140" },
-  { id: "nstar", group: "flown", name: "NSTAR ion engine", isp_s: 3100, thrust_n: 0.092, engines: 10, dry_t: 0.747, design_ratio: 0.57,
+  { id: "nstar", group: "flown", name: "NSTAR ion engine", isp_s: 3100, thrust_n: 0.092, engines: 10, engine_t: 0.0082, engine_note: "from NASA Glenn", dry_t: 0.747, design_ratio: 0.57,
     note: "Used by Dawn. " + SOLAR,
     source: "https://en.wikipedia.org/wiki/NASA_Solar_Technology_Application_Readiness" },
   { id: "nextc", group: "flown", name: "NEXT-C ion engine", isp_s: 4220, thrust_n: 0.235, engines: 10, engine_t: 0.014, dry_t: 0.6,
@@ -35,7 +36,7 @@ export const DRIVES = [
     source: NTRS + "api/citations/20210024276/downloads/NEXT-C_FactSheet_11_1_21_rev4%20(1).pdf" },
   { id: "nerva-xe", group: "tested", name: "NERVA XE-Prime, nuclear thermal", isp_s: 710, thrust_n: 245000, engine_t: 18.1, dry_t: 50,
     note: "Ground tests in 1969.", source: "https://www.nationalacademies.org/read/25977/chapter/4" },
-  { id: "vasimr", group: "tested", name: "VASIMR VX-200, plasma", isp_s: 4900, thrust_n: 5.8, dry_t: 5,
+  { id: "vasimr", group: "tested", name: "VASIMR VX-200, plasma", isp_s: 4900, thrust_n: 5.8, engine_t: 1, engine_note: "estimated from 5 kg per kW, assumed by its makers for a cargo tug", dry_t: 5,
     note: "Needs 200 kW of electricity. The mass of a power plant is up to you to include.",
     source: "https://www.adastrarocket.com/technical-papers-archives/Ben-JPP-2014.pdf" },
   { id: "nerva", group: "proposed", name: "Updated NERVA, nuclear thermal", isp_s: 925, thrust_n: 333600, engine_t: 8.5, dry_t: 100,
@@ -45,16 +46,16 @@ export const DRIVES = [
   { id: "orion", group: "proposed", name: "Orion, nuclear pulse, 10 m", isp_s: 1850, thrust_n: 3500000, engine_t: 90.9, dry_t: 200,
     note: "Thrust is the average over many small bombs.",
     source: "https://www.classe.cornell.edu/~seb/celestia/orion/files/19770085619_1977085619.pdf" },
-  { id: "nswr", group: "proposed", name: "Nuclear salt-water rocket", isp_s: 6730, thrust_n: 13e6, dry_t: 300,
+  { id: "nswr", group: "proposed", name: "Nuclear salt-water rocket", isp_s: 6730, thrust_n: 13e6, engine_t: 33, engine_note: "from an Atomic Rockets list", dry_t: 300,
     note: "Zubrin's version with 20% enriched uranium.", source: "https://en.wikipedia.org/wiki/Nuclear_salt-water_rocket" },
   { id: "dfd", group: "proposed", name: "Direct Fusion Drive, 2 MW", isp_s: 12554, thrust_n: 16.2, engine_t: 2.857, dry_t: 3.92, design_ratio: 0.83,
     note: "From a Pluto orbiter study.", source: "https://w3.pppl.gov/ppst/docs/thomas2017aiaa.pdf" },
-  { id: "discovery2", group: "proposed", name: "Discovery II, fusion", isp_s: 35435, thrust_n: 27800, dry_t: 829, design_ratio: 1.04,
+  { id: "discovery2", group: "proposed", name: "Discovery II, fusion", isp_s: 35435, thrust_n: 27800, engine_t: 357, engine_note: "reactor, nozzle, cooling and power conversion", dry_t: 829, design_ratio: 1.04,
     note: "NASA study of a crewed ship to Jupiter and Saturn.", source: NTRS + "citations/20050160960" },
   { id: "ffre", group: "proposed", name: "Fission-fragment rocket", isp_s: 527000, thrust_n: 43, engine_t: 113.4, dry_t: 296, design_ratio: 0.024,
     note: "NASA-funded study.",
     source: "https://www.nasa.gov/wp-content/uploads/2019/04/niac_2011_phasei_werka_ffre_tagged.pdf" },
-  { id: "ffre-ab", group: "proposed", name: "Fission-fragment with afterburner", isp_s: 32000, thrust_n: 4651, dry_t: 736, design_ratio: 0.47,
+  { id: "ffre-ab", group: "proposed", name: "Fission-fragment with afterburner", isp_s: 32000, thrust_n: 4651, engine_t: 269, engine_note: "the whole propulsion system", dry_t: 736, design_ratio: 0.47,
     note: "The same study, with gas added to the exhaust for more thrust.",
     source: "https://www.nasa.gov/wp-content/uploads/2019/04/niac_2011_phasei_werka_ffre_tagged.pdf" },
   { id: "daedalus1", group: "proposed", name: "Daedalus first stage, fusion pulse", isp_s: 1.08e6, thrust_n: 7.54e6, dry_t: 6670, design_ratio: 6.9,
@@ -88,8 +89,17 @@ export const DRIVES = [
     source: "https://projectrho.com/public_html/rocket/torchships.php" },
 ];
 
-/** What to tell someone who picks this drive: its background, and a ship that suits it. */
-export function aboutDrive(d) {
+const mass = t => t < 1 ? `${+(t * 1000).toPrecision(3)} kg` : `${(+t.toPrecision(3)).toLocaleString("en")} t`;
+
+/** The least payload this many engines leave room for, as they count as payload.  Only a hint. */
+function leastPayload(d, count) {
+  if (!d.engine_t) return "No published engine mass was found, so the minimum payload is unknown.";
+  const n = count >= 1 ? count : 1;
+  return `Minimum payload is roughly ${mass(d.engine_t * n)}, the mass of the ${n > 1 ? `${n} engines` : "engine"} alone${d.engine_note ? ` (${d.engine_note})` : ""}.`;
+}
+
+/** What to tell someone who picks this drive: its background, a ship that suits it and the least it can weigh. */
+export function aboutDrive(d, count) {
   const t = d.dry_t.toLocaleString("en");
-  return `${d.note} ${d.design_ratio ? `Its own ship has a payload of ${t} t and ${d.design_ratio} : 1 propellant.` : `Suits a payload of around ${t} t.`} `;
+  return `${d.note} ${leastPayload(d, count)} ${d.design_ratio ? `Its own ship has a payload of ${t} t and ${d.design_ratio} : 1 propellant.` : `Suits a payload of around ${t} t.`} `;
 }

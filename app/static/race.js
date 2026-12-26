@@ -135,17 +135,19 @@ function drawShips() {
       add(cell, "span", unit);
       box.oninput = () => { s[key] = typed(box); describe(s); changed(600); };
     }
-    const about = add(more, "p", `${GROUPS[driveOf(s).group]}. ${aboutDrive(driveOf(s))}`), link = add(about, "a", "Source");
-    link.href = driveOf(s).source; link.target = "_blank"; link.rel = "noopener";
+    s.about = add(more, "p");
     describe(s);
   }
   $("add-ship").disabled = ships.length >= MOST;
 }
 
 function describe(s) {
-  const problem = shipProblem(s), can = abilities(engine(s));
+  const problem = shipProblem(s), can = abilities(engine(s)), d = driveOf(s), engines = d.engine_t * s.count;
+  s.about.textContent = `${GROUPS[d.group]}. ${aboutDrive(d, s.count)}`;
+  const link = add(s.about, "a", "Source");
+  link.href = d.source; link.target = "_blank"; link.rel = "noopener";
   s.sum.className = problem ? "warn" : "";
-  s.sum.textContent = problem ?? `${num(can.dv)} km/s of delta-v, starts at ${num(can.start, 2)} g, leaves weighing ${num(s.dry_t * (1 + s.ratio))} t`;
+  s.sum.textContent = problem ?? `${num(can.dv)} km/s of delta-v, starts at ${num(can.start, 2)} g, leaves weighing ${num(s.dry_t * (1 + s.ratio))} t${engines >= s.dry_t ? `. The engine${s.count > 1 ? "s weigh" : " weighs"} ${num(engines)} t, as much as the whole payload or more` : ""}`;
 }
 
 // ---- solving ----

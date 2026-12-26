@@ -144,7 +144,7 @@ function showShip(loaded = $("goal").value !== "ratio") {
   note.hidden = $("count-row").hidden = !d;
   if (d) {
     add(note, "b", `${GROUPS[d.group]}.`);
-    note.append(aboutDrive(d));
+    note.append(aboutDrive(d, typed("count")));
     const a = add(note, "a", "Source");
     a.href = d.source; a.target = "_blank"; a.rel = "noopener";
   }
