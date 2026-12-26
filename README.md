@@ -19,6 +19,11 @@ installed.
   second address the server prints.
 - **Windows without WSL:** use the Python version below.
 
+### Web version
+
+`web/` builds the app as plain files that run in the visitor's browser, with no server. That is how it is shared as a
+claude.ai artifact. See [web/README.md](web/README.md).
+
 ### Python version
 
 The solver was first written in Python, and that version stays as the reference. It gives the same
@@ -166,6 +171,7 @@ The page does the search (`app/static/tour-search.js`), so a backend only has to
 |---|---|
 | `backend/` | The solver and server, in Rattle |
 | `app/` | The pages (`static/`), the interface between them and a backend, and the Python server |
+| `web/` | The version without a server, for sharing |
 | `prototype/` | The reference solver, in Python |
 
 The pages reach the solver only through the interface in [app/API.md](app/API.md), so either
