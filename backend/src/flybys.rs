@@ -239,13 +239,13 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
                 return None;
             }
             coasts(on, places[p].body, t, places[p].states[i], goal, &end, limit, latest, &mut legs);
-            legs.retain(|leg| leg.into_speed < limit);
+            legs.retain(|leg| on.end(destination, leg.into_speed) < limit);
         }
         last.push(legs);
     }
     let mut rest = vec![f64::INFINITY; visits.len() + 1];
     for n in (0..visits.len()).rev() {
-        rest[n] = last[n].iter().map(|leg| leg.into_speed).fold(rest[n + 1], f64::min);
+        rest[n] = last[n].iter().map(|leg| on.end(destination, leg.into_speed)).fold(rest[n + 1], f64::min);
     }
 
     let mut labels: Vec<Label> = Vec::new();
@@ -253,24 +253,25 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
     let mut legs: Vec<Leg> = Vec::new();
     let start = Place::new(on, origin, grid.step(origin), window);
     let most = limit - rest[0];
+    let fastest = on.end_speed(origin, most);
     for (&t, &state) in start.dates.iter().zip(&start.states) {
         if on.stop.asked() {
             return None;
         }
         legs.clear();
         for (p, place) in places.iter().enumerate() {
-            coasts(on, origin, t, state, p, place, most, latest, &mut legs);
+            coasts(on, origin, t, state, p, place, fastest, latest, &mut legs);
             if place.body == origin && facts(origin).axis < INNER {
                 let mut speed = CRAWL;
-                while speed < most {
-                    swings(on, t, state, p, place, speed, most - speed, latest, &mut legs);
+                while speed < fastest {
+                    swings(on, t, state, p, place, speed, most - on.end(origin, speed), latest, &mut legs);
                     speed += 400.0;
                 }
             }
         }
         for &leg in &legs {
             waiting[leg.to][leg.date].push(labels.len());
-            labels.push(Label { leg, cost: leg.speed + leg.extra, from: From::Start(t), home: places[leg.to].body == origin, kind: (goal, leg.turns, leg.burn.is_some(), season(on, t)) });
+            labels.push(Label { leg, cost: on.end(origin, leg.speed) + leg.extra, from: From::Start(t), home: places[leg.to].body == origin, kind: (goal, leg.turns, leg.burn.is_some(), season(on, t)) });
         }
     }
 
@@ -318,7 +319,7 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
             }
         }
         for leg in legs.iter().chain(&last[n]) {
-            let after = if leg.to == goal { leg.into_speed } else { leg.extra };
+            let after = if leg.to == goal { on.end(destination, leg.into_speed) } else { leg.extra };
             let bound = if leg.to == goal { limit } else { most };
             let low = low_speed(pull, leg.speed);
             // the best on any route to here, or on each if this is the last leg

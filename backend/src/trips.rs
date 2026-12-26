@@ -115,6 +115,8 @@ struct Least {
     /// Longest time from the date to arrival, s
     within: f64,
     flybys: bool,
+    /// From and to low orbits
+    orbits: bool,
 }
 
 impl Query {
@@ -142,15 +144,18 @@ impl Query {
                 _ => return Err(format!("start_day must be a number of days from 0 to the end of {LAST_DATE}")),
             }
         }
-        let choice = |key: &str| match q.get(key) {
-            None => Ok(true),
+        let choice = |key: &str, usual: bool| match q.get(key) {
+            None => Ok(usual),
             Some(&Value::Bool(b)) => Ok(b),
             _ => Err(format!("{key} must be true or false")),
         };
-        let may_wait = choice("may_wait")?;
+        let may_wait = choice("may_wait", true)?;
         let least = match q.get("within_days") {
             None => None,
-            Some(_) => Some(Least { within: number(q, "within_days", DEADLINES)? * DAY, flybys: choice("flybys")? }),
+            Some(_) => {
+                let within = number(q, "within_days", (DEADLINES.0, LONGEST_FAR / DAY))?.min(if is_star(origin) || is_star(destination) { f64::INFINITY } else { DEADLINES.1 });
+                Some(Least { within: within * DAY, flybys: choice("flybys", true)?, orbits: choice("low_orbits", false)? })
+            }
         };
         let (budget, accel, exhaust) = match q.get("ship") {
             _ if least.is_some() => (0.0, number(q, "accel_g", ACCELERATIONS)? * G0, f64::INFINITY),
@@ -163,7 +168,7 @@ impl Query {
     /// Text that is the same for equal requests only.
     pub fn key(&self) -> String {
         let Task { origin, destination, t0, accel, exhaust, budget, .. } = self.task;
-        let least = self.least.map_or(String::new(), |l| format!(" {} {}", l.within, l.flybys));
+        let least = self.least.map_or(String::new(), |l| format!(" {} {} {}", l.within, l.flybys, l.orbits));
         format!("{origin} {destination} {t0} {accel} {exhaust} {budget} {}{least}", self.may_wait)
     }
 }
@@ -230,6 +235,7 @@ pub fn catalog() -> String {
     range(&mut w, START);
     w.raw("},\"within_days\":");
     range(&mut w, DEADLINES);
+    w.raw(",\"any_days\":").number(LONGEST_FAR / DAY);
     w.raw("},\"sun_min_au\":").number(SUN_MIN);
     w.raw(",\"sun_orbit_au\":").number(SUN_ORBIT).raw(",\"bodies\":");
     let mut order: Vec<&Facts> = BODIES.iter().collect();
@@ -399,14 +405,22 @@ impl Trip {
 pub fn trips(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)) -> Result<(), String> {
     let mut failed = false;
     let task = &query.task;
-    if let Some(Least { within, flybys }) = query.least {
-        least::plan(sky, task, within, flybys, stop, &mut |task, found| {
+    if let Some(Least { within, flybys, orbits }) = query.least {
+        least::plan(sky, task, within, flybys, orbits, stop, &mut |task, found| {
             if stop.asked() {
                 return;
             }
             let trip = match &found {
-                Found::Direct(Direct { full, .. }) => full.as_ref().map(|full| full_thrust(sky, task, full)),
-                Found::Patched { route, plan } => patched(sky, task, stop, route, plan),
+                Found::Direct(Direct { full, .. }) => full.as_ref().map(|full| {
+                    let mut trip = full_thrust(sky, task, full);
+                    let on = Search { orbits, ..search(sky, task, stop) };
+                    let last = trip.events.len() - 1;
+                    for (i, body) in [(0, task.origin), (last, task.destination)] {
+                        trip.events[i].dv = on.end(body, trip.events[i].dv);
+                    }
+                    trip
+                }),
+                Found::Patched { route, plan } => patched(&Search { orbits, ..search(sky, task, stop) }, task, route, plan),
             };
             match trip.and_then(|t| t.line()) {
                 Some(line) => emit(line),
@@ -442,7 +456,7 @@ pub fn trips(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)
         let trip = match &found {
             Found::Direct(Direct { full: Some(full), .. }) => Some(full_thrust(sky, task, full)),
             Found::Direct(Direct { seed, .. }) => Some(estimate(sky, task, seed)),
-            Found::Patched { route, plan } => patched(sky, task, stop, route, plan),
+            Found::Patched { route, plan } => patched(&search(sky, task, stop), task, route, plan),
         };
         match trip.and_then(|t| t.line()) {
             Some(line) => emit(line),
@@ -593,11 +607,14 @@ fn coast(r: Vec3, v: Vec3, time: f64) -> Vec<Point> {
     out
 }
 
+fn search<'a>(sky: &'a Sky, task: &Task, stop: &'a Stop) -> Search<'a> {
+    Search { sky, stop, budget: task.budget, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits: false }
+}
+
 /// Waiting, flyby and mid-course trips: coasting arcs joined by instant burns.
-fn patched(sky: &Sky, task: &Task, stop: &Stop, route: &[usize], plan: &Plan) -> Option<Trip> {
-    let on = Search { sky, stop, budget: task.budget, accel: task.accel, earliest: task.t0, sun_min: task.sun_min };
+fn patched(on: &Search, task: &Task, route: &[usize], plan: &Plan) -> Option<Trip> {
     let mut parts: Vec<Part> = Vec::new();
-    route_cost(&on, route, plan, |p| parts.push(p));
+    route_cost(on, route, plan, |p| parts.push(p));
     let (first, last) = (*parts.first()?, *parts.last()?);
     let day = |t: f64| (t - task.t0) / DAY;
     let mut path = vec![(day(first.t), first.place, first.speed)];

@@ -17,7 +17,7 @@ Errors are `{"error": "message"}` with status 400 for a bad request and 404 for 
  "limits": {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1000000], "accel_g": [0.01, 100000],
             "ship": {"isp_s": [100, 30570322], "thrust_n": [0.001, 1e12], "dry_t": [0.001, 1e9],
                      "propellant_ratio": [0.01, 1000], "start_g": [5e-6, 100000]},
-            "within_days": [30, 109575]},
+            "within_days": [30, 109575], "any_days": 36525000},
  "sun_min_au": 0.1, "sun_orbit_au": 0.1,
  "bodies": [{"id": "mercury", "name": "Mercury", "radius_km": 2439.7,
              "group": "planet", "major": true}]}
@@ -92,7 +92,9 @@ to allow them (default true):
 {"origin": "earth", "destination": "saturn", "date": "2026-12-26", "accel_g": 3, "within_days": 36525, "flybys": true}
 ```
 
-The ship may wait, but has to arrive within that many days of the start. `may_wait` and `ship` don't apply. The trip
+The ship may wait, but has to arrive within that many days of the start. For no deadline, send `limits.any_days`: the
+search then looks 300 years ahead, or all of it for a star. `low_orbits` (default false) counts leaving a low orbit and
+entering one, in the first and last events, in place of starting and ending far outside each body's gravity. `may_wait` and `ship` don't apply. The trip
 with the lowest `dv_used_km_s` is best, and one without flybys comes first if there is one. The Rattle backend has this
 and the Python one doesn't.
 

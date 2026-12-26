@@ -173,6 +173,23 @@ pub fn sun_spot(partner: usize, spot: usize) -> usize {
     SUN + 1 + partner * SPOTS + spot % SPOTS
 }
 
+/// GM of the bodies too light for flybys, m^3/s^2, from the masses Wikipedia quotes.  Sedna's is a guess from its size,
+/// at twice the density of water.
+const LIGHT: [(&str, f64); 12] = [
+    ("vesta", 1.729e10), ("ceres", 6.263e10), ("pallas", 1.363e10), ("psyche", 1.60e9), ("hygiea", 5.50e9), ("orcus", 3.66e10),
+    ("haumea", 2.64e11), ("quaoar", 8.0e10), ("makemake", 1.80e11), ("gonggong", 1.17e11), ("eris", 1.093e12), ("sedna", 7.0e10),
+];
+
+/// A body's pull and the radius of a low orbit around it: the lowest safe flyby, or a fifth of its radius up for small ones.
+/// None for the Sun's orbit and places beyond the planets.
+pub fn low_orbit(body: usize) -> Option<Pull> {
+    let facts = BODIES.get(body)?;
+    if facts.pull.mu > 0.0 {
+        return Some(facts.pull);
+    }
+    LIGHT.iter().find(|(name, _)| *name == facts.name).map(|&(_, mu)| Pull { mu, lowest: 1.2 * facts.radius })
+}
+
 pub fn find(name: &str) -> Option<usize> {
     let distant = || DISTANT.iter().position(|d| d.facts.name == name).map(|i| FAR + i);
     BODIES.iter().position(|b| b.name == name).or_else(distant)

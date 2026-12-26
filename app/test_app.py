@@ -313,6 +313,20 @@ def test_least_dv():
     assert abs(mars - 5.59) < 0.1 and abs(sun - 49.9) < 0.5
     assert saturn < 6 and home < 7 and found[1][0]["via"]
     assert jupiter > 20 and soon > 20
+    # from a low orbit to a low orbit: 3.6 + 2.1 km/s to Mars, and 6.3 to leave for Jupiter
+    def orbits(**kw):
+        return least(within_days=100 * years, flybys=False, low_orbits=True, **kw)[0]
+    t = orbits(destination="mars")
+    assert abs(t["dv_used_km_s"] - 5.7) < 0.15 and abs(t["events"][0]["dv_km_s"] - 3.6) < 0.2, t["events"]
+    assert abs(orbits(destination="jupiter")["events"][0]["dv_km_s"] - 6.3) < 0.3
+    assert abs(orbits(origin="mars", destination="earth")["dv_used_km_s"] - t["dv_used_km_s"]) < 0.1
+    assert orbits(destination="mars", accel_g=0.01)["dv_used_km_s"] > t["dv_used_km_s"] + 1      # little of a slow burn is low down
+    # stars, with the Sun at the other end too
+    if "distant" in get("/api/catalog"):
+        any_days = get("/api/catalog")["limits"]["any_days"]
+        for ends in (dict(origin="sun", destination="alpha-centauri"), dict(origin="alpha-centauri", destination="sun"), dict(destination="alpha-centauri")):
+            ts = least(within_days=any_days, **ends)
+            assert ts and ts[0]["dv_used_km_s"] < 300 and ts[0]["arrive_day"] <= any_days, ends
     # more time never costs more
     dvs = [least(destination="mars", within_days=d, flybys=False)[0]["dv_used_km_s"] for d in (60, 120, 300, 1000, 10000)]
     assert dvs == sorted(dvs, reverse=True), dvs
@@ -332,7 +346,7 @@ def test_bad_requests():
     for bad in (dict(Q, origin="moon"), dict(Q, destination="earth"), dict(Q, date="2026-02-30"),
                 dict(Q, dv_km_s="fast"), dict(Q, accel_g=0), dict(Q, dv_km_s=1.1e6), dict(Q, accel_g=1.1e5), dict(Q, may_wait="no"), [],
                 dict(Q, start_day=-1), dict(Q, start_day="1"), dict(Q, date="2130-12-31", start_day=1.5), dict(Q, date="1800-01-01"),
-                *([dict(Q, within_days=0), dict(Q, within_days=1e6), dict(Q, within_days=99, flybys=1)] if "within_days" in get("/api/catalog")["limits"] else []),
+                *([dict(Q, within_days=0), dict(Q, within_days=1e8), dict(Q, within_days=99, flybys=1), dict(Q, within_days=99, low_orbits="yes")] if "within_days" in get("/api/catalog")["limits"] else []),
                 ship(900, 1e5, 100, 0), ship(4e7, 1e5, 100, 1), ship(900, 1e-3, 1e6, 1), ship(3e7, 1e9, 1, 1000)):
         try:
             solve(bad)

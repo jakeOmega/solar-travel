@@ -43,8 +43,11 @@ fn unpack(on: &Search, z: &[f64], arrive: f64, like: &mut Plan) {
 /// The cost of a trip with its corners rounded off by `soft` m/s.
 fn smooth_cost(on: &Search, route: &[usize], plan: &Plan, soft: f64) -> f64 {
     let round = |x2: f64| (x2 + soft * soft).sqrt() - soft;
-    price(on, route, plan, |_, a: Vec3, b: Vec3, bend: Option<&Bend>| match bend {
-        None => round((b - a).dot(b - a)),
+    price(on, route, plan, |part, a: Vec3, b: Vec3, bend: Option<&Bend>| match bend {
+        None => {
+            let change = round((b - a).dot(b - a));
+            part.body.map_or(change, |body| on.end(body, change))
+        }
         Some(bend) => {
             let (na, nb) = (a.norm(), b.norm());
             let slow = na.min(nb);
