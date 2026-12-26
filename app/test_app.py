@@ -357,6 +357,15 @@ def test_least_dv():
     assert least(destination="neptune", within_days=30, accel_g=0.01) == []
 
 
+def test_more_never_later():
+    if get("/api/catalog").get("solver") != "rattle":
+        return
+    # the direct way there is the long way round, so an extra burn near the Sun beats it on any of these budgets
+    days = [solve(dict(origin="venus", destination="vesta", date="2026-12-26", dv_km_s=dv, accel_g=18.5, may_wait=False))[0]["arrive_day"]
+            for dv in (44, 48, 70, 100)]
+    assert days == sorted(days, reverse=True) and days[0] < 210, days
+
+
 def test_start_day():
     whole = solve(dict(Q, date="2027-01-03", dv_km_s=100))
     assert solve(dict(Q, date="2026-12-24", start_day=10, dv_km_s=100)) == whole

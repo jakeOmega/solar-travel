@@ -138,8 +138,11 @@ fn others(
     if horizon < 30.0 * DAY || burning > 0.1 * horizon {
         return;
     }
-    if extra_burn {
-        if let Some(plan) = midcourse(&on, origin, destination, horizon, wait) {
+    // Unless the direct trip shows that an extra burn would improve it, only a wholly different way is of use, such as one
+    // past the Sun when the bodies lie badly.  That should save a good deal of time.
+    let most = if extra_burn { horizon } else { 0.95 / 1.02 * horizon };
+    if most > 30.0 * DAY {
+        if let Some(plan) = midcourse(&on, origin, destination, most, wait) {
             horizon = horizon.min(1.02 * (plan.arrive() - t0));
             if worth_it(&[origin, destination], &plan) {
                 let ends = ends(&[origin, destination], &plan);
