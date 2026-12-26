@@ -13,7 +13,7 @@ pub enum Found {
 }
 
 /// Time between repeats of the two bodies' relative position, s.
-fn synodic(a: usize, b: usize) -> f64 {
+pub fn synodic(a: usize, b: usize) -> f64 {
     let rate = (facts(a).axis.powf(-1.5) - facts(b).axis.powf(-1.5)).abs();
     YEAR / rate.max(1e-3)
 }
@@ -102,7 +102,7 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop:
     if horizon < 30.0 * DAY || burning > 0.1 * horizon {
         return;
     }
-    let on = Search { sky, stop, budget, accel, earliest: t0, sun_min };
+    let on = Search { sky, stop, budget, accel, earliest: t0, sun_min, orbits: false };
     if extra_burn {
         if let Some(plan) = midcourse(&on, origin, destination, horizon, wait) {
             horizon = horizon.min(1.02 * (plan.arrive() - t0));

@@ -3,7 +3,7 @@
 //! The method is the one in prototype/assist.py: impulsive patched conics.  A route is a list of
 //! bodies with a date at each.  This file prices routes and searches the ones without flybys; flybys.rs
 //! searches the rest and polish.rs refines them.
-use crate::bodies::{facts, Pull, Sky, AU, DAY, MU_SUN};
+use crate::bodies::{facts, low_orbit, Pull, Sky, AU, DAY, MU_SUN};
 use crate::lambert::{closest, lambert, lambert_turns, min_sun_distance, Turns, POLE};
 use crate::stop::Stop;
 use crate::vector::{geomspace, linspace, vec3, Vec3};
@@ -13,8 +13,37 @@ impl Search<'_> {
     /// far from that body, and falling back to burn deep in its gravity would get round that.  So would slowing down
     /// deep in the gravity of the body it is going to, ahead of arriving.
     pub fn pull_accel(&self, home: bool) -> f64 {
-        if home { 0.0 } else { self.accel }
+        if home && !self.orbits { 0.0 } else { self.accel }
     }
+
+    /// Delta-v to leave a body at `speed` relative to it, or to stop there: from far outside its gravity, or from a low orbit.
+    ///
+    /// From an orbit, the ship first works up to escape speed, in several passes if it is weak.  The rest of the burn
+    /// counts for more while the ship is still deep down, as in `bend`.
+    pub fn end(&self, body: usize, speed: f64) -> f64 {
+        let Some((away, escape, most)) = self.climb(body) else { return speed };
+        let change = (speed * speed + away * away).sqrt() - away;
+        if change <= most { escape + change } else { escape + most + speed - far_speed(away, most) }
+    }
+
+    /// The speed that `end` gives this cost, or 0 if it is too little to get away.
+    pub fn end_speed(&self, body: usize, cost: f64) -> f64 {
+        let Some((away, escape, most)) = self.climb(body) else { return cost.max(0.0) };
+        let left = (cost - escape).max(0.0);
+        if left <= most { far_speed(away, left) } else { far_speed(away, most) + left - most }
+    }
+
+    /// If trips start and end in low orbits: escape speed there, delta-v up to it, and how much more fits in while deep down.
+    fn climb(&self, body: usize) -> Option<(f64, f64, f64)> {
+        let Pull { mu, lowest } = low_orbit(body).filter(|_| self.orbits)?;
+        let away = (2.0 * mu / lowest).sqrt();
+        Some((away, away * (1.0 - std::f64::consts::FRAC_1_SQRT_2), self.accel * 2.0 * lowest / away))
+    }
+}
+
+/// Speed far away after passing escape speed by this much.
+fn far_speed(away: f64, extra: f64) -> f64 {
+    (extra * (extra + 2.0 * away)).sqrt()
 }
 
 /// The cost of a trip that can't be flown.
@@ -77,6 +106,8 @@ pub struct Search<'a> {
     pub earliest: f64,
     /// Keep-out distance from the Sun, AU
     pub sun_min: f64,
+    /// Trips start and end in low orbits, not outside each body's gravity.
+    pub orbits: bool,
 }
 
 /// A flyby whose size of burn and turn beyond the planet's reach are still apart.
@@ -165,7 +196,7 @@ pub fn route_cost(on: &Search, route: &[usize], plan: &Plan, mut keep: impl FnMu
         let mut part = part;
         part.dv = match bend {
             Some(bend) => flyby_cost(a, a.norm(), b, b.norm(), bend),
-            None => (b - a).norm(),
+            None => part.body.map_or((b - a).norm(), |body| on.end(body, (b - a).norm())),
         };
         keep(part);
         part.dv

@@ -15,7 +15,8 @@
   <label>Distances show
     <select id="by">
       <option value="time">Travel time, for a delta-v budget</option>
-      <option value="dv">Least delta-v, by a deadline</option>
+      <option value="dv">Minimum delta-v</option>
+      <option value="deadline">Minimum delta-v, by a deadline</option>
     </select></label>
   <label>Date <input type="date" id="date" required></label>
   <div class="slider by-time">
@@ -24,7 +25,7 @@
     <input type="range" id="dv-slide" aria-label="Delta-v budget, logarithmic">
     <div class="ends" aria-hidden="true"></div>
   </div>
-  <div class="slider by-dv">
+  <div class="slider by-deadline">
     <label for="within">Arrive within</label>
     <span class="number"><input id="within" inputmode="decimal" autocomplete="off"> years</span>
     <input type="range" id="within-slide" aria-label="Years from the date to arrival at most, logarithmic">
@@ -38,6 +39,7 @@
   </div>
   <label class="check by-time"><input type="checkbox" id="may-wait"> Wait at the origin if that arrives sooner</label>
   <label class="check by-dv"><input type="checkbox" id="flybys"> Fly by planets if that saves delta-v</label>
+  <label class="check by-dv"><input type="checkbox" id="low-orbits"> Count leaving and entering low orbits</label>
   <div>
     <p id="status" role="status"></p>
     <progress id="progress" max="1" value="0" aria-label="Trips solved" hidden></progress>

@@ -11,13 +11,13 @@ const YEAR = 365.25;
 /** Boxes with a slider: the solver's name for each, its size in the solver's units, and what to call it. */
 const FIELDS = {
   dv: { key: "dv_km_s", per: 1, name: "Delta-v", by: "time", start: 100 },
-  within: { key: "within_days", per: YEAR, name: "Years to arrive", by: "dv", start: 100 * YEAR },
+  within: { key: "within_days", per: YEAR, name: "Years to arrive", by: "deadline", start: 100 * YEAR },
   accel: { key: "accel_g", per: 1, name: "Acceleration", start: 3 },
 };
 const PARALLEL = Math.min(5, navigator.hardwareConcurrency || 4);   // browsers allow 6 connections per server
 const INNER = ["sun", "mercury", "venus", "earth", "mars"];
 
-let by = "time";                             // what distances show: "time" or "dv"
+let by = "time";                             // what distances show: "time", "dv", or "deadline" for delta-v by one
 let catalog, names, everyone, ids = [];      // everyone: all bodies on offer, outward; ids: those on the map
 let query, sky, trips = new Map(), drawn = null, center = "earth", request = null;
 const view = { x: 0, y: 0, scale: 1 };      // days at the middle, pixels per day
@@ -30,7 +30,7 @@ const key = (a, b) => a + ">" + b;
 // ---- inputs ----
 
 function readForm() {
-  const q = { date: $("date").value, ...(by === "dv" ? { flybys: $("flybys").checked } : { may_wait: $("may-wait").checked }) };
+  const q = { date: $("date").value, ...(isDv() ? { flybys: $("flybys").checked, low_orbits: $("low-orbits").checked } : { may_wait: $("may-wait").checked }) };
   for (const [id, f] of fields()) {
     const v = parseFloat($(id).value.replace(/,/g, "")), [lo, hi] = limits(f);
     // the ends of the range are shown rounded
@@ -39,6 +39,7 @@ function readForm() {
     if (bad) return { problem: `${f.name} must be from ${num(lo)} to ${num(hi)}.` };
     q[f.key] = Math.min(hi, Math.max(lo, v)) * f.per;
   }
+  if (by === "dv") q.within_days = catalog.limits.any_days;
   const [from, to] = catalog.limits.date;
   if (!q.date || q.date < from || q.date > to) return { problem: `Pick a date from ${from.slice(0, 4)} to ${to.slice(0, 4)}.` };
   return { q };
@@ -50,11 +51,13 @@ const limits = f => catalog.limits[f.key].map(x => x / f.per);
 
 function setBy(kind) {
   by = document.body.dataset.by = $("by").value = kind;
-  const dv = by === "dv";
-  document.title = $("title").textContent = dv ? "Solar System map by least delta-v" : "Solar System travel-time map";
+  const dv = isDv();
+  document.title = $("title").textContent = dv ? "Solar System map by minimum delta-v" : "Solar System travel-time map";
   $("cost-plain").textContent = `Smallest squared error in ${dv ? "km/s" : "time"}`;
-  $("jump-text").textContent = `${dv ? "Least delta-v" : "Travel time"} just jumped`;
+  $("jump-text").textContent = `${dv ? "Minimum delta-v" : "Travel time"} just jumped`;
 }
+
+const isDv = () => by !== "time";
 
 const picked = () => everyone.filter(id => $("show-" + id).checked);
 
@@ -75,10 +78,10 @@ function changed(delay = 0) {
 }
 
 function address() {
-  const { date, dv_km_s, accel_g, may_wait } = query;
-  history.replaceState(null, "", "#" + new URLSearchParams({ ...(by === "dv" && { by }), ...query, count: $("count").value, cost: $("cost").value, center, bodies: ids.join(),
+  const { date, dv_km_s, accel_g, may_wait } = query, { within_days, ...rest } = query;
+  history.replaceState(null, "", "#" + new URLSearchParams({ ...(isDv() && { by }), ...(by === "dv" ? rest : query), count: $("count").value, cost: $("cost").value, center, bodies: ids.join(),
     span: $("span").value, every: $("every").value }));
-  $("to-planner").href = "./#" + new URLSearchParams(by === "dv" ? { date, accel_g } : { date, dv_km_s, accel_g, may_wait });
+  $("to-planner").href = "./#" + new URLSearchParams(isDv() ? { date, accel_g } : { date, dv_km_s, accel_g, may_wait });
 }
 
 // ---- solving ----
@@ -95,9 +98,9 @@ async function solvePair(q, origin, destination, signal) {
   return { trip: best, error };
 }
 /** What the solver was asked to make small */
-const rank = t => by === "dv" ? t.dv_used_km_s : t.arrive_day;
+const rank = t => isDv() ? t.dv_used_km_s : t.arrive_day;
 
-const same = (a, b) => ["date", "dv_km_s", "accel_g", "may_wait", "within_days", "flybys"].every(k => a[k] === b[k]);
+const same = (a, b) => ["date", "dv_km_s", "accel_g", "may_wait", "within_days", "flybys", "low_orbits"].every(k => a[k] === b[k]);
 
 async function solveAll(q) {
   request?.abort();
@@ -173,8 +176,8 @@ async function solveAll(q) {
 // ---- times, or delta-v ----
 
 /** What a trip counts as on the map: days or km/s */
-const sizeOf = t => by === "dv" ? t.dv_used_km_s : t.arrive_day - ($("count").value === "underway" ? t.depart_day : 0);
-const say = x => by === "dv" ? `${num(x)} km/s` : duration(x);
+const sizeOf = t => isDv() ? t.dv_used_km_s : t.arrive_day - ($("count").value === "underway" ? t.depart_day : 0);
+const say = x => isDv() ? `${num(x)} km/s` : duration(x);
 /** The size of the trip from a to b, or null when none was found. */
 function oneWay(a, b, from = trips) {
   const t = from.get(key(a, b))?.trip;
@@ -275,7 +278,7 @@ function zoom(factor, x, y) {
 }
 
 function ringStep(reach) {   // a round size giving a few rings
-  if (by === "dv") {
+  if (isDv()) {
     const raw = reach / 7, ten = 10 ** Math.floor(Math.log10(raw));
     return [1, 2, 5, 10].map(k => k * ten).find(k => k >= raw);
   }
@@ -286,7 +289,7 @@ function ringStep(reach) {   // a round size giving a few rings
   return [1, 2, 5, 10].map(k => k * ten).find(k => k >= raw) * unit;
 }
 
-const ringLabel = (days, step) => by === "dv" ? say(+days.toPrecision(6)) : step < 365 ? duration(days) : `${num(days / 365.25)} year${days < 366 ? "" : "s"}`;
+const ringLabel = (days, step) => isDv() ? say(+days.toPrecision(6)) : step < 365 ? duration(days) : `${num(days / 365.25)} year${days < 366 ? "" : "s"}`;
 
 function draw() {
   const svg = $("plane"), focus = document.activeElement?.dataset?.id, [w, h] = size();
@@ -428,7 +431,7 @@ function readout(id) {
   const there = oneWay(center, id), back = oneWay(id, center);
   add(box, "div", `There ${there == null ? "not possible" : say(there)}, back ${back == null ? "not possible" : say(back)}`);
   add(box, "div", `Drawn at ${say(p.d)}`);
-  if (by === "dv") for (const [word, a, b] of [["There", center, id], ["Back", id, center]]) {
+  if (isDv()) for (const [word, a, b] of [["There", center, id], ["Back", id, center]]) {
     const t = trips.get(key(a, b))?.trip;
     if (t) add(box, "div", `${word}: ${route(t).replace(/^[A-Z]/, c => c.toLowerCase())}`);
   }
@@ -443,7 +446,7 @@ function results() {
   for (const id of ["answer", "from", "notes"]) $(id).replaceChildren();
   if (!drawn) {
     add($("answer"), "p", "No trips found", "big");
-    add($("answer"), "p", by === "dv" ? "No ship with this acceleration arrives in time. Allow more years or more acceleration."
+    add($("answer"), "p", isDv() ? "No trips were found. Allow more years or more acceleration."
       : `No two bodies can be linked on ${num(query.dv_km_s)} km/s. Try a larger budget.`, "how");
     return;
   }
@@ -455,18 +458,18 @@ function results() {
   const farthest = drawn.pairs.reduce((a, b) => (Math.abs(b.d - b.t) > Math.abs(a.d - a.t) ? b : a));
   const name = p => `${names[p.a]} and ${names[p.b]}`;
   add($("answer"), "p", percent(typical), "big");
-  add($("answer"), "p", `Typical error: half of the ${drawn.pairs.length} pairs are drawn closer to their true ${by === "dv" ? "delta-v" : "time"} than this.`
+  add($("answer"), "p", `Typical error: half of the ${drawn.pairs.length} pairs are drawn closer to their true ${isDv() ? "delta-v" : "time"} than this.`
     + (!complete ? " Provisional, using one direction for some pairs." : solved.some(r => r.rough) ? " Provisional, without flybys." : ""), "how");
   const dl = add($("answer"), "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
   row("Root mean square error", say(drawn.rms));
   row("Largest error in percent", percent(off(worst)));
   row(name(worst), "");
-  row(`Largest error in ${by === "dv" ? "km/s" : "time"}`, say(Math.abs(farthest.d - farthest.t)));
+  row(`Largest error in ${isDv() ? "km/s" : "time"}`, say(Math.abs(farthest.d - farthest.t)));
   row(name(farthest), "");
 
   add($("from"), "h2", `From ${names[center]}`);
   const t = add($("from"), "table"), head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
-  for (const h of ["", by === "dv" ? "Mean" : "Mean time", "Drawn at", "Error"]) add(head, "th", h);
+  for (const h of ["", isDv() ? "Mean" : "Mean time", "Drawn at", "Error"]) add(head, "th", h);
   for (const id of ids) {
     if (id === center) continue;
     const p = drawn.pairs.find(p => (p.a === center && p.b === id) || (p.b === center && p.a === id));
@@ -486,16 +489,19 @@ function results() {
   if (sun) note(`Trips passing inside the ${catalog.sun_min_au} AU limit around the Sun: ${sun} of ${total}. The solver could not bend them further out.`, true);
   if (rough) note(`Times that are only estimates, because the precise solve failed: ${rough} of ${total}.`, true);
   if (all.some(t => t.model === "impulsive")) note("Trips that wait, fly by a planet or burn on the way are the best the search found. They may not be the best possible.");
-  if (by === "dv") {
-    note(`Every trip has to arrive within ${num(query.within_days / YEAR)} years of the date, and may wait before it leaves.`
+  if (isDv()) {
+    note((by === "dv" ? "Trips may take as long as they like, and wait before they leave. The search looks 300 years ahead, or 100,000 for stars."
+      : `Every trip has to arrive within ${num(query.within_days / YEAR)} years of the date, and may wait before it leaves.`)
       + (query.flybys && query.within_days > 40 * YEAR ? " The search for flybys starts from routes that fit in 40 years." : ""));
-    note("Trips start and end outside each planet's gravity well, so launching from the ground or an orbit, and stopping in one, costs extra.");
+    note(query.low_orbits ? `Trips start and end in low orbits, some 200 to 300 km up at the rocky planets and just above the clouds at the giants, but outside the main rings at Saturn. Small bodies count too, going by their estimated masses. ${drawn.at.sun ? "At the Sun it is the same orbit as before. " : ""}Taking off, landing and turning into the orbit's plane cost extra.`
+      : "Trips start and end moving along with each body but far outside its gravity, so getting there from an orbit or the ground costs extra. The low orbit checkbox counts the orbit part.");
   }
-  const slow = by === "dv" ? 0 : all.filter(t => t.arrive_day > 15 * YEAR).length;
+  if (isDv() && ids.some(id => isDistant(id) && id !== "lens-focus")) note("Delta-v to and from stars is rough. Trips that slow are not always solved, so a cheaper one may exist.", true);
+  const slow = isDv() ? 0 : all.filter(t => t.arrive_day > 15 * YEAR).length;
   const starry = ids.some(id => isDistant(id) && id !== "lens-focus");
   if (starry) note("Stars are so far away that they push everything else together. Zoom in on a group, or fit errors in percent to give short trips their due.");
   if (slow && !starry) note(`Trips arriving more than 15 years after the date: ${slow} of ${total}. The search for flybys stops there, so faster ones may exist.`, true);
-  if (drawn.at.sun) note(`A ship can't stop at the Sun, so its distance is ${by === "dv" ? "for a trip" : "the time"} to or from a circular orbit ${catalog.sun_orbit_au} AU out, joined wherever suits the trip best.`);
+  if (drawn.at.sun) note(`A ship can't stop at the Sun, so its distance is ${isDv() ? "for a trip" : "the time"} to or from a circular orbit ${catalog.sun_orbit_au} AU out, joined wherever suits the trip best.`);
   const uneven = drawn.pairs.map(({ a, b }) => [a, b, oneWay(a, b), oneWay(b, a)]).filter(r => r[2] != null && r[3] != null)
     .sort((r, s) => Math.abs(Math.log(s[2] / s[3])) - Math.abs(Math.log(r[2] / r[3])))[0];
   note("A map distance is the same both ways, so it aims for the mean of the two directions."
@@ -511,8 +517,8 @@ function table() {
   const t = $("table");
   t.replaceChildren();
   const known = ids.flatMap(a => ids.map(b => a === b ? null : oneWay(a, b))).filter(x => x != null);
-  const top = Math.max(0, ...known), [unit, per] = by === "dv" ? ["km/s", 1] : top < 0.5 ? ["minutes", 1 / 1440] : top < 2 ? ["hours", 1 / 24] : top < 3000 ? ["days", 1] : ["years", 365.25];
-  $("table-title").textContent = `${by === "dv" ? "Least delta-v" : "Travel times"} in ${unit}, from each row to each column`;
+  const top = Math.max(0, ...known), [unit, per] = isDv() ? ["km/s", 1] : top < 0.5 ? ["minutes", 1 / 1440] : top < 2 ? ["hours", 1 / 24] : top < 3000 ? ["days", 1] : ["years", 365.25];
+  $("table-title").textContent = `${isDv() ? "Minimum delta-v" : "Travel times"} in ${unit}, from each row to each column`;
   const head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
   add(head, "td");
   for (const b of ids) add(head, "th", names[b], b === center ? "center" : "").scope = "col";
@@ -522,7 +528,7 @@ function table() {
     for (const b of ids) {
       const v = a === b ? null : oneWay(a, b);
       if (v == null) { add(tr, "td", a === b ? "" : trips.has(key(a, b)) ? "none" : "…", "none"); continue; }
-      if (by === "dv") {
+      if (isDv()) {
         const cell = add(add(tr, "td"), "button", num(v / per));
         cell.type = "button";
         cell.title = route(trips.get(key(a, b)).trip);
@@ -565,7 +571,7 @@ function listen() {
     showAll();
     changed();
   });
-  for (const id of ["date", "may-wait", "flybys"]) $(id).addEventListener("change", () => changed());
+  for (const id of ["date", "may-wait", "flybys", "low-orbits"]) $(id).addEventListener("change", () => changed());
   for (const id of ["count", "cost"]) $(id).addEventListener("change", recount);
   for (const id of Object.keys(FIELDS)) {
     const slide = $(id + "-slide");
@@ -615,9 +621,11 @@ function listen() {
 
 function fromAddress() {
   const now = new Date(), pad = n => String(n).padStart(2, "0"), p = new URLSearchParams(location.hash.slice(1));
-  const q = { may_wait: p.get("may_wait") !== "false", flybys: p.get("flybys") !== "false",
+  const q = { may_wait: p.get("may_wait") !== "false", flybys: p.get("flybys") !== "false", low_orbits: p.get("low_orbits") === "true",
     date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}` };
-  setBy(p.get("by") === "dv" && catalog.limits.within_days ? "dv" : "time");
+  // links from before there was a choice without a deadline have by=dv and the days
+  const dv = catalog.limits.within_days && ["dv", "deadline"].includes(p.get("by"));
+  setBy(!dv ? "time" : p.get("by") === "deadline" || p.get("within_days") ? "deadline" : "dv");
   if (/^\d{4}-\d\d-\d\d$/.test(p.get("date"))) q.date = p.get("date");
   for (const id of ["count", "cost"]) if ([...$(id).options].some(o => o.value === p.get(id))) $(id).value = p.get(id);
   const chosen = p.get("bodies")?.split(",").filter(id => names[id]);
@@ -627,6 +635,7 @@ function fromAddress() {
   $("date").value = q.date;
   $("may-wait").checked = q.may_wait;
   $("flybys").checked = q.flybys;
+  $("low-orbits").checked = q.low_orbits;
   for (const [id, { key, per, start }] of Object.entries(FIELDS)) {
     const v = (+p.get(key) > 0 ? +p.get(key) : start) / per;
     $(id).value = num(v); $(id + "-slide").value = Math.log10(v);
@@ -656,7 +665,7 @@ try {
     names, last: catalog.limits.date[1], parallel: PARALLEL, place, solve: solvePair, show: showFilm, close: closeFilm,
     now: () => query && !request ? { q: query, ids, cost: $("cost").value, size: sizeOf } : null,
     aim: from => (a, b) => target(a, b, from),
-    saved: address, say, what: () => by === "dv" ? "least delta-v" : "travel time",
+    saved: address, say, what: () => isDv() ? "minimum delta-v" : "travel time",
   });
   listen();
   changed();

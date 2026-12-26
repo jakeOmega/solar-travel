@@ -17,7 +17,7 @@
 #plane .body.center text { font-weight: 650; }
 #plane .body:focus-visible .hit { stroke: var(--coast); stroke-width: 2; }
 #plane .hit { fill: transparent; }
-body[data-by=dv] .by-time, body[data-by=time] .by-dv { display: none !important; }
+body:not([data-by=time]) .by-time, body[data-by=time] .by-dv, body:not([data-by=deadline]) .by-deadline { display: none !important; }
 #table td button { display: block; width: 100%; min-height: 0; padding: 3px 7px; border: 0; border-radius: 0; background: none; text-align: right; }
 #table td button:hover { background: var(--press); }
 #mapbox.stale #plane, #tablebox.stale { opacity: .4; }
