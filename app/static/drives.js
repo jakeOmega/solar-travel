@@ -1,15 +1,22 @@
-// Published figures for real and proposed drives, in vacuum and at full power.
+// Figures for real, proposed and fictional drives, in vacuum and at full power.
 //
 // isp_s: specific impulse, s.  thrust_n: thrust of one engine, N.
 // engine_t: mass of one engine, t, where the source gives it.
 // engines: how many to start with, where one alone is too weak for a quick trip; otherwise 1.
-// dry_t: ship mass without propellant to start from, t.  It is the source's own ship where
+// dry_t: a ship mass without propellant that suits it, t.  It is the source's own ship where
 // design_ratio (propellant to everything else on that ship) is given, else a round number.
+// Picking a drive never fills these two in.  The pages only mention them, through `aboutDrive`.
+//
+// The notes on fictional drives say which figures the story gives and which are estimates.
 
 const NTRS = "https://ntrs.nasa.gov/";
 const SOLAR = "One alone is very weak, so this starts with ten. Solar powered: real thrust drops far from the Sun, but the planner keeps it constant.";
 
-export const GROUPS = { flown: "Flown in space", tested: "Tested on the ground", proposed: "Only proposed" };
+export const GROUPS = { flown: "Flown in space", tested: "Tested on the ground", proposed: "Only proposed", fiction: "Science fiction" };
+
+// Specific impulse of light, s: the most any exhaust can have.  The form shows six digits, so no more here.
+const LIGHT = 30570300;
+const TERRA_INVICTA = "https://wiki.hoodedhorse.com/Terra_Invicta/Drive_List";
 
 export const DRIVES = [
   { id: "rl10b2", group: "flown", name: "RL10B-2, hydrogen-oxygen", isp_s: 465.5, thrust_n: 110100, engine_t: 0.301, dry_t: 10,
@@ -21,7 +28,7 @@ export const DRIVES = [
   { id: "spt140", group: "flown", name: "SPT-140 Hall thruster", isp_s: 1800, thrust_n: 0.28, engines: 10, engine_t: 0.0085, dry_t: 1.5,
     note: "Used by the Psyche probe. " + SOLAR, source: "https://en.wikipedia.org/wiki/SPT-140" },
   { id: "nstar", group: "flown", name: "NSTAR ion engine", isp_s: 3100, thrust_n: 0.092, engines: 10, dry_t: 0.747, design_ratio: 0.57,
-    note: "Used by Dawn, whose dry mass is filled in. " + SOLAR,
+    note: "Used by Dawn. " + SOLAR,
     source: "https://en.wikipedia.org/wiki/NASA_Solar_Technology_Application_Readiness" },
   { id: "nextc", group: "flown", name: "NEXT-C ion engine", isp_s: 4220, thrust_n: 0.235, engines: 10, engine_t: 0.014, dry_t: 0.6,
     note: "Flown on DART. " + SOLAR,
@@ -41,17 +48,48 @@ export const DRIVES = [
   { id: "nswr", group: "proposed", name: "Nuclear salt-water rocket", isp_s: 6730, thrust_n: 13e6, dry_t: 300,
     note: "Zubrin's version with 20% enriched uranium.", source: "https://en.wikipedia.org/wiki/Nuclear_salt-water_rocket" },
   { id: "dfd", group: "proposed", name: "Direct Fusion Drive, 2 MW", isp_s: 12554, thrust_n: 16.2, engine_t: 2.857, dry_t: 3.92, design_ratio: 0.83,
-    note: "From a Pluto orbiter study, whose dry mass is filled in.", source: "https://w3.pppl.gov/ppst/docs/thomas2017aiaa.pdf" },
+    note: "From a Pluto orbiter study.", source: "https://w3.pppl.gov/ppst/docs/thomas2017aiaa.pdf" },
   { id: "discovery2", group: "proposed", name: "Discovery II, fusion", isp_s: 35435, thrust_n: 27800, dry_t: 829, design_ratio: 1.04,
-    note: "NASA study of a crewed ship to Jupiter and Saturn, whose dry mass is filled in.", source: NTRS + "citations/20050160960" },
+    note: "NASA study of a crewed ship to Jupiter and Saturn.", source: NTRS + "citations/20050160960" },
   { id: "ffre", group: "proposed", name: "Fission-fragment rocket", isp_s: 527000, thrust_n: 43, engine_t: 113.4, dry_t: 296, design_ratio: 0.024,
-    note: "NASA-funded study, whose dry mass is filled in.",
+    note: "NASA-funded study.",
     source: "https://www.nasa.gov/wp-content/uploads/2019/04/niac_2011_phasei_werka_ffre_tagged.pdf" },
   { id: "ffre-ab", group: "proposed", name: "Fission-fragment with afterburner", isp_s: 32000, thrust_n: 4651, dry_t: 736, design_ratio: 0.47,
     note: "The same study, with gas added to the exhaust for more thrust.",
     source: "https://www.nasa.gov/wp-content/uploads/2019/04/niac_2011_phasei_werka_ffre_tagged.pdf" },
   { id: "daedalus1", group: "proposed", name: "Daedalus first stage, fusion pulse", isp_s: 1.08e6, thrust_n: 7.54e6, dry_t: 6670, design_ratio: 6.9,
-    note: "Star probe study. The mass filled in includes the loaded second stage.", source: "https://en.wikipedia.org/wiki/Project_Daedalus" },
+    note: "Star probe study. Its payload includes the loaded second stage.", source: "https://en.wikipedia.org/wiki/Project_Daedalus" },
   { id: "daedalus2", group: "proposed", name: "Daedalus second stage, fusion pulse", isp_s: 939000, thrust_n: 663000, dry_t: 980, design_ratio: 4.1,
-    note: "Star probe study, whose dry mass is filled in.", source: "https://en.wikipedia.org/wiki/Project_Daedalus" },
+    note: "Star probe study.", source: "https://en.wikipedia.org/wiki/Project_Daedalus" },
+
+  { id: "hermes", group: "fiction", name: "Hermes, The Martian", isp_s: 5000, thrust_n: 472, dry_t: 110, design_ratio: 1.15,
+    note: "Nuclear-powered plasma engines. The novel gives an acceleration of 2 mm/s\u00b2. The rest is from a NASA check of its route, which assumed the specific impulse and the ship's mass. Thrust is worked out from those for a full ship.",
+    source: "https://ntrs.nasa.gov/api/citations/20150019662/downloads/20150019662.pdf" },
+  { id: "absyrtis", group: "fiction", name: "Absyrtis, Contraband Rocket", isp_s: 2680, thrust_n: 24.6e6, dry_t: 337, design_ratio: 2,
+    note: "Nuclear-catalyst rocket from the 1956 novel by Lee Correy, the pen name of rocket engineer G. Harry Stine. Its propellant is invented. Figures as listed by Atomic Rockets.",
+    source: "https://www.projectrho.com/public_html/rocket/realdesigns.php" },
+  { id: "firestar", group: "fiction", name: "Firestar Fission Lantern, Terra Invicta", isp_s: 5100, thrust_n: 5e6, dry_t: 300,
+    note: "Nuclear thermal engine. Both figures are from the game.", source: TERRA_INVICTA },
+  { id: "protium", group: "fiction", name: "Protium Converter Torch, Terra Invicta", isp_s: 1.046e6, thrust_n: 9.76e6, dry_t: 1000,
+    note: "Fusion of ordinary hydrogen. Both figures are from the game.", source: TERRA_INVICTA },
+  { id: "pion", group: "fiction", name: "Pion Torch, Terra Invicta", isp_s: 1.501e6, thrust_n: 1e7, dry_t: 1000,
+    note: "Antimatter engine. Both figures are from the game.", source: TERRA_INVICTA },
+  { id: "epstein", group: "fiction", name: "Epstein drive, The Expanse", isp_s: 1.93e6, thrust_n: 6.37e6, dry_t: 250, design_ratio: 0.123,
+    note: "Fusion drive. The story gives no thrust or specific impulse. These are the ToughSF blog's estimates for the Rocinante cruising. Its hard burns push several times harder by adding water, on less specific impulse.",
+    source: "https://toughsf.blogspot.com/2019/10/the-expanses-epstein-drive.html" },
+  { id: "antares", group: "fiction", name: "Photon drive, Antares Dawn", isp_s: LIGHT, thrust_n: 1.57e6, dry_t: 100,
+    note: "Exhaust of pure light. Thrust in high gear for the novel's battlecruiser Discovery, as listed by Atomic Rockets.",
+    source: "https://www.projectrho.com/public_html/rocket/realdesigns.php" },
+  { id: "spin", group: "fiction", name: "Spin drive, Project Hail Mary", isp_s: LIGHT, thrust_n: 30.9e6, dry_t: 100, design_ratio: 20,
+    note: "Exhaust of pure light from Astrophage. Thrust is worked out from the novel's 1.5 g and the ship's full mass of 2,100 t, as readers quote them. Thrust stays constant here, so a nearly empty ship accelerates far harder than in the story.",
+    source: "https://www.physicsforums.com/threads/relativistic-space-travel-optimizing-proper-time-project-hail-mary.1084422/" },
+  { id: "torch", group: "fiction", name: "Mass-conversion torch, Time for the Stars", isp_s: LIGHT, thrust_n: 1.47e9, dry_t: 25000,
+    note: "Drive of the torchship Lewis and Clark in Heinlein's novel. Thrust is worked out from about 50,000 t at 3 g. The specific impulse is an upper limit, as if all its fuel left as light.",
+    source: "https://projectrho.com/public_html/rocket/torchships.php" },
 ];
+
+/** What to tell someone who picks this drive: its background, and a ship that suits it. */
+export function aboutDrive(d) {
+  const t = d.dry_t.toLocaleString("en");
+  return `${d.note} ${d.design_ratio ? `Its own ship has a payload of ${t} t and ${d.design_ratio} : 1 propellant.` : `Suits a payload of around ${t} t.`} `;
+}

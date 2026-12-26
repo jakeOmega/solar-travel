@@ -1,6 +1,6 @@
 import { findLowest, safeArrival } from "./arrive.js";
 import { abilities, add, duration, getJSON, lines, list, num } from "./common.js";
-import { DRIVES, GROUPS } from "./drives.js";
+import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap, locate } from "./map.js";
 import { OnboardPanel } from "./onboard.js";
 import { fitSlider } from "./sliders.js";
@@ -144,7 +144,7 @@ function showShip(loaded = $("goal").value !== "ratio") {
   note.hidden = $("count-row").hidden = !d;
   if (d) {
     add(note, "b", `${GROUPS[d.group]}.`);
-    note.append(d.note + (d.design_ratio ? ` That design's ratio is ${d.design_ratio} : 1. ` : " "));
+    note.append(aboutDrive(d));
     const a = add(note, "a", "Source");
     a.href = d.source; a.target = "_blank"; a.rel = "noopener";
   }
@@ -158,7 +158,7 @@ function showShip(loaded = $("goal").value !== "ratio") {
 
 function pickDrive() {
   const d = chosenDrive();
-  if (d) { setBox("isp", d.isp_s, exact); setBox("count", d.engines ?? 1, exact); setBox("thrust", d.thrust_n * (d.engines ?? 1), exact); setBox("dry", d.dry_t, exact); }
+  if (d) { setBox("isp", d.isp_s, exact); setBox("count", d.engines ?? 1, exact); setBox("thrust", d.thrust_n * (d.engines ?? 1), exact); }
   showShip();
   changed();
 }
