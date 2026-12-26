@@ -4,12 +4,13 @@ import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap, bodyAt, locate } from "./map.js";
 import { OnboardPanel } from "./onboard.js";
 import { momentsOf, player } from "./playback.js";
+import { Orbits, orbitParams } from "./orbits.js";
 import { fitSlider } from "./sliders.js";
 
 const $ = id => document.getElementById(id);
 const DAY_MS = 86400000, C_KM_S = 299792.458, AU_KM = 149597870.7;
 const map = new SkyMap($("map")), crew = new OnboardPanel($("onboard"));
-let catalog, names, major, orbits, eph;
+let catalog, orbiting, names, major, orbits, eph;
 let query, trips = [], shown = null, picked = false, day = 0, request = null;
 
 // ---- text ----
@@ -47,6 +48,8 @@ const GOALS = {
   accel: { ship: false, menu: "Lowest acceleration by a date", lowest: "lowest acceleration", any: "acceleration", show: x => `${exact(x)} g` },
   ratio: { ship: true, menu: "Least propellant by a date", lowest: "least propellant", any: "propellant load", show: x => `${exact(x)} : 1` },
 };
+// looking for the least delta-v on any date takes one request, unlike those
+const LEAST = "least";
 const SLIDERS = ["dv", "accel", "ratio"];
 const byShip = () => $("mode").value === "ship";
 const typed = id => parseFloat($(id).value.replace(/,/g, ""));
@@ -76,7 +79,7 @@ function readBoxes(fields, limits) {
   const out = {};
   let problem;
   for (const [id, [key, label]] of Object.entries(fields)) {
-    const [lo, hi] = limits[key], sought = $("goal").value === id, v = sought && !(typed(id) >= lo && typed(id) <= hi) ? lo : typed(id), bad = !(v >= lo && v <= hi);
+    const [lo, hi] = limits[key], sought = $("goal").value === id || id === "dv" && $("goal").value === LEAST, v = sought && !(typed(id) >= lo && typed(id) <= hi) ? lo : typed(id), bad = !(v >= lo && v <= hi);
     $(id).setAttribute("aria-invalid", bad);
     if (bad) problem ??= `${label} must be from ${num(lo)} to ${num(hi)}.`;
     out[key] = v;
@@ -102,7 +105,10 @@ function readForm() {
   const [from, to] = catalog.limits.date;
   if (!q.date || q.date < from || q.date > to) return { problem: `Pick a date from ${from.slice(0, 4)} to ${to.slice(0, 4)}.` };
   if (q.origin === q.destination) return { problem: "Pick two different bodies." };
-  if (goal) {
+  const wrong = orbiting.read(q);
+  if (wrong) return { problem: wrong };
+  if (goal === LEAST) q.goal = goal;
+  else if (goal) {
     Object.assign(q, { goal, arrive_by: $("arrive-by").value });
     if (!(deadline(q) >= 1)) return { problem: "Pick an arrive-by date on or after the departure date." };
     const [lo, hi] = searchRange(q, goal);
@@ -131,10 +137,11 @@ function fillForm({ q, ship, count, drive, mode, goal, arriveBy }) {
 /** Offer what can be looked for with this way of describing the ship, and hide its box. */
 function showGoals(goal = $("goal").value) {
   const offered = Object.entries(GOALS).filter(([, g]) => g.ship === byShip());
-  $("goal").replaceChildren(new Option("Soonest arrival", ""), ...offered.map(([id, g]) => new Option(g.menu, id)));
-  $("goal").value = offered.some(([id]) => id === goal) ? goal : "";
-  $("by-row").hidden = !$("goal").value;
-  for (const id of Object.keys(GOALS)) $(id).closest(".slider").hidden = $("goal").value === id;
+  $("goal").replaceChildren(new Option("Soonest arrival", ""), ...(!byShip() && catalog.limits.any_days ? [new Option("Lowest delta-v on any date", LEAST)] : []), ...offered.map(([id, g]) => new Option(g.menu, id)));
+  $("goal").value = [...$("goal").options].some(o => o.value === goal) ? goal : "";
+  $("by-row").hidden = !GOALS[$("goal").value];
+  $("may-wait").closest(".check").hidden = $("goal").value === LEAST;
+  for (const id of Object.keys(GOALS)) $(id).closest(".slider").hidden = $("goal").value === id || id === "dv" && $("goal").value === LEAST;
 }
 
 const chosenDrive = () => DRIVES.find(d => d.id === $("drive").value);
@@ -173,7 +180,7 @@ function changed(delay = 0) {
   timer = setTimeout(() => {
     const { q, problem } = readForm();
     if (problem) { request?.abort(); request = null; $("results").classList.add("stale"); return status(problem, true); }
-    if (q.goal) search(q); else solve(q);
+    if (GOALS[q.goal]) search(q); else solve(q);
   }, delay);
 }
 function status(text, error) { $("status").textContent = text; $("status").classList.toggle("error", !!error); }
@@ -228,7 +235,14 @@ async function search(q) {
 }
 
 /** The request itself, without what only the page uses. */
-const requestBody = ({ goal, arrive_by, found, neptune, ...q }) => JSON.stringify(q);
+function requestBody({ goal, arrive_by, found, neptune, ...q }) {
+  const ask = orbiting.ask(q, q.origin, q.destination);
+  if (goal !== LEAST) return JSON.stringify(ask);
+  const { dv_km_s, may_wait, ...rest } = ask;
+  return JSON.stringify({ ...rest, within_days: catalog.limits.any_days });
+}
+/** Whether q asks for the least delta-v, on any date */
+const least = q => q.goal === LEAST;
 
 function solveFailed(e) {
   status(e instanceof TypeError ? "Can't reach the solver. Check that the server is still running, then change any input to try again."
@@ -240,10 +254,11 @@ async function solve(q) {
   const mine = request = new AbortController(), signal = mine.signal, start = performance.now();
   history.replaceState(null, "", "#" + address(q));
   const { date, dv_km_s, accel_g, may_wait } = q;
-  $("to-least").href = "times.html#" + new URLSearchParams({ by: "dv", date, accel_g });
-  $("to-times").href = "times.html#" + new URLSearchParams({ date, dv_km_s, accel_g, may_wait });
-  $("to-race").href = "race.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, may_wait });
-  $("to-launch").href = "launch.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, ...(accel_g && { accel_g }) });
+  const ends = orbitParams(q);
+  $("to-least").href = "times.html#" + new URLSearchParams({ by: "dv", date, accel_g, ...ends });
+  $("to-times").href = "times.html#" + new URLSearchParams({ date, dv_km_s, accel_g, may_wait, ...ends });
+  $("to-race").href = "race.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, may_wait, ...ends });
+  $("to-launch").href = "launch.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, ...(accel_g && { accel_g }), ...ends });
   $("to-reach").href = "reach.html" + location.hash;
   $("to-launch").hidden = isDistant(q.origin) || isDistant(q.destination);     // that chart knows only the Solar System
   $("results").classList.add("stale");
@@ -272,8 +287,8 @@ async function solve(q) {
       if (msg.trip && q.found && !(safeArrival(msg.trip) !== null && safeArrival(msg.trip) <= deadline(q))) continue;
       if (msg.trip) {
         trips.push(msg.trip);
-        trips.sort((a, b) => a.arrive_day - b.arrive_day);
-        searching = "Found a trip. Looking for a faster one…";
+        trips.sort((a, b) => least(q) ? a.dv_used_km_s - b.dv_used_km_s : a.arrive_day - b.arrive_day);
+        searching = `Found a trip. Looking for a ${least(q) ? "cheaper" : "faster"} one…`;
         if (picked) results(); else show(trips[0]);
       } else {
         if (!trips.length) show(null);
@@ -321,9 +336,11 @@ function results() {
   }
   if (!t) {
     add($("answer"), "p", "No trip found", "big");
+    if (least(query)) return add($("answer"), "p", `${route}. Try another date or a stronger engine.`, "how");
     add($("answer"), "p", `${route} on ${num(budget(query))} km/s. Try ${query.ship ? "more propellant or a stronger engine" : "a larger budget"}`
       + (query.may_wait ? "." : ", or let the ship wait for a better date."), "how");
     if (query.ship && abilities(query.ship).start < 5e-5) note("Engines this weak often need to circle the Sun many times on the way. The planner can work out most such trips, but not all, so there may be one that it missed.", true);
+    if (query.low_orbits) for (const [text, warn] of orbiting.notes(query, [query.origin, query.destination])) note(text, warn);
     const stars = [query.origin, query.destination].filter(id => isDistant(id) && id !== "lens-focus");
     for (const id of stars) note(`${names[id]} moves at ${num(Math.hypot(...eph.distant[id].vel) * AU_KM / 86400)} km/s past the Sun. A ship has to match that ${id === query.destination ? "to stay there" : "when it leaves"}, so most of a small budget goes on that alone.`);
     if (stars.length) return note("Trips of over 100,000 years are not looked for.");
@@ -332,14 +349,15 @@ function results() {
   }
   const fine = short(t);
   add($("answer"), "p", goal ? goal.show(query.goal === "ratio" ? query.ship.propellant_ratio : query[NUMBERS[query.goal][0]])
-    : duration(t.arrive_day - t.depart_day), "big");
-  add($("answer"), "p", goal ? `${goal.lowest[0].toUpperCase() + goal.lowest.slice(1)} found that reaches ${names[query.destination]} by ${by}. ${how(t)}.` : `${route}. ${how(t)}.`, "how");
+    : least(query) ? `${num(t.dv_used_km_s)} km/s` : duration(t.arrive_day - t.depart_day), "big");
+  add($("answer"), "p", goal ? `${goal.lowest[0].toUpperCase() + goal.lowest.slice(1)} found that reaches ${names[query.destination]} by ${by}. ${how(t)}.`
+    : `${least(query) ? `Lowest delta-v found for ${route}` : route}. ${how(t)}.`, "how");
   const dl = add($("answer"), "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
-  if (goal) row("Trip length", duration(t.arrive_day - t.depart_day));
+  if (goal || least(query)) row("Trip length", duration(t.arrive_day - t.depart_day));
   row("Leave", when(t.depart_day, fine));
   if (t.depart_day >= 1) row("Wait first", duration(t.depart_day));
   row("Arrive", when(t.arrive_day, fine));
-  row("Delta-v used", `${num(t.dv_used_km_s)} of ${num(budget(query))} km/s`);
+  if (!least(query)) row("Delta-v used", `${num(t.dv_used_km_s)} of ${num(budget(query))} km/s`);
   if (query.ship) {
     const { dry_t, propellant_ratio } = query.ship, full = dry_t * propellant_ratio;
     const used = dry_t * (1 + propellant_ratio) * -Math.expm1(-t.dv_used_km_s / abilities(query.ship).ve);
@@ -353,7 +371,7 @@ function results() {
   howFar();
 
   if (trips.length > 1) {
-    add($("others"), "h2", "Trips found, earliest arrival first");
+    add($("others"), "h2", least(query) ? "Trips found, lowest delta-v first" : "Trips found, earliest arrival first");
     for (const o of trips) {
       const b = add($("others"), "button");
       b.type = "button";
@@ -383,7 +401,8 @@ function results() {
   if (t.inside_sun_limit) note(`This path passes ${num(t.sun_min_au, 2)} AU from the Sun, inside the ${catalog.sun_min_au} AU limit. The solver could not bend it further out.`, true);
   if (t.model === "estimate") note("The precise solve failed here. This is the fast model's estimate, and the path shown is approximate.", true);
   if (t.model === "impulsive" && burning > 0.02) note(`Burns take ${num(100 * burning, 2)}% of this trip, but this search treats them as instant. The real trip would be slower${goal ? ", and the search allows for that" : ""}.`, true);
-  if (t.limited_by === "acceleration" && !goal) note(query.ship ? "Thrust is the limit here, and the unused propellant is dead weight. Carrying less would make this trip faster."
+  if (least(query)) note("The search looks 300 years ahead, or 100,000 for stars. The ship may wait and fly by planets.");
+  if (t.limited_by === "acceleration" && !goal && !least(query)) note(query.ship ? "Thrust is the limit here, and the unused propellant is dead weight. Carrying less would make this trip faster."
     : "Acceleration is the limit here. A larger budget would not make this trip faster.");
   if (query.ship) note("Thrust stays constant while the ship gets lighter, so it accelerates harder as it burns.");
   if (t.dv_used_km_s > C_KM_S) note("Delta-v is what the engine delivers as felt on board, so it can exceed the speed of light. The ship never does.");
@@ -395,7 +414,7 @@ function results() {
     note("Trips to and from stars are direct, without flybys. Speeds, distances and dates are as seen from the Sun.");
   }
   if (ends.some(id => isDistant(id) && id !== "lens-focus") && !map.tilted) note("The map looks straight down on the planets' orbits, so places far above or below look nearer than they are. Labels give the real distance.");
-  note("Trips start and end matched to each body's motion, outside its gravity well.");
+  for (const [text, warn] of orbiting.notes(query, ends)) note(text, warn);
 }
 
 /** Puts a distant place next to the planets: on a scale one can picture, and by the time this ship takes. */
@@ -414,8 +433,8 @@ function howFar() {
 
 /** Solves the same ship's trip to Neptune, to set a distant trip against. */
 async function compare(q, signal) {
-  if (!shown || ![q.origin, q.destination].some(isDistant)) return;
-  const r = await fetch("/api/trips", { method: "POST", body: JSON.stringify({ ...JSON.parse(requestBody(q)), origin: "earth", destination: "neptune" }), signal });
+  if (!shown || least(q) || ![q.origin, q.destination].some(isDistant)) return;
+  const r = await fetch("/api/trips", { method: "POST", body: JSON.stringify(JSON.parse(requestBody({ ...q, origin: "earth", destination: "neptune" }))), signal });
   if (!r.ok) return;
   let best = null;
   for await (const { trip } of lines(r.body)) if (trip && !(trip.arrive_day >= best?.arrive_day)) best = trip;
@@ -636,7 +655,9 @@ try {
   for (const [id, [key]] of Object.entries(NUMBERS)) fitSlider($(id + "-slide"), catalog.limits[key]);
   if (catalog.limits.ship) fitSlider($("ratio-slide"), catalog.limits.ship.propellant_ratio);
   else $("mode-row").hidden = true;            // a backend that only takes delta-v and acceleration
+  orbiting = new Orbits($("orbit-options"), catalog, { few: true, shown: () => [$("origin").value, $("destination").value], changed });
   listen();
+  orbiting.fill(new URLSearchParams(location.hash.slice(1)));
   fillForm(fromAddress());
   changed();
 } catch (e) {

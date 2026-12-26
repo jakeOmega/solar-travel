@@ -2,6 +2,7 @@
 import { safeArrival } from "./arrive.js";
 import { add, duration, getJSON, lines, list, num } from "./common.js";
 import { SkyMap, bodyAt } from "./map.js";
+import { Orbits, orbitParams } from "./orbits.js";
 import { momentsOf, player } from "./playback.js";
 import { fitSlider } from "./sliders.js";
 import { Legs, bestOrder, bestShared, inOrder } from "./tour-search.js";
@@ -11,7 +12,7 @@ const DAY_MS = 86400000, MOST_STOPS = 10, LONGEST_STAY = 3650;
 const FIELDS = { dv: ["dv_km_s", "Delta-v"], accel: ["accel_g", "Acceleration"] };
 const PARALLEL = Math.min(5, navigator.hardwareConcurrency || 4);   // browsers allow 6 connections per server
 const map = new SkyMap($("map"));
-let catalog, names, major;
+let catalog, orbiting, names, major;
 let query, shown = null, day = 0, request = null;
 
 const typed = id => parseFloat($(id).value.replace(/,/g, ""));
@@ -44,7 +45,8 @@ function readForm() {
     wrong ||= bad;
   });
   if (wrong) return { problem: `Stays must be from 0 to ${num(LONGEST_STAY)} days.` };
-  return { q };
+  const amiss = orbiting.read(q);
+  return amiss ? { problem: amiss } : { q };
 }
 
 let timer;
@@ -72,7 +74,7 @@ function address(q) {
 /** The soonest trip a tour can count on, or null. */
 async function soonest(q, origin, destination, ready, dv, signal) {
   if (ready > lastDay(q)) return null;
-  const body = JSON.stringify({ origin, destination, date: q.date, start_day: ready, dv_km_s: dv, accel_g: q.accel_g, may_wait: true });
+  const body = JSON.stringify(orbiting.ask({ ...orbitParams(q), date: q.date, start_day: ready, dv_km_s: dv, accel_g: q.accel_g, may_wait: true }, origin, destination));
   const r = await fetch("/api/trips", { method: "POST", body, signal });
   if (!r.ok) throw new Error((await r.json()).error);
   let best = null, failed = false;
@@ -89,7 +91,7 @@ async function solve(q) {
   request?.abort();
   const mine = request = new AbortController(), signal = mine.signal, begun = performance.now();
   history.replaceState(null, "", "#" + address(q));
-  $("to-planner").href = "./#" + new URLSearchParams({ origin: q.start, destination: q.stops[0], date: q.date, dv_km_s: q.dv_km_s, accel_g: q.accel_g });
+  $("to-planner").href = "./#" + new URLSearchParams({ origin: q.start, destination: q.stops[0], date: q.date, dv_km_s: q.dv_km_s, accel_g: q.accel_g, ...orbitParams(q) });
   $("results").classList.add("stale");
   let failed = 0;
   const legs = new Legs(async (a, b, ready, dv) => {
@@ -213,7 +215,7 @@ function results(cut = []) {
     if (whole) add(b, "small", `Gets ${num(l.dv)} km/s of the budget`);
     b.onclick = () => { stop(); setDay(l.arrive); };
     const a = add(li, "a", "Open in the planner");
-    a.href = "./#" + new URLSearchParams({ origin: l.from, destination: l.to, dv_km_s: l.dv, accel_g: q.accel_g, may_wait: true,
+    a.href = "./#" + new URLSearchParams({ origin: l.from, destination: l.to, dv_km_s: l.dv, accel_g: q.accel_g, may_wait: true, ...orbitParams(q),
       date: new Date(Date.parse(q.date) + l.ready * DAY_MS).toISOString().slice(0, 10) });
   });
 
@@ -223,7 +225,8 @@ function results(cut = []) {
   note(whole ? "How to split the budget depends on the order, and the other way around. This improves both step by step, so a slightly faster tour may exist."
     : "Every order was compared, or ruled out because it couldn't be faster. That rests on the solver's trips and on no leg being over 10% quicker than the quickest seen for it.");
   note(whole ? "The acceleration limit stays the same through the tour, although a real ship would get lighter." : "Each leg gets the full budget, as if the ship refuels at every stop.");
-  note("The tour ends when the last stay is over, or on returning to the start. Legs start and end matched to each body's motion, outside its gravity well.");
+  note("The tour ends when the last stay is over, or on returning to the start.");
+  for (const [text, warn] of orbiting.notes(q, [q.start, ...q.stops])) note(text, warn);
 }
 function note(text, warn) { add($("notes"), "p", text, warn ? "warn" : ""); }
 
@@ -353,6 +356,7 @@ function fromAddress() {
     $(id).value = exact(v);
     $(id + "-slide").value = Math.log10(v);
   }
+  orbiting.fill(p);
   const given = p.has("stops") ? new Map(p.get("stops").split(",").map(s => s.split(":"))) : null;
   for (const b of catalog.bodies) {
     $("visit-" + b.id).checked = given ? given.has(b.id) : b.group === "planet";
@@ -381,6 +385,7 @@ try {
   }
   [$("date").min, $("date").max] = catalog.limits.date;
   for (const [id, [key]] of Object.entries(FIELDS)) fitSlider($(id + "-slide"), catalog.limits[key]);
+  orbiting = new Orbits($("orbit-options"), catalog, { shown: () => catalog.bodies.map(b => b.id).filter(id => id === $("start").value || $("visit-" + id).checked), changed });
   listen();
   fromAddress();
   changed();

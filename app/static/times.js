@@ -4,6 +4,7 @@ import { GROUPS_OF_PLACES, add, duration, getJSON, lines, list as listed, num, p
 import { filmStrip } from "./film.js";
 import { fit } from "./fit.js";
 import { around } from "./series.js";
+import { Orbits, orbitParams } from "./orbits.js";
 import { fitSlider } from "./sliders.js";
 
 const $ = id => document.getElementById(id);
@@ -18,7 +19,7 @@ const PARALLEL = Math.min(5, navigator.hardwareConcurrency || 4);   // browsers 
 const INNER = ["sun", "mercury", "venus", "earth", "mars"];
 
 let by = "time";                             // what distances show: "time", "dv", or "deadline" for delta-v by one
-let catalog, names, everyone, ids = [];      // everyone: all bodies on offer, outward; ids: those on the map
+let catalog, orbiting, names, everyone, ids = [];      // everyone: all bodies on offer, outward; ids: those on the map
 let query, sky, trips = new Map(), drawn = null, center = "earth", request = null;
 const view = { x: 0, y: 0, scale: 1 };      // days at the middle, pixels per day
 let touched = false, moved = 0;       // moved: pixels dragged since the last press
@@ -30,7 +31,7 @@ const key = (a, b) => a + ">" + b;
 // ---- inputs ----
 
 function readForm() {
-  const q = { date: $("date").value, ...(isDv() ? { flybys: $("flybys").checked, low_orbits: $("low-orbits").checked } : { may_wait: $("may-wait").checked }) };
+  const q = { date: $("date").value, ...(isDv() ? { flybys: $("flybys").checked } : { may_wait: $("may-wait").checked }) };
   for (const [id, f] of fields()) {
     const v = parseFloat($(id).value.replace(/,/g, "")), [lo, hi] = limits(f);
     // the ends of the range are shown rounded
@@ -39,10 +40,8 @@ function readForm() {
     if (bad) return { problem: `${f.name} must be from ${num(lo)} to ${num(hi)}.` };
     q[f.key] = Math.min(hi, Math.max(lo, v)) * f.per;
   }
-  if (q.low_orbits) {
-    const problem = readOrbits(q);
-    if (problem) return { problem };
-  }
+  const wrong = orbiting.read(q);
+  if (wrong) return { problem: wrong };
   if (by === "dv") q.within_days = catalog.limits.any_days;
   const [from, to] = catalog.limits.date;
   if (!q.date || q.date < from || q.date > to) return { problem: `Pick a date from ${from.slice(0, 4)} to ${to.slice(0, 4)}.` };
@@ -59,37 +58,6 @@ function setBy(kind) {
   document.title = $("title").textContent = dv ? "Solar System map by minimum delta-v" : "Solar System travel-time map";
   $("cost-plain").textContent = `Smallest squared error in ${dv ? "km/s" : "time"}`;
   $("jump-text").textContent = `${dv ? "Minimum delta-v" : "Travel time"} just jumped`;
-}
-
-// ---- orbits ----
-
-/** Bodies a ship can orbit: those the solver gives a range of altitudes for */
-const orbitOf = id => catalog.bodies.find(b => b.id === id)?.orbit_km;
-/** The altitude at a body with settings q, km: its own, or the one for every body brought within its range. */
-function altitude(q, id) {
-  const { usual, range: [lo, hi] } = orbitOf(id), own = new URLSearchParams(q.orbit_each).get(id);
-  return own ? +own : q.orbit_km ? Math.min(hi, Math.max(lo, q.orbit_km)) : usual;
-}
-const readNumber = id => { const text = $(id).value.replace(/,/g, "").trim(); return text ? +text : null; };
-/** Adds the altitudes in the boxes to q.  Returns what is wrong with them, if anything. */
-function readOrbits(q) {
-  const all = readNumber("orbit-all"), each = new URLSearchParams(), bad = all != null && !(all > 0);
-  $("orbit-all").setAttribute("aria-invalid", bad);
-  if (bad) return "Altitude must be a number of kilometers above 0, or empty.";
-  if (all) q.orbit_km = all;
-  let problem;
-  for (const { id, orbit_km } of catalog.bodies) {
-    if (!orbit_km) continue;
-    const box = $("orbit-" + id), [lo, hi] = orbit_km.range;
-    box.closest(".slider").hidden = !$("show-" + id).checked;
-    box.placeholder = altitude(q, id).toLocaleString("en");
-    const own = $("show-" + id).checked ? readNumber("orbit-" + id) : null, wrong = own != null && !(own >= lo && own <= hi);
-    box.setAttribute("aria-invalid", wrong);
-    if (wrong) problem ??= `Altitude at ${names[id]} must be from ${lo.toLocaleString("en")} to ${hi.toLocaleString("en")} km.`;
-    else if (own != null) each.set(id, own);
-  }
-  if (each.size) q.orbit_each = each.toString();
-  return problem;
 }
 
 const isDv = () => by !== "time";
@@ -116,17 +84,13 @@ function address() {
   const { date, dv_km_s, accel_g, may_wait } = query, { within_days, ...rest } = query;
   history.replaceState(null, "", "#" + new URLSearchParams({ ...(isDv() && { by }), ...(by === "dv" ? rest : query), count: $("count").value, cost: $("cost").value, center, bodies: ids.join(),
     span: $("span").value, every: $("every").value }));
-  $("to-planner").href = "./#" + new URLSearchParams(isDv() ? { date, accel_g } : { date, dv_km_s, accel_g, may_wait });
+  $("to-planner").href = "./#" + new URLSearchParams({ ...(isDv() ? { goal: "least", date, accel_g } : { date, dv_km_s, accel_g, may_wait }), ...orbitParams(query) });
 }
 
 // ---- solving ----
 
-async function solvePair({ orbit_km, orbit_each, ...q }, origin, destination, signal) {
-  const ask = { ...q, origin, destination };
-  if (q.low_orbits) for (const end of ["origin", "destination"]) {
-    if (orbitOf(ask[end])) ask[end + "_orbit_km"] = altitude({ orbit_km, orbit_each }, ask[end]);
-  }
-  const r = await fetch("/api/trips", { method: "POST", body: JSON.stringify(ask), signal });
+async function solvePair(q, origin, destination, signal) {
+  const r = await fetch("/api/trips", { method: "POST", body: JSON.stringify(orbiting.ask(q, origin, destination)), signal });
   if (!r.ok) throw new Error((await r.json()).error);
   let best = null, error = null;
   for await (const m of lines(r.body)) {
@@ -532,15 +496,8 @@ function results() {
     note((by === "dv" ? "Trips may take as long as they like, and wait before they leave. The search looks 300 years ahead, or 100,000 for stars."
       : `Every trip has to arrive within ${num(query.within_days / YEAR)} years of the date, and may wait before it leaves.`)
       + (query.flybys && query.within_days > 40 * YEAR ? " The search for flybys starts from routes that fit in 40 years." : ""));
-    if (query.low_orbits) {
-      const round = ids.filter(orbitOf), say = id => `${names[id]} ${altitude(query, id).toLocaleString("en")} km`;
-      const others = query.orbit_km ? round.filter(id => altitude(query, id) !== query.orbit_km) : round;
-      note(`Trips start and end in circular orbits${query.orbit_km ? ` ${num(query.orbit_km)} km up` + (others.length ? ", except at these altitudes" : "") : " at these altitudes"}${others.length ? ": " + listed(others.map(say)) : ""}. ${drawn.at.sun ? "The altitude doesn't apply at the Sun. " : ""}`
-        + "From a high orbit, a ship may first drop close to the body and burn there if that costs less. Taking off, landing and turning into the orbit's plane aren't counted.");
-      const moved = query.orbit_km ? others.filter(id => !new URLSearchParams(query.orbit_each).has(id)) : [];
-      if (moved.length) note(`${num(query.orbit_km)} km is too low, or too far out to last, at ${listed(moved.map(id => names[id]))}, so the nearest altitude that works is used there.`, true);
-    } else note("Trips start and end moving along with each body but far outside its gravity, so getting there from an orbit or the ground isn't counted. The orbits checkbox counts the orbit part.");
   }
+  for (const [text, warn] of orbiting.notes(query, ids)) note(text, warn);
   if (isDv() && ids.some(id => isDistant(id) && id !== "lens-focus")) note("Delta-v to and from stars is rough. Trips that slow are not always solved, so a cheaper one may exist.", true);
   const slow = isDv() ? 0 : all.filter(t => t.arrive_day > 15 * YEAR).length;
   const starry = ids.some(id => isDistant(id) && id !== "lens-focus");
@@ -616,9 +573,7 @@ function listen() {
     showAll();
     changed();
   });
-  $("low-orbits").addEventListener("change", () => { $("orbits").hidden = !$("low-orbits").checked; });
-  $("orbits").addEventListener("input", () => changed(900));
-  for (const id of ["date", "may-wait", "flybys", "low-orbits"]) $(id).addEventListener("change", () => changed());
+  for (const id of ["date", "may-wait", "flybys"]) $(id).addEventListener("change", () => changed());
   for (const id of ["count", "cost"]) $(id).addEventListener("change", recount);
   for (const id of Object.keys(FIELDS)) {
     const slide = $(id + "-slide");
@@ -682,12 +637,7 @@ function fromAddress() {
   $("date").value = q.date;
   $("may-wait").checked = q.may_wait;
   $("flybys").checked = q.flybys;
-  $("low-orbits").checked = q.low_orbits;
-  $("orbits").hidden = !q.low_orbits;
-  const shown = x => +x > 0 ? (+x).toLocaleString("en") : "", own = new URLSearchParams(p.get("orbit_each") ?? "");
-  $("orbit-all").value = shown(p.get("orbit_km"));
-  for (const { id, orbit_km } of catalog.bodies) if (orbit_km) $("orbit-" + id).value = shown(own.get(id));
-  $("orbits").querySelector("details").open = own.size > 0;
+  orbiting.fill(p);
   for (const [id, { key, per, start }] of Object.entries(FIELDS)) {
     const v = (+p.get(key) > 0 ? +p.get(key) : start) / per;
     $(id).value = num(v); $(id + "-slide").value = Math.log10(v);
@@ -709,12 +659,7 @@ try {
       add(label, "span", b.name);
     }
   }
-  for (const { id, name, orbit_km } of catalog.bodies) if (orbit_km) {
-    const row = add($("orbit-each"), "div", null, "slider"), box = document.createElement("input");
-    add(row, "label", name).htmlFor = box.id = "orbit-" + id;
-    box.inputMode = "decimal"; box.autocomplete = "off";
-    add(row, "span", null, "number").append(box, " km");
-  }
+  orbiting = new Orbits($("orbit-options"), catalog, { shown: picked, changed });
   [$("date").min, $("date").max] = catalog.limits.date;
   $("by").parentElement.hidden = !catalog.limits.within_days;       // a solver that can't do it
   for (const [id, f] of Object.entries(FIELDS)) if (catalog.limits[f.key]) fitSlider($(id + "-slide"), limits(f));

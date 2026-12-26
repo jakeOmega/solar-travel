@@ -332,6 +332,19 @@ def test_least_dv():
             assert e.code == 400
         else:
             raise AssertionError("accepted %r" % bad)
+    def soonest(**kw):
+        return min((t for t in solve(dict(Q, date="2026-12-26", **kw))), key=lambda t: t["arrive_day"], default=None)
+    # the least delta-v is about where trips for a budget begin
+    assert soonest(origin="earth", destination="mars", dv_km_s=5.4, accel_g=3, low_orbits=True) is None
+    near = soonest(origin="earth", destination="mars", dv_km_s=6, accel_g=3, low_orbits=True)
+    assert near and near["dv_used_km_s"] <= 6.01, near
+    # a strong ship gains from burning low, and a weak one has to spiral out first
+    for accel, sign in ((3, 1), (0.01, -1)):
+        far, low = (soonest(origin="earth", destination="mars", dv_km_s=30, accel_g=accel, low_orbits=on) for on in (False, True))
+        assert sign * (far["arrive_day"] - low["arrive_day"]) > 5, (accel, far["arrive_day"], low["arrive_day"])
+        assert low["dv_used_km_s"] <= 30.1, low["dv_used_km_s"]
+        days = low["path"]["day"]
+        assert days == sorted(days) and len(days) == len(low["path"]["thrust"]) + 1
     # stars, with the Sun at the other end too
     if "distant" in get("/api/catalog"):
         any_days = get("/api/catalog")["limits"]["any_days"]

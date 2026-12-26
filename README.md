@@ -164,11 +164,8 @@ Sun, the planets and Pluto. This takes seconds, or minutes with the Python versi
 lets trips take as long as they like. "By a deadline" makes every trip arrive within some years of the date, and shorter
 deadlines cost more.
 
-- **Count leaving and entering orbits** adds what it takes to get from an orbit around one body to an orbit around the other.
-  They are low orbits unless you set an altitude, for every body at once or body by body: 200 to 300 km up at the rocky
-  planets, just above the clouds at the giants, and outside the main rings at Saturn. An altitude that is too low or too far out
-  for a body becomes the nearest one that works there. From a high orbit, the ship may first drop close to the body and burn
-  there. A weak engine gains less from that. Taking off, landing and turning into the orbit's plane are left out.
+- **Count leaving and entering orbits** works as described under [Trips from orbit to orbit](#trips-from-orbit-to-orbit), but takes any
+  number of days in and out of the orbits for granted.
 - With that off, trips start and end moving along with each body but far outside its gravity, as everywhere else in this app.
 - With no deadline the search looks 300 years ahead, or 100,000 for stars. Star trips that slow are only roughly solved.
 - With a deadline of 100 years, no low orbits and the ten bodies it starts with, half of the distances are within about 6% of the truth if flybys are off, and
@@ -240,3 +237,18 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     node app/test_playback.mjs
     .venv/bin/python -m pip install scipy
     .venv/bin/python prototype/test_solver.py
+
+## Trips from orbit to orbit
+
+Trips normally start and end moving along with each body, far outside its gravity. **Count leaving and entering orbits**, on every
+page but the real missions, starts and ends them in circular orbits instead. It needs the Rattle backend or the web version.
+
+- They are low orbits unless you set an altitude: 200 to 300 km up at the rocky planets, just above the clouds at the giants, and
+  outside the main rings at Saturn. Pages with many bodies take one altitude for all, and others body by body. An altitude for
+  all that is too low or too far out for a body becomes the nearest one that works there.
+- The ship burns along its path until it has the speed it needs (`backend/src/moor.rs`). A strong engine does that in one short
+  burn, and gains from doing it deep in the body's gravity. A weak one spirals out over many turns, which costs more delta-v
+  and can take months.
+- From a high orbit, a strong ship may first drop close to the body and burn there. The time to fall counts.
+- Taking off, landing and turning into the orbit's plane are left out. So are Saturn's rings, for altitudes you set.
+- The real missions page leaves this out, because its figures for the missions are for speeds far from each planet.

@@ -2,6 +2,7 @@
 import { add, duration, getJSON, lines, list, num } from "./common.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap, bodyAt, locate } from "./map.js";
+import { Orbits, orbitParams } from "./orbits.js";
 import { player } from "./playback.js";
 import { abilities, marks, soonest, squeeze, timeScale } from "./reachable.js";
 import { fitSlider } from "./sliders.js";
@@ -17,7 +18,7 @@ const SHIP = {
 };
 const SLIDERS = ["dv", "accel", "ratio"];
 
-let catalog, names, major;
+let catalog, orbiting, names, major;
 let query, found = new Map(), orbits, eph, scale = null, request = null;   // found: body to { trip, rough, error }
 let day = 0, wanted = null, picked = null;    // wanted: the day last asked for, kept while ships change
 
@@ -183,7 +184,8 @@ function readForm() {
   } else Object.assign(q, out);
   const [from, to] = catalog.limits.date;
   if (!q.date || q.date < from || q.date > to) return { problem: `Pick a date from ${from.slice(0, 4)} to ${to.slice(0, 4)}.` };
-  return { q };
+  const wrong = orbiting.read(q);
+  return wrong ? { problem: wrong } : { q };
 }
 
 function status(text, error) { $("status").textContent = text; $("status").classList.toggle("error", !!error); }
@@ -204,7 +206,7 @@ function changed(delay = 0) {
 // ---- solving ----
 
 async function solveOne(q, destination, signal) {
-  const r = await fetch("/api/trips", { method: "POST", body: JSON.stringify({ ...q, destination }), signal });
+  const r = await fetch("/api/trips", { method: "POST", body: JSON.stringify(orbiting.ask(q, q.origin, destination)), signal });
   if (!r.ok) throw new Error((await r.json()).error);
   const trips = [];
   let error = null;
@@ -331,7 +333,7 @@ function notes() {
   if (failed) note(`Solves that stopped with an error: ${failed}. Those bodies may be reachable, or reachable sooner.`, true);
   if (lost) note(`No trip was found to ${lost === 1 ? "one body" : `${lost} bodies`}. The search looks about 15 years ahead, or longer for distant bodies, so a slower way may exist.`, true);
   note("Each body has its own best trip from the start, waiting first if that arrives sooner. They are choices for one ship, not a tour or a fleet.");
-  note("Trips start and end matched to each body's motion, outside its gravity well.");
+  for (const [text, warn] of orbiting.notes(query, catalog.bodies.map(b => b.id))) note(text, warn);
 }
 
 /** Every arrival on the time scale, named where there is room. */
@@ -411,7 +413,7 @@ let saving;
 function address() {
   clearTimeout(saving);
   const { origin, date, ship, dv_km_s, accel_g } = query, d = ship && chosenDrive();
-  const p = new URLSearchParams({ origin, date, ...(ship ?? { dv_km_s, accel_g }), ...(d && { drive: d.id }) });
+  const p = new URLSearchParams({ origin, date, ...(ship ?? { dv_km_s, accel_g }), ...(d && { drive: d.id }), ...orbitParams(query) });
   $("to-planner").href = "./#" + p;
   if (wanted !== null) p.set("day", +wanted.toPrecision(5));
   if (picked) p.set("body", picked);
@@ -428,6 +430,7 @@ function fromAddress() {
   setBox("isp", read("isp_s", d.isp_s)); setBox("thrust", thrust); setBox("dry", read("dry_t", d.dry_t)); setBox("ratio", read("propellant_ratio", 2));
   setBox("count", Math.max(1, Math.round(thrust / d.thrust_n)));
   $("ship").value = !p.has("isp_s") || !catalog.limits.ship ? "numbers" : listed ? listed.id : "own";
+  orbiting.fill(p);
   if (p.has("day") && +p.get("day") >= 0) wanted = +p.get("day");
   if (names[p.get("body")]) picked = p.get("body");
   showShip();
@@ -503,6 +506,7 @@ try {
     fill("ship", GROUPS, DRIVES);
     fitSlider($("ratio-slide"), catalog.limits.ship.propellant_ratio);
   } else $("ship").querySelector("[value=own]").remove();      // a backend that only takes delta-v and acceleration
+  orbiting = new Orbits($("orbit-options"), catalog, { shown: () => catalog.bodies.map(b => b.id), changed });
   listen();
   fromAddress();
   changed();

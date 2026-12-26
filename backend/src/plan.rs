@@ -2,6 +2,7 @@
 use crate::assist::{best_window, midcourse, Plan, Search};
 use crate::bodies::*;
 use crate::flybys::best_flybys;
+use crate::moor::{Burns, End, Moorings};
 use crate::stop::Stop;
 use crate::thrust::{burn_up, seed, solve, Direct, Effort, Task};
 
@@ -18,22 +19,35 @@ pub fn synodic(a: usize, b: usize) -> f64 {
     YEAR / rate.max(1e-3)
 }
 
-/// Reports each trip as it is found; the earliest arrival is the answer.
+/// Reports each trip as it is found; the earliest arrival is the answer.  With each comes the task it solves, which is
+/// not quite the one given if it starts and ends in orbits, and what those take.
 /// `latest` bounds the search, as the length of a trip already in hand, s.  `flybys` allows them.
 ///
 /// The direct trip is solved with full thrust and relativity.  Its arrival caps the search: waiting,
 /// a burn on the way or a flyby is worth trying only if it can arrive sooner.
-pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop: &Stop, report: &mut dyn FnMut(Found)) {
-    let Task { origin, destination, t0, accel, exhaust, budget, sun_min } = *task;
-    let axis = |b: usize| facts(b).axis;
+pub fn plan(
+    sky: &Sky, task: &Task, moorings: Option<&Moorings>, wait: bool, flybys: bool, latest: f64, stop: &Stop,
+    report: &mut dyn FnMut(&Task, Found, Option<[End; 2]>),
+) {
+    let Some(moorings) = moorings else {
+        let found = direct(sky, task, wait, stop);
+        return others(sky, task, None, wait, flybys, latest, found.map(|d| (*task, d, None)), stop, report);
+    };
+    let found = moorings.fit(task, |one| {
+        let found = direct(sky, one, wait, stop)?;
+        let burns = Burns::of(&found);
+        Some((found, burns))
+    });
+    others(sky, task, Some(moorings), wait, flybys, latest, found.map(|(one, d, ends)| (one, d, Some(ends))), stop, report);
+}
+
+/// The direct trip, on the date or on the best one after it.
+fn direct(sky: &Sky, task: &Task, wait: bool, stop: &Stop) -> Option<Direct> {
+    let Task { origin, destination, accel, exhaust, budget, sun_min, .. } = *task;
     let burning = burn_up(budget / C, accel, exhaust).0; // time to spend the whole budget
     // about how long good departure dates take to come round again: 2 years or less between inner
     // planets, but up to decades between two asteroids
     let again = synodic(origin, destination).min(15.0 * YEAR);
-    // an economical trip to the edge of the system takes far longer than 15 years
-    let size = 0.5 * (sky.place(origin, t0).norm() + sky.place(destination, t0).norm()) / AU;
-    let mut horizon = (15.0 * YEAR).max(1.3 * 0.5 * size.powf(1.5) * YEAR).min(task.longest()).min(1.02 * latest);
-
     let mut found = None;
     if wait {
         // The date search further down treats burns as instant.  When they take a real share of the
@@ -67,22 +81,44 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop:
             found = now;
         }
     }
+    found
+}
+
+/// The rest of `plan`, once the direct trip is known, with the task it solves and what its ends take.
+fn others(
+    sky: &Sky, task: &Task, moorings: Option<&Moorings>, wait: bool, flybys: bool, latest: f64,
+    found: Option<(Task, Direct, Option<[End; 2]>)>, stop: &Stop, report: &mut dyn FnMut(&Task, Found, Option<[End; 2]>),
+) {
     if stop.asked() {
         return;
     }
+    let Task { origin, destination, accel, exhaust, budget, sun_min, .. } = *task;
+    let length = found.as_ref().map_or(5.0 * YEAR, |(_, d, _)| d.full.as_ref().map_or(d.seed.tof, |f| f.tof));
+    let moorings = moorings.map(|m| m.for_length(length));
+    let moorings = moorings.as_ref();
+    // time to get out of the orbit first
+    let t0 = task.t0 + moorings.map_or(0.0, |m| m.longest_start());
+    let axis = |b: usize| facts(b).axis;
+    let burning = burn_up(budget / C, accel, exhaust).0;
+    let again = synodic(origin, destination).min(15.0 * YEAR);
+    // an economical trip to the edge of the system takes far longer than 15 years
+    let size = 0.5 * (sky.place(origin, t0).norm() + sky.place(destination, t0).norm()) / AU;
+    let mut horizon = (15.0 * YEAR).max(1.3 * 0.5 * size.powf(1.5) * YEAR).min(task.longest()).min(1.02 * latest);
     // departure and arrival of a fully solved trip
     let mut solved = None;
     let mut extra_burn = true;
-    if let Some(direct) = found {
+    if let Some((one, direct, ends)) = found {
         let mut length = direct.seed.tof;
         if let Some(full) = &direct.full {
             length = full.delay + full.tof;
-            solved = Some((t0 + full.delay, t0 + length));
+            solved = Some((one.t0 + full.delay, one.t0 + length + ends.map_or(0.0, |e| e[1].time)));
             extra_burn = full.most_coast_switch > 1.001 || full.searched;
         }
         horizon = horizon.min(1.02 * length);
-        report(Found::Direct(direct));
+        report(&one, Found::Direct(direct), ends);
     }
+    let on = Search { sky, stop, budget, accel, earliest: t0, sun_min, orbits: None, moorings };
+    let ends = |route: &[usize], plan: &Plan| moorings.map(|m| m.of_plan(&on, route, plan));
     // Instant burns flatter a trip by up to its burn time, so a smaller lead over a fully solved
     // trip means nothing.  Nor does one under 0.1%, or under 5% for the same trip again: direct, and
     // leaving at practically the same time.
@@ -90,7 +126,7 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop:
         solved.is_none_or(|(depart, arrive)| {
             let same = route.len() == 2 && plan.burns.is_empty() && (plan.dates[0] - depart).abs() < burning.max(DAY);
             let lead = burning.max(if same { 0.05 } else { 1e-3 } * (arrive - t0));
-            plan.arrive() <= arrive - lead
+            plan.arrive() + ends(route, plan).map_or(0.0, |e| e[1].time) <= arrive - lead
         })
     };
     // The searches below look at dates too far apart for a trip of centuries.
@@ -102,12 +138,12 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop:
     if horizon < 30.0 * DAY || burning > 0.1 * horizon {
         return;
     }
-    let on = Search { sky, stop, budget, accel, earliest: t0, sun_min, orbits: None };
     if extra_burn {
         if let Some(plan) = midcourse(&on, origin, destination, horizon, wait) {
             horizon = horizon.min(1.02 * (plan.arrive() - t0));
             if worth_it(&[origin, destination], &plan) {
-                report(Found::Patched { route: vec![origin, destination], plan });
+                let ends = ends(&[origin, destination], &plan);
+                report(task, Found::Patched { route: vec![origin, destination], plan }, ends);
             }
         }
     }
@@ -127,7 +163,8 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop:
     if let Some(plan) = best_window(&on, &route, window.min(0.8 * horizon), horizon, steps) {
         horizon = horizon.min(1.02 * (plan.arrive() - t0));
         if worth_it(&route, &plan) {
-            report(Found::Patched { route: route.to_vec(), plan });
+            let ends = ends(&route, &plan);
+            report(task, Found::Patched { route: route.to_vec(), plan }, ends);
         }
     }
     if stop.asked() || !flybys {
@@ -135,7 +172,8 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop:
     }
     if let Some((route, plan)) = best_flybys(&on, origin, destination, window, horizon.min(15.0 * YEAR)) {
         if worth_it(&route, &plan) {
-            report(Found::Patched { route, plan });
+            let ends = ends(&route, &plan);
+            report(task, Found::Patched { route, plan }, ends);
         }
     }
 }

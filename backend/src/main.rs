@@ -9,6 +9,7 @@ mod flybys;
 mod json;
 mod lambert;
 mod least;
+mod moor;
 mod plan;
 mod polish;
 mod spiral;
