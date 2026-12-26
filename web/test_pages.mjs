@@ -78,6 +78,20 @@ const tests = {
     assert.equal(await colour(), "rgb(16, 24, 32)");
     return v;
   },
+  async orbits() {
+    const v = await visit("#planner-origin-3dearth-26destination-3dmars-26date-3d2026-2d12-2d26-26dv-5fkm-5fs-3d20", big);
+    const text = id => v.inner().evaluate(id => document.querySelector(id).textContent, id);
+    await v.inner().check("#low-orbits");
+    await v.inner().fill("#orbit-mars", "400");
+    await v.until("/Mars 400 km/.test(document.querySelector('#notes').textContent)");
+    await v.page.waitForTimeout(500);
+    await v.page.reload();                       // the altitude survives in the address
+    await v.until("/Mars 400 km/.test(document.querySelector('#notes')?.textContent)");
+    await v.inner().selectOption("#goal", "least");
+    await v.until("/km.s$/.test(document.querySelector('.big')?.textContent) && /Solved/.test(" + status + ")");
+    assert(Math.abs(parseFloat(await text(".big")) - 5.6) < 0.2, await text(".big"));
+    return v;
+  },
   phone: () => visit("", big, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }),
   map: () => visit("#map", "/All \\d+ trips solved/.test(" + status + ")"),
   least: async () => {

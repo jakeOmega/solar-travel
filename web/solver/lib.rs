@@ -18,6 +18,8 @@ mod json;
 mod lambert;
 #[path = "../../backend/src/least.rs"]
 mod least;
+#[path = "../../backend/src/moor.rs"]
+mod moor;
 mod packed;
 #[path = "../../backend/src/plan.rs"]
 mod plan;

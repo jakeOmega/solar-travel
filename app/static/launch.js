@@ -2,6 +2,7 @@
 import { safeArrival } from "./arrive.js";
 import { add, duration, getJSON, lines, num } from "./common.js";
 import { SkyMap } from "./map.js";
+import { Orbits, orbitParams } from "./orbits.js";
 import { fitSlider } from "./sliders.js";
 import { bestRows, budgets, dips, passes, suggest } from "./windows.js";
 
@@ -14,7 +15,7 @@ const BLUES = ["#cce3fd", "#b6d5f8", "#9dc8f7", "#84b9f3", "#6aabf1", "#519ced",
 const dark = matchMedia("(prefers-color-scheme: dark)");
 
 const map = new SkyMap($("map"));
-let catalog, names, major, own = false;      // own: the person typed a range of budgets or picked a span
+let catalog, orbiting, names, major, own = false;      // own: the person typed a range of budgets or picked a span
 let query = null, dates = [], dvs = [], request = null, loading = null;
 let days = [], source = [];                  // by column, then row: days under way, and the row whose trip that is
 let scale = [1, 2], spot = null, picked = false, over = null, wanted = null, busy = false;
@@ -42,6 +43,8 @@ function readForm() {
   const [from, to] = catalog.limits.date;
   if (!q.date || q.date < from || q.date > to) return { problem: `Pick a date from ${from.slice(0, 4)} to ${to.slice(0, 4)}.` };
   if (q.origin === q.destination) return { problem: "Pick two different bodies." };
+  const wrong = orbiting.read(q);
+  if (wrong) return { problem: wrong };
   if (!(q.hi >= 1.0999 * q.lo)) return { problem: "The highest delta-v must be at least 10% above the lowest." };
   return { q };
 }
@@ -59,6 +62,16 @@ function changed(delay = 0) {
   }, delay);
 }
 
+/** For each end, delta-v in km/s from its orbit to a speed far away, if trips start and end in orbits. */
+function orbitCosts() {
+  const q = {};
+  if (orbiting.read(q) || !q.low_orbits) return [];
+  return [$("origin").value, $("destination").value].map(id => {
+    const { gm_km3_s2: gm, radius_km } = catalog.bodies.find(b => b.id === id), r = radius_km + orbiting.altitude(q, id);
+    return v => Math.sqrt(v * v + 2 * gm / r) - Math.sqrt(gm / r);
+  });
+}
+
 /** Fill in budgets and years that suit the route. */
 async function newRoute() {
   $("suggest").hidden = !own;
@@ -68,7 +81,7 @@ async function newRoute() {
   try {
     const { orbits } = await getJSON("/api/orbits?date=" + ($("date").value || catalog.limits.date[0]));
     if (own || route !== $("origin").value + $("destination").value) return;
-    const s = suggest(orbits[$("origin").value], orbits[$("destination").value], SPANS, catalog.limits.dv_km_s);
+    const s = suggest(orbits[$("origin").value], orbits[$("destination").value], SPANS, catalog.limits.dv_km_s, orbitCosts());
     $("lo").value = num(s.lo); $("hi").value = num(s.hi); $("years").value = s.years;
     changed();
   } catch (e) { failed(e); }
@@ -77,7 +90,7 @@ async function newRoute() {
 function address() {
   const { origin, destination, date, years, accel_g, lo, hi } = query;
   const at = picked && spot ? { leave: dates[spot[0]], dv_km_s: dvs[spot[1]] } : {};
-  history.replaceState(null, "", "#" + new URLSearchParams({ origin, destination, date, years, accel_g, lo, hi, ...at }));
+  history.replaceState(null, "", "#" + new URLSearchParams({ origin, destination, date, years, accel_g, lo, hi, ...orbitParams(query), ...at }));
 }
 
 function failed(e) {
@@ -90,8 +103,8 @@ function failed(e) {
 
 /** The soonest trip that leaves on the date itself, or null. */
 async function solve(q, date, dv_km_s, signal) {
-  const { origin, destination, accel_g } = q;
-  const r = await fetch("/api/trips", { method: "POST", signal, body: JSON.stringify({ origin, destination, date, dv_km_s, accel_g, may_wait: false }) });
+  const ask = orbiting.ask({ ...orbitParams(q), date, dv_km_s, accel_g: q.accel_g, may_wait: false }, q.origin, q.destination);
+  const r = await fetch("/api/trips", { method: "POST", signal, body: JSON.stringify(ask) });
   if (!r.ok) throw new Error((await r.json()).error);
   let best = null, soonest = Infinity, error = null;
   for await (const m of lines(r.body)) {
@@ -243,7 +256,7 @@ async function load() {
 function details(t, q, date, budget, dv) {
   const box = $("answer"), route = `${names[q.origin]} to ${names[q.destination]}`;
   box.replaceChildren(); $("notes").replaceChildren();
-  $("open").href = "./#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, dv_km_s: dv, accel_g: q.accel_g, may_wait: false });
+  $("open").href = "./#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, dv_km_s: dv, accel_g: q.accel_g, may_wait: false, ...orbitParams(q) });
   $("open").hidden = !t;
   add(box, "p", t ? duration(t.arrive_day - t.depart_day) : "No trip found", "big");
   if (!t) {
@@ -259,6 +272,7 @@ function details(t, q, date, budget, dv) {
     if (dv !== budget) note(`This trip was found with a budget of ${num(dv)} km/s. The search did no better with ${num(budget)}, so the planner opens with ${num(dv)}.`);
     if (t.inside_sun_limit) note(`This path passes ${num(t.sun_min_au, 2)} AU from the Sun, inside the ${catalog.sun_min_au} AU limit.`, true);
     if (t.model === "estimate") note("The precise solve failed here, so this is an estimate.", true);
+    for (const [text, warn] of orbiting.notes(q, [q.origin, q.destination])) note(text, warn);
   }
   note("Each spot is a trip that leaves on that date, direct or with one extra burn on the way. Flybys are not searched here. They can beat these trips on small budgets, so try the planner with waiting allowed.");
 }
@@ -520,6 +534,8 @@ try {
   $("date").value = /^\d{4}-\d\d-\d\d$/.test(p.get("date")) ? p.get("date") : iso(now - now.getTimezoneOffset() * 60000);
   const accel = +p.get("accel_g") > 0 ? +p.get("accel_g") : 3;
   $("accel").value = num(accel); $("accel-slide").value = Math.log10(accel);
+  orbiting = new Orbits($("orbit-options"), catalog, { few: true, shown: () => [$("origin").value, $("destination").value], changed: wait => wait ? changed(wait) : newRoute() });
+  orbiting.fill(p);
   listen();
   if (+p.get("lo") > 0 && +p.get("hi") > 0 && SPANS.includes(+p.get("years"))) {
     $("lo").value = num(+p.get("lo")); $("hi").value = num(+p.get("hi")); $("years").value = p.get("years");

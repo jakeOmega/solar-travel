@@ -4,6 +4,7 @@
 //! moving with that orbit, as other trips match the motion of a body.  The orbit lies in the plane of
 //! the other body's own.  Any place on it will do, so this tries places all round and keeps the soonest.
 use crate::bodies::*;
+use crate::moor::{End, Moorings};
 use crate::plan::{plan as plan_one, Found};
 use crate::stop::Stop;
 use crate::thrust::{burn_up, seed, solve, Direct, Effort, Task};
@@ -21,7 +22,17 @@ fn length(direct: &Direct) -> f64 {
 
 /// Like plan::plan, for a task with SUN at one end.  Each trip comes with the task it solves, which
 /// names a place on the orbit instead of SUN.
-pub fn plan(sky: &Sky, task: &Task, wait: bool, stop: &Stop, report: &mut dyn FnMut(&Task, Found)) {
+pub fn plan(
+    sky: &Sky, task: &Task, moorings: Option<&Moorings>, wait: bool, stop: &Stop,
+    report: &mut dyn FnMut(&Task, Found, Option<[End; 2]>),
+) {
+    let whole = task;
+    // choosing a place on the orbit needs only a rough idea of what the other end takes
+    let rough = match moorings {
+        Some(m) => m.rough(task),
+        None => Some(*task),
+    };
+    let Some(task) = &rough else { return };
     let at = |spot: usize| {
         let mut one = *task;
         // rounding must not put the orbit itself out of bounds
@@ -112,15 +123,17 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, stop: &Stop, report: &mut dyn Fn
         }
         let one = at(first + step);
         // flybys take most of the time, and leave some choice of where to join the orbit
-        plan_one(sky, &one, wait, turn % 4 == 0, soonest, stop, &mut |trip| {
+        let one = Task { t0: whole.t0, accel: whole.accel, budget: whole.budget, ..one };
+        plan_one(sky, &one, moorings, wait, turn % 4 == 0, soonest, stop, &mut |one, trip, ends| {
+            let after = ends.map_or(0.0, |e| e[1].time) - whole.t0;
             let (time, lead) = match &trip {
-                Found::Direct(direct) => (length(direct), 0.0),
+                Found::Direct(direct) => (one.t0 + length(direct) + after, 0.0),
                 // instant burns flatter a trip by up to its burn time
-                Found::Patched { plan, .. } => (plan.arrive() - task.t0, burning.max(1e-3 * soonest)),
+                Found::Patched { plan, .. } => (plan.arrive() + after, burning.max(1e-3 * soonest)),
             };
             if time < soonest && (soonest.is_infinite() || time < soonest - lead) {
                 soonest = time;
-                report(&one, trip);
+                report(one, trip, ends);
             }
         });
     }

@@ -5,6 +5,7 @@
 //! searches the rest and polish.rs refines them.
 use crate::bodies::{facts, orbits, Orbits, Pull, Sky, AU, DAY, MU_SUN};
 use crate::lambert::{closest, lambert, lambert_turns, min_sun_distance, Turns, POLE};
+use crate::moor::Moorings;
 use crate::stop::Stop;
 use crate::vector::{geomspace, linspace, vec3, Vec3};
 
@@ -13,17 +14,23 @@ impl Search<'_> {
     /// far from that body, and falling back to burn deep in its gravity would get round that.  So would slowing down
     /// deep in the gravity of the body it is going to, ahead of arriving.
     pub fn pull_accel(&self, home: bool) -> f64 {
-        if home && self.orbits.is_none() { 0.0 } else { self.accel }
+        if home && self.orbits.is_none() && self.moorings.is_none() { 0.0 } else { self.accel }
     }
 
     /// Delta-v to leave a body at `speed` relative to it, or to stop there: from far outside its gravity, or from an orbit.
     pub fn end(&self, body: usize, speed: f64) -> f64 {
+        if let Some(mooring) = self.moorings.and_then(|m| m.at(body)) {
+            return mooring.cost(speed);
+        }
         let ways = self.climbs(body);
         ways.iter().flatten().map(|way| way.cost(speed)).min_by(f64::total_cmp).unwrap_or(speed)
     }
 
     /// The highest speed that `end` gives for this cost, or 0 if it is too little to get away.
     pub fn end_speed(&self, body: usize, cost: f64) -> f64 {
+        if let Some(mooring) = self.moorings.and_then(|m| m.at(body)) {
+            return mooring.speed(cost);
+        }
         let ways = self.climbs(body);
         ways.iter().flatten().map(|way| way.speed(cost)).max_by(f64::total_cmp).unwrap_or(cost.max(0.0))
     }
@@ -136,7 +143,10 @@ pub struct Search<'a> {
     /// Keep-out distance from the Sun, AU
     pub sun_min: f64,
     /// The bodies at the ends and the size of the orbit around each, m.  None if trips start and end outside their gravity.
+    /// This takes any amount of time to get in and out of them for granted.
     pub orbits: Option<[(usize, f64); 2]>,
+    /// The same where time matters
+    pub moorings: Option<&'a Moorings>,
 }
 
 /// A flyby whose size of burn and turn beyond the planet's reach are still apart.
@@ -210,8 +220,9 @@ fn search(on: &Search, ends: (usize, usize), leave: &[f64], arrive: &[f64], limi
             }
             let Some((a, b)) = lambert(r1, r2, end - start, MU_SUN, false) else { continue };
             let out = (a - v1).norm();
-            let total = out + (b - v2).norm();
-            if out <= limit && total < best.0 && min_sun_distance(r1, a, r2, b, MU_SUN) > on.sun_min * AU {
+            let paid = on.end(ends.0, out);
+            let total = paid + on.end(ends.1, (b - v2).norm());
+            if paid <= limit && total < best.0 && min_sun_distance(r1, a, r2, b, MU_SUN) > on.sun_min * AU {
                 *best = (total, start);
             }
         }
@@ -446,7 +457,7 @@ fn midcourse_grid(on: &Search, origin: usize, destination: usize, horizon: f64) 
             let place = (e1 * angle.cos() + e2 * angle.sin()) * (radius * AU);
             for days in geomspace(15.0, 260.0, 24) {
                 let Some((a, b)) = lambert(r0, place, days * DAY, MU_SUN, false) else { continue };
-                let cost = (a - v0).norm();
+                let cost = on.end(origin, (a - v0).norm());
                 if min_sun_distance(r0, a, place, b, MU_SUN) > 0.99 * on.sun_min * AU && cost < 1.05 * on.budget {
                     burns.push((Burn { leg: 0, t: days * DAY, place }, b, cost));
                 }
@@ -465,7 +476,7 @@ fn midcourse_grid(on: &Search, origin: usize, destination: usize, horizon: f64) 
                 continue;
             }
             let Some((a, b)) = lambert(burn.place, r, time - burn.t, MU_SUN, false) else { continue };
-            let cost = first + (a - coming).norm() + (b - v).norm();
+            let cost = first + (a - coming).norm() + on.end(destination, (b - v).norm());
             if cost < best.map_or(f64::INFINITY, |b| b.0) && min_sun_distance(burn.place, a, r, b, MU_SUN) > 0.99 * on.sun_min * AU {
                 best = Some((cost, burn));
             }

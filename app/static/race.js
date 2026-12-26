@@ -4,6 +4,7 @@ import { GROUPS_OF_PLACES, abilities, add, duration, getJSON, lines, list, num, 
 import { Course, finishers, ignoredBurn, pace } from "./course.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap } from "./map.js";
+import { Orbits } from "./orbits.js";
 import { player } from "./playback.js";
 import { fitSlider } from "./sliders.js";
 
@@ -59,7 +60,7 @@ class RaceMap extends SkyMap {
 }
 
 const map = new RaceMap($("map"));
-let catalog, names, major, ships = [];
+let catalog, orbiting, names, major, ships = [];
 let query, sky = null, clock = null, spot = 0, request = null;
 const solved = new Map();                        // request text: { trip } or { problem }
 
@@ -165,7 +166,8 @@ function readForm() {
   const [from, to] = catalog.limits.date;
   if (!q.date || q.date < from || q.date > to) return { problem: `Pick a date from ${from.slice(0, 4)} to ${to.slice(0, 4)}.` };
   if (q.origin === q.destination) return { problem: "Pick two different bodies." };
-  return { q };
+  const wrong = orbiting.read(q);
+  return wrong ? { problem: wrong } : { q };
 }
 
 async function solveShip(body, signal) {
@@ -193,7 +195,7 @@ async function run() {
   $("to-planner").href = "./#" + new URLSearchParams(q);
   for (const s of ships) {
     const issue = shipProblem(s);
-    s.key = JSON.stringify({ ...q, ship: engine(s) });
+    s.key = JSON.stringify(orbiting.ask({ ...q, ship: engine(s) }, q.origin, q.destination));
     s.result = issue ? { problem: issue } : solved.get(s.key);
   }
   const todo = [...new Set(ships.filter(s => !s.result).map(s => s.key))], all = todo.length;
@@ -294,7 +296,7 @@ function results() {
     + " Payload means everything but propellant, the engine included.");
   if (ships.some(s => driveOf(s).group === "fiction")) note("Drives from science fiction are marked in their notes, which say what is estimated.");
   if (ships.some(s => driveOf(s).note.includes("Solar powered"))) note("Solar-powered drives lose thrust far from the Sun. The planner keeps it constant.");
-  note("Trips start and end matched to each body's motion, outside its gravity well.");
+  for (const [text] of orbiting.notes(query, [query.origin, query.destination])) note(text);
 }
 
 // ---- lanes and time ----
@@ -423,6 +425,7 @@ function fromAddress() {
   $("destination").value = names[p.get("destination")] ? p.get("destination") : "mars";
   $("date").value = /^\d{4}-\d\d-\d\d$/.test(p.get("date")) ? p.get("date") : `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   $("may-wait").checked = p.get("may_wait") !== "false";
+  orbiting.fill(p);
   for (const text of p.getAll("ship").slice(0, MOST)) {
     const [drive, count, dry_t, ratio] = text.split("~");
     if (!DRIVES.some(d => d.id === drive)) continue;
@@ -449,6 +452,7 @@ try {
   if (!catalog.limits.ship) status("This solver can't describe ships by their engine, so there is nothing to race.", true);
   else {
     fitSlider($("ratio-slide"), catalog.limits.ship.propellant_ratio);
+    orbiting = new Orbits($("orbit-options"), catalog, { few: true, shown: () => [$("origin").value, $("destination").value], changed });
     listen();
     fromAddress();
     drawShips();

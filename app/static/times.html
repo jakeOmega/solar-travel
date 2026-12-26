@@ -39,18 +39,7 @@
   </div>
   <label class="check by-time"><input type="checkbox" id="may-wait"> Wait at the origin if that arrives sooner</label>
   <label class="check by-dv"><input type="checkbox" id="flybys"> Fly by planets if that saves delta-v</label>
-  <label class="check by-dv"><input type="checkbox" id="low-orbits"> Count leaving and entering orbits</label>
-  <div id="orbits" class="by-dv" hidden>
-    <div class="slider">
-      <label for="orbit-all">Altitude at every body</label>
-      <span class="number"><input id="orbit-all" inputmode="decimal" autocomplete="off" placeholder="low" aria-describedby="orbit-hint"> km</span>
-    </div>
-    <p class="hint" id="orbit-hint">Leave it empty for a low orbit around each.</p>
-    <details>
-      <summary>Set body by body</summary>
-      <div id="orbit-each"></div>
-    </details>
-  </div>
+  <div id="orbit-options"></div>
   <div>
     <p id="status" role="status"></p>
     <progress id="progress" max="1" value="0" aria-label="Trips solved" hidden></progress>

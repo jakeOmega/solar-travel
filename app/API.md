@@ -20,7 +20,8 @@ Errors are `{"error": "message"}` with status 400 for a bad request and 404 for 
             "within_days": [30, 109575], "any_days": 36525000},
  "sun_min_au": 0.1, "sun_orbit_au": 0.1,
  "bodies": [{"id": "mercury", "name": "Mercury", "radius_km": 2439.7,
-             "group": "planet", "major": true, "orbit_km": {"usual": 200, "range": [50, 107869]}}]}
+             "group": "planet", "major": true, "orbit_km": {"usual": 200, "range": [50, 107869]},
+             "gm_km3_s2": 22032}]}
 ```
 
 Bodies are listed outward from the Sun. `group` is `planet`, `dwarf` (which includes likely
@@ -85,6 +86,13 @@ are sent, `ship` is used. The replies have the same form either way.
 reply then count from that moment. The start has to be within the limits on `date`. The grand tour (`tour.html`) uses
 it to leave a body as soon as a stay is over.
 
+`low_orbits` (default false) starts and ends trips in circular orbits around their bodies, in place of matching each
+body's motion far outside its gravity. `origin_orbit_km` and `destination_orbit_km` set the altitudes, within the body's
+`orbit_km.range` in the catalog. Without them it is `orbit_km.usual`. The first and last events hold all the delta-v of
+leaving one orbit and entering the other. A ship may drop low first and burn there. Its path starts when it leaves the
+orbit and ends when it is in the other, with the body's own positions for the time it is still close to it. This has no
+effect at the Sun, stars and the lens focus. The Rattle backend has it and the Python one doesn't.
+
 To ask for the least delta-v instead of the earliest arrival, send `within_days` in place of `dv_km_s`, and `flybys`
 to allow them (default true):
 
@@ -93,9 +101,7 @@ to allow them (default true):
 ```
 
 The ship may wait, but has to arrive within that many days of the start. For no deadline, send `limits.any_days`: the
-search then looks 300 years ahead, or all of it for a star. `low_orbits` (default false) counts leaving a low orbit and
-entering one, in the first and last events, in place of starting and ending far outside each body's gravity. `origin_orbit_km` and `destination_orbit_km` set the
-altitudes of those orbits, within the body's `orbit_km.range` in the catalog. Without them it is `orbit_km.usual`. `may_wait` and `ship` don't apply. The trip
+search then looks 300 years ahead, or all of it for a star. `may_wait` and `ship` don't apply. The trip
 with the lowest `dv_used_km_s` is best, and one without flybys comes first if there is one. The Rattle backend has this
 and the Python one doesn't.
 

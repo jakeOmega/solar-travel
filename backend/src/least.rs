@@ -280,7 +280,7 @@ fn thrust_cost(on: &Search, task: &Task, direct: &Direct) -> f64 {
 /// Reports trips that arrive within `limit` of the task's date, each cheaper than the last.  The task's budget is ignored.
 /// Each comes with the task it solves, which names a place on the Sun's orbit instead of SUN.
 pub fn plan(sky: &Sky, task: &Task, limit: f64, flybys_too: bool, orbits: Option<[(usize, f64); 2]>, stop: &Stop, report: &mut dyn FnMut(&Task, Found)) {
-    let on = Search { sky, stop, budget: 0.0, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits };
+    let on = Search { sky, stop, budget: 0.0, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits, moorings: None };
     let sun = task.origin == SUN || task.destination == SUN;
     let at = |spot: usize| {
         let mut one = *task;
