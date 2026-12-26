@@ -1,5 +1,5 @@
 // Travel-time map: solves every ordered pair of bodies through /api/trips, then fits the map.
-import { add, duration, getJSON, lines, num } from "./common.js";
+import { GROUPS_OF_PLACES, add, duration, getJSON, lines, num, placesOf, startOf } from "./common.js";
 import { filmStrip } from "./film.js";
 import { fit } from "./fit.js";
 import { around } from "./series.js";
@@ -101,7 +101,7 @@ async function solveAll(q) {
   const put = now => { ids = want; query = q; shownDate = q.date; sky = now; trips = found; address(); refit(); stale(false); };
   const clock = setInterval(tell, 1000);
   try {
-    const now = query?.date === q.date ? sky : (await getJSON(`/api/ephemeris?date=${q.date}&days=1`, signal)).bodies;
+    const now = query?.date === q.date ? sky : startOf(await getJSON(`/api/ephemeris?date=${q.date}&days=1`, signal));
     if (jobs.length) tell();
     const worker = async () => {
       while (next < jobs.length) {
@@ -417,7 +417,9 @@ function results() {
   if (rough) note(`Times that are only estimates, because the precise solve failed: ${rough} of ${total}.`, true);
   if (all.some(t => t.model === "impulsive")) note("Trips that wait, fly by a planet or burn on the way are the best the search found. They may not be the best possible.");
   const slow = all.filter(t => t.arrive_day > 15 * 365.25).length;
-  if (slow) note(`Trips arriving more than 15 years after the date: ${slow} of ${total}. The search for flybys stops there, so faster ones may exist.`, true);
+  const starry = ids.some(id => isDistant(id) && id !== "lens-focus");
+  if (starry) note("Stars are so far away that they push everything else together. Zoom in on a group, or fit errors in percent to give short trips their due.");
+  if (slow && !starry) note(`Trips arriving more than 15 years after the date: ${slow} of ${total}. The search for flybys stops there, so faster ones may exist.`, true);
   if (drawn.at.sun) note(`A ship can't stop at the Sun, so its distance is the time to or from a circular orbit ${catalog.sun_orbit_au} AU out, joined wherever suits the trip best.`);
   const uneven = drawn.pairs.map(({ a, b }) => [a, b, oneWay(a, b), oneWay(b, a)]).filter(r => r[2] != null && r[3] != null)
     .sort((r, s) => Math.abs(Math.log(s[2] / s[3])) - Math.abs(Math.log(r[2] / r[3])))[0];
@@ -455,7 +457,8 @@ function table() {
 
 // ---- start ----
 
-const isMain = id => id === "sun" || catalog.bodies.find(b => b.id === id).major;
+const isMain = id => id === "sun" || !!catalog.bodies.find(b => b.id === id)?.major;
+const isDistant = id => !!catalog.distant?.some(b => b.id === id);
 
 /** The times count or the errors weigh differently: the trips stand, but every map is fitted again. */
 async function recount() {
@@ -483,7 +486,7 @@ function listen() {
   $("bodies").addEventListener("change", () => changed(400));
   const tick = on => { for (const id of everyone) $("show-" + id).checked = on(id); changed(); };
   $("main-bodies").onclick = () => tick(isMain);
-  $("all-bodies").onclick = () => tick(() => true);
+  $("all-bodies").onclick = () => tick(id => !isDistant(id));
   $("controls").addEventListener("submit", e => { e.preventDefault(); changed(); });
   $("zoom-in").onclick = () => zoom(1.6);
   $("zoom-out").onclick = () => zoom(1 / 1.6);
@@ -535,11 +538,12 @@ function fromAddress() {
 
 try {
   catalog = await getJSON("/api/catalog");
-  const list = [...(catalog.sun_orbit_au ? [{ id: "sun", name: "Sun", group: "planet" }] : []), ...catalog.bodies];
+  const list = [...(catalog.sun_orbit_au ? [{ id: "sun", name: "Sun", group: "planet" }] : []), ...placesOf(catalog)];
   names = Object.fromEntries(list.map(b => [b.id, b.name]));
   everyone = list.map(b => b.id);
-  const groups = { planet: catalog.sun_orbit_au ? "Sun and planets" : "Planets", dwarf: "Dwarf planets and candidates", asteroid: "Asteroids" };
+  const groups = { ...GROUPS_OF_PLACES, ...(catalog.sun_orbit_au && { planet: "Sun and planets" }) };
   for (const [g, title] of Object.entries(groups)) {
+    if (!list.some(b => b.group === g)) continue;
     add($("bodies"), "h2", title);
     for (const b of list) if (b.group === g) {
       const label = add($("bodies"), "label"), box = add(label, "input");

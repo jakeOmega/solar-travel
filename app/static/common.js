@@ -14,6 +14,16 @@ export function duration(days) {
   return plural(num(days / 365.25), "year");
 }
 
+export const LIGHT_YEAR = 63241.077;             // AU
+
+/** A distance in AU, or in light-years once those are handier. */
+export const distance = au => au < 0.1 * LIGHT_YEAR ? `${num(au)} AU` : plural(num(au / LIGHT_YEAR), "light-year");
+
+/** Everywhere a ship can go, by group.  `distant` is missing from backends that stay within the Solar System. */
+export const GROUPS_OF_PLACES = { planet: "Planets", dwarf: "Dwarf planets and candidates", asteroid: "Asteroids",
+  beyond: "Beyond the planets", star: "Stars" };
+export const placesOf = catalog => [...catalog.bodies, ...catalog.distant ?? []];
+
 export function add(parent, tag, text, cls) {
   const e = document.createElement(tag);
   if (text != null) e.textContent = text;
@@ -26,6 +36,22 @@ export async function getJSON(url, signal) {
   const r = await fetch(url, { signal }), body = await r.json();
   if (!r.ok) throw new Error(body.error);
   return body;
+}
+
+/** Positions at the start of an ephemeris reply, by body: the distant places next to the others. */
+export const startOf = ({ bodies, distant = {} }) => ({ ...bodies, ...Object.fromEntries(Object.entries(distant).map(([id, d]) => [id, { pos: [d.pos] }])) });
+
+/**
+ * Where everything is from `date` until the last of `ends`, in days.  Trips to the stars can take thousands of
+ * years, so then the planets are only known for the first years and around each end.
+ */
+export async function skyFor(date, ends, signal) {
+  const last = Math.max(1, ...ends), get = (days, from) => getJSON(`/api/ephemeris?date=${date}&days=${days}${from ? `&from=${from}` : ""}`, signal);
+  if (last <= 40000) return get(last);
+  const starts = [...new Set(ends)].filter(d => d > 4000).map(d => Math.floor(d - 200)).sort((a, b) => a - b);
+  const [sky, ...late] = await Promise.all([get(4000), ...starts.map(from => get(600, from))]);
+  sky.late = late.map(({ bodies }, i) => ({ from: starts[i], bodies }));
+  return sky;
 }
 
 export async function* lines(body) {

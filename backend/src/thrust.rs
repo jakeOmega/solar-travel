@@ -9,13 +9,16 @@
 //! burn, coast, burn.  When the budget is not used up, the engine runs except for the shortest
 //! allowed coast: then W is equal at both switches and m ends at 0.  The costates and m share an
 //! arbitrary scale, fixed by their starting size, which keeps Newton's method well scaled.
-use crate::bodies::{Sky, AU, C, DAY, MU_SUN};
+use crate::bodies::{is_star, Sky, AU, C, DAY, MU_SUN, YEAR};
+use crate::far;
 use crate::lambert::{lambert, min_sun_distance};
 use crate::stop::Stop;
 use crate::vector::{geomspace, linspace, solve_linear, vec3, Vec3};
 
 /// About 330 years; the position tables end in 2470.
 pub const LONGEST: f64 = 120000.0 * DAY;
+/// The same for a trip to or from a star.  Stars don't move in straight lines for much longer.
+pub const LONGEST_FAR: f64 = 100000.0 * YEAR;
 /// Smallest coast as a share of the trip, the time to turn the ship over.
 pub const FLIP: f64 = 0.01;
 /// Integration steps in the coast.
@@ -183,6 +186,18 @@ pub struct Task {
     pub sun_min: f64,
 }
 
+impl Task {
+    /// To or from a star
+    pub fn interstellar(&self) -> bool {
+        is_star(self.origin) || is_star(self.destination)
+    }
+
+    /// Longest trip to look for, s
+    pub fn longest(&self) -> f64 {
+        if self.interstellar() { LONGEST_FAR } else { LONGEST }
+    }
+}
+
 /// How a coasting arc goes.
 #[derive(Clone, Copy, PartialEq)]
 enum Way {
@@ -193,12 +208,16 @@ enum Way {
     Straight,
 }
 
-fn fast_model(sky: &Sky, task: &Task, eff: f64, way: Way) -> Option<Seed> {
+/// `start`: position and velocity to leave from, if not the origin's
+fn fast_model(sky: &Sky, task: &Task, start: Option<(Vec3, Vec3)>, eff: f64, way: Way) -> Option<Seed> {
     let a = task.accel;
     let mut lag1 = 0.0;
     let mut out = None;
     for _ in 0..4 {
-        let (r1, v1) = sky.state(task.origin, task.t0 + lag1);
+        let (r1, v1) = match start {
+            Some((r, v)) => (r + v * lag1, v),
+            None => sky.state(task.origin, task.t0 + lag1),
+        };
         let (r2, v2) = sky.state(task.destination, task.t0 + lag1 + eff);
         let (w1, w2) = match way {
             Way::Straight => ((r2 - r1) / eff, (r2 - r1) / eff),
@@ -229,15 +248,29 @@ fn fast_model(sky: &Sky, task: &Task, eff: f64, way: Way) -> Option<Seed> {
 /// Shortest trip whose fast-model cost fits the budget.  It also covers a trip limited by acceleration,
 /// where the coast shrinks to its floor first.  `points`: trip times tried at first, normally 600.
 pub fn seed(sky: &Sky, task: &Task, sun_min: f64, points: usize) -> Option<Seed> {
-    seed_among(sky, task, sun_min, points, &[Way::Forward, Way::Backward])
+    seed_among(sky, task, None, sun_min, points, &[Way::Forward, Way::Backward])
 }
 
-fn seed_among(sky: &Sky, task: &Task, sun_min: f64, points: usize, ways: &[Way]) -> Option<Seed> {
-    let (r1, r2) = (sky.place(task.origin, task.t0), sky.place(task.destination, task.t0));
+impl Seed {
+    /// The fast model without the Sun's pull, from a place and velocity in open space at the task's date.
+    pub fn free(sky: &Sky, task: &Task, r: Vec3, v: Vec3) -> Option<Seed> {
+        seed_among(sky, task, Some((r, v)), 0.0, 600, &[Way::Straight])
+    }
+
+    /// Directions of the two burns
+    pub fn pushes(&self) -> (Vec3, Vec3) {
+        (self.e1, self.e2)
+    }
+}
+
+fn seed_among(
+    sky: &Sky, task: &Task, start: Option<(Vec3, Vec3)>, sun_min: f64, points: usize, ways: &[Way],
+) -> Option<Seed> {
+    let (r1, r2) = (start.map_or_else(|| sky.place(task.origin, task.t0), |s| s.0), sky.place(task.destination, task.t0));
     let d = (r2 - r1).norm();
     let low = 0.3 * (d / (task.accel * (task.budget / task.exhaust).min(600.0).exp()) + (d / C) * (d / C)).sqrt();
     let mean = 0.5 * (r2.norm() + r1.norm());
-    let high = (4.0 * std::f64::consts::PI * (mean * mean * mean / MU_SUN).sqrt()).min(LONGEST);
+    let high = (4.0 * std::f64::consts::PI * (mean * mean * mean / MU_SUN).sqrt()).min(task.longest());
     let mut best: Option<Seed> = None;
     for &way in ways {
         let mut grid = geomspace(low, high, points);
@@ -246,7 +279,7 @@ fn seed_among(sky: &Sky, task: &Task, sun_min: f64, points: usize, ways: &[Way])
             found = None;
             let mut at = 0;
             for (i, &eff) in grid.iter().enumerate() {
-                let Some(m) = fast_model(sky, task, eff, way) else { continue };
+                let Some(m) = fast_model(sky, task, start, eff, way) else { continue };
                 let fits = m.dv1 + m.dv2 <= task.budget && m.coast >= FLIP * m.tof && m.sun >= sun_min * AU;
                 if fits && found.is_none_or(|b: Seed| m.tof < b.tof) {
                     found = Some(m);
@@ -268,7 +301,7 @@ fn seed_among(sky: &Sky, task: &Task, sun_min: f64, points: usize, ways: &[Way])
 }
 
 /// The seed that arrives first among departures up to `window` from t0, with its delay.
-fn best_seed(sky: &Sky, task: &Task, window: f64, stop: &Stop) -> Option<(f64, Seed)> {
+pub fn best_seed(sky: &Sky, task: &Task, window: f64, stop: &Stop) -> Option<(f64, Seed)> {
     let step = if window < 300.0 * DAY { window / 40.0 } else { (25.0 * DAY).max(window / 60.0) };
     let later = |delay: f64| Task { t0: task.t0 + delay, ..*task };
     let mut best: Option<(f64, Seed)> = None;
@@ -720,7 +753,7 @@ impl Shooting<'_> {
 
     fn each_side(&mut self, pull: f64) -> Option<Found> {
         let task = Task { t0: self.task.t0 + self.delay, ..*self.task };
-        let near = seed_among(self.sky, &task, 0.0, 600, &[Way::Straight])?;
+        let near = seed_among(self.sky, &task, None, 0.0, 600, &[Way::Straight])?;
         self.on.mu = 0.0;
         let z = self.guess(&near)?;
         let straight = Some(self.settle(z)).filter(Answer::good)?;
@@ -884,6 +917,9 @@ pub fn largest(f: &[f64]) -> f64 {
 ///
 /// It leaves at once, or on the best date within `wait` seconds.
 pub fn solve(sky: &Sky, task: &Task, wait: Option<f64>, effort: Effort, stop: &Stop) -> Option<Direct> {
+    if task.interstellar() || far::weak_to_focus(sky, task) {
+        return far::solve(sky, task, wait, stop);
+    }
     let (delay, mut found) = match wait {
         Some(window) => match best_seed(sky, task, window, stop) {
             Some((delay, seed)) => (delay, Some(seed)),

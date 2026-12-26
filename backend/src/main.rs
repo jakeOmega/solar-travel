@@ -4,6 +4,7 @@
 mod around;
 mod assist;
 mod bodies;
+mod far;
 mod flybys;
 mod json;
 mod lambert;
@@ -227,7 +228,7 @@ fn answer(app: &App, mut stream: TcpStream) -> io::Result<()> {
     let reply = match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/api/catalog") => Ok(trips::catalog()),
         ("GET", "/api/orbits") => trips::orbits(&app.sky, request.value("date")),
-        ("GET", "/api/ephemeris") => trips::ephemeris(&app.sky, request.value("date"), request.value("days")),
+        ("GET", "/api/ephemeris") => trips::ephemeris(&app.sky, request.value("date"), request.value("days"), request.value("from")),
         ("POST", "/api/trips") => match read_query(&request.body) {
             Ok(query) => return solve(app, stream, &query),
             Err(problem) => Err(problem),

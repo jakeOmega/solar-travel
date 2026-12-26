@@ -13,7 +13,7 @@
 //!
 //! Coasting along with the origin counts as waiting there, so the best departure date comes out by itself.
 //! Relativity is left out: the speeds are at most a few thousandths of light speed.
-use crate::bodies::{facts, sun_spot, Sky, AU, MU_SUN, SUN};
+use crate::bodies::{facts, sun_spot, Sky, AU, FAR, MU_SUN, SUN};
 use crate::stop::Stop;
 use crate::thrust::{Task, LONGEST};
 use crate::vector::{solve_linear, vec3, Vec3};
@@ -611,6 +611,9 @@ const WEAK: f64 = 0.5;
 /// The earliest arrival of a trip that may have the Sun at one end, if its engine is weak.  It comes with the task
 /// it solves, which names a place on the orbit around the Sun instead of SUN.
 pub fn plan(sky: &Sky, task: &Task, wait: bool, stop: &Stop) -> Option<(Task, Spiral)> {
+    if task.origin.max(task.destination) >= FAR {
+        return None; // no orbit to aim for
+    }
     let mut one = *task;
     if task.origin == SUN {
         one.origin = sun_spot(task.destination, 0);

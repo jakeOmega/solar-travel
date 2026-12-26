@@ -36,14 +36,14 @@ let state = +seed;
 const random = () => (state = (state * 48271) % 2147483647) / 2147483647;   // the same trips every time
 const between = (low, high) => +(low * (high / low) ** random()).toPrecision(4);
 
-for (const path of ["/api/catalog", "/api/orbits?date=2026-12-24", "/api/ephemeris?date=1977-08-20&days=4000", "/api/orbits?date=nonsense"]) {
+for (const path of ["/api/catalog", "/api/orbits?date=2026-12-24", "/api/ephemeris?date=1977-08-20&days=4000", "/api/ephemeris?date=2026-12-24&days=600&from=170000", "/api/orbits?date=nonsense"]) {
   const a = await (await fetch(url + path)).text(), b = await here("GET " + path);
   const x = numbers(a), y = numbers(b), apart = x.length === y.length ? Math.max(0, ...x.map((v, i) => Math.abs(v - y[i]))) : Infinity;
   console.log(path, a.trim() === b.trim() ? "same" : apart < 1e-5 ? `within ${apart.toExponential(0)} AU` : `DIFFERENT by ${apart}`);
 }
 function numbers(text) { return (text.match(/-?\d+(\.\d+)?(e-?\d+)?/g) ?? []).map(Number); }
 
-const bodies = JSON.parse(await here("GET /api/catalog")).bodies.map(b => b.id);
+const catalog = JSON.parse(await here("GET /api/catalog")), bodies = [...catalog.bodies, ...catalog.distant].map(b => b.id);
 let same = 0, times = [0, 0];
 for (let i = 0; i < +count; i++) {
   const origin = bodies[Math.floor(random() * bodies.length)];

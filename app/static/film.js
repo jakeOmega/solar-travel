@@ -1,6 +1,6 @@
 // The strip under the travel-time map that animates it over a run of dates.
 // It solves every date's trips, has series.js line the maps up, then plays them.
-import { add, duration, getJSON } from "./common.js";
+import { add, duration, getJSON, startOf } from "./common.js";
 import { jumps, sequence, useLaterTrips } from "./series.js";
 
 const $ = id => document.getElementById(id);
@@ -102,7 +102,7 @@ export function filmStrip(page) {
       };
       const skies = async () => {
         for (const date of p.dates) if (!store.skies.has(date)) {
-          store.skies.set(date, (await getJSON(`/api/ephemeris?date=${date}&days=1`, signal)).bodies);
+          store.skies.set(date, startOf(await getJSON(`/api/ephemeris?date=${date}&days=1`, signal)));
         }
       };
       await Promise.all([skies(), ...Array.from({ length: page.parallel }, worker)]);

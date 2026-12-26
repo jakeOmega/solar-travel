@@ -33,6 +33,10 @@ destination, meaning a circular orbit that far from the Sun, in the plane of the
 A ship may join or leave it at any point, moving with it. The Sun is not in `bodies`, because it has
 no orbit or ephemeris. The Rattle backend has it and the Python one doesn't.
 
+`distant` is optional too: places beyond the bodies, in the same form plus `au`, their distance from the Sun at
+J2000. `group` is `beyond` (the gravity lens focus) or `star`. `/api/trips` takes them at either end. They move in straight
+lines and have no orbits, so `/api/orbits` leaves them out. The Rattle backend has them and the Python one doesn't.
+
 ## GET /api/orbits?date=2026-12-24
 
 `{"orbits": {"mercury": [[x, y, z], ...]}}`. A closed outline of each body's orbit on that date,
@@ -46,7 +50,11 @@ Samples from day 0 to `days`, `step` days apart, for cubic Hermite interpolation
 AU per day. A step of 1/24 of an orbit at perihelion distance, and at most 400 days,
 keeps the error near 1 part in 100,000. `days` may be up
 to 120,000, because slow direct trips to the outermost bodies can take centuries. No trip
-is longer than that.
+is longer than that, except to or from a star, where it can take up to 100,000 years.
+
+A backend with `distant` places adds `"distant": {"sirius": {"pos": [x, y, z], "vel": [x, y, z]}}`, with positions on day 0.
+It also takes `from`: the samples then start that many days after the date, and days count from there. After 2470 the
+planets go on along the ellipses they were on, so their places slowly become guesses.
 
 ## POST /api/trips
 
@@ -111,6 +119,8 @@ The launch window chart (`launch.html`) sends up to 4,800 of these with `may_wai
 | `path` | `day`, `pos`, `speed_km_s`: one entry per point. `thrust`: one flag per segment, so one shorter |
 
 A day may repeat in `path` where speed jumps, at an instant burn or a flyby.
+
+Trips to or from a star are `direct` or `window`, and each burn points one way.
 
 A `direct` or `window` trip in `full-thrust` has a `burn` too if it had to bend around the Sun.
 

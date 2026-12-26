@@ -68,6 +68,9 @@ def solve(q):
 
 
 def body_at(eph, body, day):
+    if body in eph.get("distant", {}):
+        d = eph["distant"][body]
+        return np.array(d["pos"]) + day * np.array(d["vel"])
     e = eph["bodies"][body]
     i = min(int(day / e["step"]), len(e["pos"]) - 2)
     s = day / e["step"] - i
@@ -83,13 +86,17 @@ def check_trip(q, t):
     assert len(day) == len(pos) == len(p["speed_km_s"]) == len(p["thrust"]) + 1
     assert (np.diff(day) >= 0).all()
     assert abs(day[0] - t["depart_day"]) < 1e-5 and abs(day[-1] - t["arrive_day"]) < 1e-5
-    eph = get("/api/ephemeris?date=%s&days=%r" % (q["date"], t["arrive_day"] + 1))
+    # slow trips to the stars outlast the longest reply, so look at each end by itself
+    long = t["arrive_day"] > 100000
+    eph = get("/api/ephemeris?date=%s&days=%r" % (q["date"], t["depart_day"] + 1 if long else t["arrive_day"] + 1))
+    end = get("/api/ephemeris?date=%s&days=1&from=%r" % (q["date"], t["arrive_day"])) if long else eph
     size = np.linalg.norm(pos, axis=1).max()
     for e in ev:
         if e["body"]:
             i = np.argmin(abs(day - e["day"]))
-            miss = np.linalg.norm(pos[i] - body_at(eph, e["body"], e["day"]))
-            assert miss < 1e-4 * size, (e["type"], e["body"], miss)
+            miss = np.linalg.norm(pos[i] - (body_at(end, e["body"], 0) if long and e["type"] == "arrive"
+                                             else body_at(eph, e["body"], e["day"])))
+            assert miss < min(1e-4 * size, 0.01), (e["type"], e["body"], miss)
     assert t["dv_used_km_s"] <= budget(q) * (1 + 1e-6)
     assert abs(sum(e["dv_km_s"] for e in ev) - t["dv_used_km_s"]) < 1e-6
     assert ev[0]["type"] == "depart" and ev[-1]["type"] == "arrive"
@@ -198,6 +205,51 @@ def test_catalog_and_orbits():
         assert np.allclose(ring[0], ring[-1], atol=1e-5)
         gap = np.linalg.norm(ring - p, axis=1).min() / np.linalg.norm(p)
         assert gap < 0.02, (b, gap)
+
+
+def test_distant():
+    c = get("/api/catalog")
+    if "distant" not in c:
+        print("    this backend stays within the Solar System")
+        return
+    eph = get("/api/ephemeris?date=2000-01-01&days=1")["distant"]
+    assert [d["id"] for d in c["distant"]] == list(eph)
+    for d in c["distant"]:
+        assert abs(np.linalg.norm(eph[d["id"]]["pos"]) / d["au"] - 1) < 1e-3, d["id"]
+    # known: Alpha Centauri comes to about 3.2 light-years in about 28,000 years, Barnard's Star to 3.8 in 9,800
+    for star, year, light_years in (("alpha-centauri", 28000, 3.2), ("barnards-star", 9800, 3.8)):
+        r, v = (np.array(eph[star][k]) for k in ("pos", "vel"))
+        t = -r @ v / (v @ v)
+        assert abs(t / 365.25 / year - 1) < 0.05 and abs(np.linalg.norm(r + v * t) / 63241 / light_years - 1) < 0.03, star
+    # the focus is opposite TRAPPIST-1
+    a, b = np.array(eph["lens-focus"]["pos"]), np.array(eph["trappist-1"]["pos"])
+    assert a @ b / np.linalg.norm(a) / np.linalg.norm(b) < -0.999999
+
+    q = dict(Q, origin="earth", destination="alpha-centauri")
+    weak = ship(9000, 200, 100, 20, origin="earth", destination="alpha-centauri")     # weaker than the Sun's pull
+    cases = [dict(q, dv_km_s=1e6, accel_g=1), dict(q, dv_km_s=100000, accel_g=0.01), dict(q, dv_km_s=100, accel_g=1), weak,
+             dict(q, origin="sun", dv_km_s=1000, accel_g=1), dict(q, origin="trappist-1", destination="mars", dv_km_s=1000, accel_g=1),
+             dict(q, origin="barnards-star", destination="sirius", dv_km_s=1e5, accel_g=1), dict(q, destination="lens-focus", dv_km_s=100),
+             dict(q, origin="lens-focus", destination="neptune", dv_km_s=1000), dict(q, destination="trappist-1", dv_km_s=1e5, date="2027-03-06")]
+    with ThreadPoolExecutor(min(4, os.cpu_count())) as pool:
+        found = list(pool.map(solve, cases))
+    for q1, ts in zip(cases, found):
+        assert ts, q1
+        for t in ts:
+            if "sun" not in (q1["origin"], q1["destination"]):
+                check_trip(q1, t)
+            assert not t["inside_sun_limit"]
+        if q1["destination"] != "lens-focus":
+            assert ts[0]["model"] == "full-thrust"
+        print("    %s to %s: %.1f years" % (q1["origin"], q1["destination"], ts[0]["arrive_day"] / 365.25))
+    # A ship pushing at 1 g to the middle and back down: t = 2 / a sqrt((1 + a d / 2)^2 - 1), and acosh on board, in years and
+    # light-years.  This one has a little less budget than that takes.
+    a, d = 9.80665 * 3.15576e7 / 299792458, 4.32
+    top = 2 / a * np.sqrt((1 + a * d / 2)**2 - 1), 2 / a * np.arccosh(1 + a * d / 2)
+    t = found[0][0]
+    assert abs(t["arrive_day"] / 365.25 / top[0] - 1) < 0.01 and abs(t["ship_days"] / 365.25 / top[1] - 1) < 0.03, (t["ship_days"] / 365.25, top)
+    # slower than the star itself
+    assert solve(dict(q, destination="barnards-star", dv_km_s=100, accel_g=1)) == []
 
 
 def test_sun():

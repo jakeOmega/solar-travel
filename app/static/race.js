@@ -1,6 +1,6 @@
 // Sends several drives on the same trip and plays them side by side.
 
-import { abilities, add, duration, getJSON, lines, list, num } from "./common.js";
+import { GROUPS_OF_PLACES, abilities, add, duration, getJSON, lines, list, num, placesOf, skyFor } from "./common.js";
 import { Course, finishers, ignoredBurn, pace } from "./course.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap } from "./map.js";
@@ -229,11 +229,12 @@ async function run() {
 
 /** Show the race as far as it is solved. */
 async function refresh(signal) {
-  const need = Math.max(1, ...ships.map(s => s.result?.trip?.arrive_day ?? 0)), { date } = query;
-  if (sky?.date !== date || sky.days < need) {
+  const ends = ships.map(s => s.result?.trip?.arrive_day ?? 0), need = Math.max(1, ...ends), { date } = query;
+  // over 40,000 days only the time around each arrival is known
+  if (sky?.date !== date || sky.days < need || need > 40000 && sky.ends !== ends.join()) {
     const [{ orbits }, eph] = await Promise.all([sky?.date === date ? sky : getJSON(`/api/orbits?date=${date}`, signal),
-      getJSON(`/api/ephemeris?date=${date}&days=${Math.min(120000, need)}`, signal)]);
-    if (!(sky?.date === date && sky.days >= need)) sky = { date, orbits, eph, days: need };   // another ship may have fetched more
+      skyFor(date, ends, signal)]);
+    if (need > 40000 || !(sky?.date === date && sky.days >= need)) sky = { date, orbits, eph, days: need, ends: ends.join() };   // another ship may have fetched more
   }
   if (signal.aborted) return;
   for (const s of ships) {
@@ -441,13 +442,14 @@ function fromAddress() {
 
 try {
   catalog = await getJSON("/api/catalog");
-  names = Object.fromEntries(catalog.bodies.map(b => [b.id, b.name]));
+  const places = placesOf(catalog);
+  names = Object.fromEntries(places.map(b => [b.id, b.name]));
   major = new Set(catalog.bodies.filter(b => b.major).map(b => b.id));
-  const groups = { planet: "Planets", dwarf: "Dwarf planets and candidates", asteroid: "Asteroids" };
-  for (const id of ["origin", "destination"]) for (const [g, label] of Object.entries(groups)) {
+  for (const id of ["origin", "destination"]) for (const [g, label] of Object.entries(GROUPS_OF_PLACES)) {
+    if (!places.some(b => b.group === g)) continue;
     const box = add($(id), "optgroup");
     box.label = label;
-    for (const b of catalog.bodies) if (b.group === g) box.append(new Option(b.name, b.id));
+    for (const b of places) if (b.group === g) box.append(new Option(b.name, b.id));
   }
   [$("date").min, $("date").max] = catalog.limits.date;
   if (!catalog.limits.ship) status("This solver can't describe ships by their engine, so there is nothing to race.", true);

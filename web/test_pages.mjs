@@ -49,6 +49,12 @@ const tests = {
     await v.until(big);
     return v;
   },
+  async star() {
+    const v = await visit("#planner-origin-3dearth-26destination-3dalpha-2dcentauri-26date-3d2026-2d12-2d26-26dv-5fkm-5fs-3d300000-26accel-5fg-3d1", big);
+    await v.until("/gets to Neptune/.test(document.querySelector('#scale').textContent)");
+    assert.match(await v.inner().evaluate(() => document.querySelector(".big").textContent), /^9\.8\d years$/);
+    return v;
+  },
   async links() {
     const v = await visit("", big);
     await v.inner().click("#to-reach");

@@ -89,21 +89,92 @@ pub const SUN: usize = COUNT;
 /// Places tried around that orbit
 pub const SPOTS: usize = 72;
 
+/// Beyond the Solar System: numbered after the Sun's spots.  They move in a straight line at a steady speed.
+pub const FAR: usize = SUN + 1 + COUNT * SPOTS;
+
+/// A star as catalogs give it, at J2000.
+pub struct Star {
+    /// Right ascension and declination, degrees
+    pub at: (f64, f64),
+    /// Its motion across the sky, east (times the cosine of declination) and north, milliarcseconds a year
+    pub drift: (f64, f64),
+    /// Milliarcseconds
+    pub parallax: f64,
+    /// Away from the Sun, km/s
+    pub away: f64,
+}
+
+pub struct Distant {
+    pub title: &'static str,
+    pub facts: Facts,
+    /// None for the gravity lens focus, which is opposite the last star
+    pub star: Option<Star>,
+}
+
+const fn star(name: &'static str, title: &'static str, light_years: f64, suns: f64, star: Star) -> Distant {
+    Distant { title, facts: small(name, "star", light_years * 63241.077, suns * 6.957e8), star: Some(star) }
+}
+
+/// Distance at which the Sun's gravity brings light that grazes it to a focus, or a little more, AU
+pub const FOCUS: f64 = 550.0;
+
+/// Sources: Alpha Centauri, the balance point of A and B, from Akeson et al. 2021 (arXiv:2104.10086), moved back
+/// from 2019.5.  The others as Wikipedia quotes them, mostly from Gaia DR3 and Hipparcos.
+pub static DISTANT: [Distant; 7] = [
+    Distant { title: "Gravity lens focus", facts: small("lens-focus", "beyond", FOCUS, 0.0), star: None },
+    star("alpha-centauri", "Alpha Centauri", 4.344, 1.223,
+        Star { at: (219.89937, -60.835426), drift: (-3639.95, 700.40), parallax: 750.81, away: -22.38 }),
+    star("barnards-star", "Barnard's Star", 5.963, 0.187,
+        Star { at: (269.452077, 4.693365), drift: (-801.551, 10362.394), parallax: 546.9759, away: -110.47 }),
+    star("sirius", "Sirius", 8.608, 1.714,
+        Star { at: (101.287155, -16.716117), drift: (-546.01, -1223.07), parallax: 378.9, away: -5.5 }),
+    star("epsilon-eridani", "Epsilon Eridani", 10.475, 0.742,
+        Star { at: (53.232687, -9.458259), drift: (-975.17, 19.49), parallax: 311.37, away: 16.376 }),
+    star("tau-ceti", "Tau Ceti", 11.912, 0.801,
+        Star { at: (26.017014, -15.937479), drift: (-1721.728, 854.963), parallax: 273.8097, away: -16.68 }),
+    star("trappist-1", "TRAPPIST-1", 40.662, 0.119,
+        Star { at: (346.622367, -5.041400), drift: (930.788, -479.038), parallax: 80.2123, away: -52.97 }),
+];
+
+impl Star {
+    /// Position (m) and velocity (m/s) at J2000.
+    fn state(&self) -> (Vec3, Vec3) {
+        let mas = (1.0_f64 / 3.6e6).to_radians();
+        let ((sin_a, cos_a), (sin_d, cos_d)) = (self.at.0.to_radians().sin_cos(), self.at.1.to_radians().sin_cos());
+        let out = vec3(cos_d * cos_a, cos_d * sin_a, sin_d);
+        let (east, north) = (vec3(-sin_a, cos_a, 0.0), vec3(-sin_d * cos_a, -sin_d * sin_a, cos_d));
+        let distance = AU / (self.parallax * mas);
+        let across = (east * self.drift.0 + north * self.drift.1) * (mas / YEAR * distance);
+        (out * distance, across + out * (self.away * 1e3))
+    }
+}
+
+/// Whether it is a star, which takes its own search: see plan.rs.
+pub fn is_star(body: usize) -> bool {
+    body > FAR
+}
+
 /// Not in BODIES, which lists what has a place in the sky tables.
 static SUN_FACTS: Facts = small("sun", "star", SUN_ORBIT, 6.957e8);
 
 pub fn facts(body: usize) -> &'static Facts {
-    BODIES.get(body).unwrap_or(&SUN_FACTS)
+    match body.checked_sub(FAR).and_then(|i| DISTANT.get(i)) {
+        Some(distant) => &distant.facts,
+        None => BODIES.get(body).unwrap_or(&SUN_FACTS),
+    }
 }
 
 /// The body number of a place on the Sun orbit in the same plane as `partner`'s own orbit.
 /// It stays put: a ship may join a circular orbit anywhere, so there is no date to meet.
+/// Places beyond the Solar System have no orbit, so Earth's stands in.
 pub fn sun_spot(partner: usize, spot: usize) -> usize {
+    let partner = if partner < COUNT { partner } else { EARTH };
     SUN + 1 + partner * SPOTS + spot % SPOTS
 }
 
 pub fn find(name: &str) -> Option<usize> {
-    BODIES.iter().position(|b| b.name == name)
+    let distant = || DISTANT.iter().position(|d| d.facts.name == name).map(|i| FAR + i);
+    BODIES.iter().position(|b| b.name == name).or_else(distant)
 }
 
 pub struct Series {
@@ -119,6 +190,8 @@ pub struct Sky {
     series: Vec<Series>,
     /// Position and velocity at each Sun spot, in the order of `sun_spot`
     spots: Vec<(Vec3, Vec3)>,
+    /// Position and velocity at J2000 of each place in DISTANT
+    distant: Vec<(Vec3, Vec3)>,
 }
 
 fn bytes<const N: usize>(from: &[u8], at: usize) -> Option<[u8; N]> {
@@ -185,7 +258,7 @@ impl Sky {
                 None => return Err(format!("the position tables lack {}", body.name)),
             }
         }
-        let mut sky = Sky { series, spots: Vec::new() };
+        let mut sky = Sky { series, spots: Vec::new(), distant: Vec::new() };
         let radius = SUN_ORBIT * AU;
         for partner in 0..COUNT {
             let (r, v) = sky.state(partner, 0.0);
@@ -196,16 +269,37 @@ impl Sky {
                 sky.spots.push(((out * cos + ahead * sin) * radius, (ahead * cos - out * sin) * (MU_SUN / radius).sqrt()));
             }
         }
+        for distant in DISTANT.iter() {
+            sky.distant.push(match (&distant.star, &DISTANT[DISTANT.len() - 1].star) {
+                (Some(star), _) => star.state(),
+                // the star it looks at moves by a degree in 4,000 years, so this stays put
+                (None, Some(target)) => {
+                    let to = target.state().0;
+                    (to * (-FOCUS * AU / to.norm()), Vec3::ZERO)
+                }
+                (None, None) => (Vec3::ZERO, Vec3::ZERO),
+            });
+        }
         Ok(sky)
     }
 
-    /// Position (m) and velocity (m/s).  NaN outside the table's dates, which every solver step rejects.
+    /// Position (m) and velocity (m/s).  NaN before the table's dates, which every solver step rejects.
+    /// After them, a body goes on along the ellipse it was last on, so its place on it slowly becomes a guess.
     pub fn state(&self, body: usize, t: f64) -> (Vec3, Vec3) {
+        if body >= FAR {
+            let (r, v) = self.distant[body - FAR];
+            return (r + v * t, v);
+        }
         if body > SUN {
             return self.spots[body - SUN - 1];
         }
         let s = &self.series[body];
         let q = (t - s.start) / s.length;
+        if q >= s.granules as f64 && t < f64::INFINITY {
+            let end = s.start + s.length * (s.granules as f64 - 1e-6);
+            let (r, v) = self.state(body, end);
+            return along(r, v, t - end);
+        }
         if !(q >= 0.0 && q < s.granules as f64) {
             let nan = vec3(f64::NAN, f64::NAN, f64::NAN);
             return (nan, nan);
@@ -233,6 +327,33 @@ impl Sky {
     pub fn place(&self, body: usize, t: f64) -> Vec3 {
         self.state(body, t).0
     }
+}
+
+/// Where an ellipse around the Sun leads from (r, v) in time t.
+fn along(r: Vec3, v: Vec3, t: f64) -> (Vec3, Vec3) {
+    let n = r.norm();
+    let a = 1.0 / (2.0 / n - v.dot(v) / MU_SUN);
+    let mean = (MU_SUN / (a * a * a)).sqrt();
+    // e cos E and e sin E at the start
+    let (c, s) = (1.0 - n / a, r.dot(v) / (MU_SUN * a).sqrt());
+    // the change in E, by Newton's method, less whole turns
+    let turn = std::f64::consts::TAU;
+    let m = (mean * t) % turn;
+    let mut x = m;
+    for _ in 0..30 {
+        let (sin, cos) = x.sin_cos();
+        let step = (x - c * sin + s * (1.0 - cos) - m) / (1.0 - c * cos + s * sin);
+        x -= step.clamp(-1.0, 1.0);
+        if step.abs() < 1e-14 {
+            break;
+        }
+    }
+    let (sin, cos) = x.sin_cos();
+    let now = a * (1.0 - c * cos + s * sin);
+    let f = 1.0 - a / n * (1.0 - cos);
+    let g = (sin - c * sin + s * (1.0 - cos)) / mean;
+    let speed = (MU_SUN * a).sqrt() / now;
+    (r * f + v * g, r * (-speed / n * sin) + v * (1.0 - a / now * (1.0 - cos)))
 }
 
 /// Seconds from J2000 at 00:00 on a Gregorian date.
