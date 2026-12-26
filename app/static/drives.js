@@ -87,6 +87,15 @@ export const DRIVES = [
   { id: "torch", group: "fiction", name: "Mass-conversion torch, Time for the Stars", isp_s: LIGHT, thrust_n: 1.47e9, dry_t: 25000,
     note: "Drive of the torchship Lewis and Clark in Heinlein's novel. Thrust is worked out from about 50,000 t at 3 g. The specific impulse is an upper limit, as if all its fuel left as light.",
     source: "https://projectrho.com/public_html/rocket/torchships.php" },
+  { id: "plasma-core", group: "fiction", name: "Plasma core, antimatter", isp_s: 799185, thrust_n: 49000, engine_t: 500, dry_t: 1000,
+    note: "Antimatter heats hydrogen into plasma held by magnets. A concept from real studies that nobody can build yet. Figures as listed by Atomic Rockets.",
+    source: "https://www.projectrho.com/public_html/rocket/enginelist3.php" },
+  { id: "beam-core", group: "fiction", name: "Beam core, antimatter", isp_s: 1.01937e7, thrust_n: 1e7, engine_t: 10, dry_t: 300,
+    note: "Magnets point the particles from matter meeting antimatter straight out of the back, at a third of light speed. A concept from real studies that nobody can build yet. Figures as listed by Atomic Rockets. A 2012 simulation suggests its exhaust could reach 69% of light speed.",
+    source: "https://www.projectrho.com/public_html/rocket/enginelist3.php" },
+  { id: "kugelblitz", group: "fiction", name: "Kugelblitz, black hole", isp_s: LIGHT, thrust_n: 5.34e8, engine_t: 606000, engine_note: "the black hole", dry_t: 1e6,
+    note: "Rides on the Hawking radiation of a tiny black hole. The figures assume a 606,000 t hole giving off 160 petawatts, from a 2009 paper by Crane and Westmoreland, and lasting about 3.5 years. Thrust is worked out from that power and is an upper limit, as if all of it left as light in one direction. A lighter hole pushes harder but dies sooner.",
+    source: "https://arxiv.org/pdf/0908.1803" },
 ];
 
 const mass = t => t < 1 ? `${+(t * 1000).toPrecision(3)} kg` : `${(+t.toPrecision(3)).toLocaleString("en")} t`;

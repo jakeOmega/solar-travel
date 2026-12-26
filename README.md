@@ -1,7 +1,7 @@
 # solar-travel
 
 Plans trips between bodies in the Solar System, from a date and a ship: either a delta-v budget and
-an acceleration limit, or an engine (your own or one of 26 real, proposed and fictional drives) and its
+an acceleration limit, or an engine (your own or one of 29 real, proposed and fictional drives) and its
 propellant. It covers the planets, nine dwarf planets and likely candidates, and four asteroids.
 
 ## Run the trip planner
