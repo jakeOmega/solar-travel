@@ -115,8 +115,8 @@ struct Least {
     /// Longest time from the date to arrival, s
     within: f64,
     flybys: bool,
-    /// From and to low orbits
-    orbits: bool,
+    /// From and to orbits: see `Search`
+    orbits: Option<[(usize, f64); 2]>,
 }
 
 impl Query {
@@ -154,7 +154,18 @@ impl Query {
             None => None,
             Some(_) => {
                 let within = number(q, "within_days", (DEADLINES.0, LONGEST_FAR / DAY))?.min(if is_star(origin) || is_star(destination) { f64::INFINITY } else { DEADLINES.1 });
-                Some(Least { within: within * DAY, flybys: choice("flybys", true)?, orbits: choice("low_orbits", false)? })
+                let orbit = |body: usize, key: &str| match (orbits(body), q.get(key)) {
+                    (Some(o), None) => Ok((body, o.usual)),
+                    (Some(o), Some(_)) => {
+                        let up = |r: f64| (r - facts(body).radius) / 1e3;
+                        Ok((body, facts(body).radius + number(q, key, (up(o.lowest).floor(), up(o.highest).ceil()))? * 1e3))
+                    }
+                    // the Sun's orbit and places beyond the planets
+                    (None, _) => Ok::<_, String>((body, 0.0)),
+                };
+                let ends = [orbit(origin, "origin_orbit_km")?, orbit(destination, "destination_orbit_km")?];
+                let orbits = choice("low_orbits", false)?.then_some(ends);
+                Some(Least { within: within * DAY, flybys: choice("flybys", true)?, orbits })
             }
         };
         let (budget, accel, exhaust) = match q.get("ship") {
@@ -168,7 +179,7 @@ impl Query {
     /// Text that is the same for equal requests only.
     pub fn key(&self) -> String {
         let Task { origin, destination, t0, accel, exhaust, budget, .. } = self.task;
-        let least = self.least.map_or(String::new(), |l| format!(" {} {} {}", l.within, l.flybys, l.orbits));
+        let least = self.least.map_or(String::new(), |l| format!(" {} {} {:?}", l.within, l.flybys, l.orbits));
         format!("{origin} {destination} {t0} {accel} {exhaust} {budget} {}{least}", self.may_wait)
     }
 }
@@ -244,7 +255,14 @@ pub fn catalog() -> String {
         let (first, rest) = b.name.split_at(1);
         w.raw("{\"id\":").text(b.name).raw(",\"name\":").text(&(first.to_ascii_uppercase() + rest));
         w.raw(",\"radius_km\":").number(b.radius / 1e3).raw(",\"group\":").text(b.group);
-        w.raw(",\"major\":").flag(b.major).raw("}");
+        w.raw(",\"major\":").flag(b.major);
+        if let Some(o) = find(b.name).and_then(orbits) {
+            let up = |r: f64| (r - b.radius) / 1e3;
+            w.raw(",\"orbit_km\":{\"usual\":").number(up(o.usual).round()).raw(",\"range\":");
+            range(w, (up(o.lowest).ceil(), up(o.highest).floor()));
+            w.raw("}");
+        }
+        w.raw("}");
     });
     w.raw(",\"distant\":");
     w.list(&DISTANT, |w, d| {
@@ -268,7 +286,7 @@ fn by_body(name: &str, mut one: impl FnMut(&mut Writer, usize)) -> String {
     w.out
 }
 
-pub fn orbits(sky: &Sky, date: Option<&str>) -> Result<String, String> {
+pub fn ellipses(sky: &Sky, date: Option<&str>) -> Result<String, String> {
     let t = parse_date(date)?;
     Ok(by_body("orbits", |w, body| {
         let (a, e, p, q) = ellipse(sky, body, t);
@@ -608,7 +626,7 @@ fn coast(r: Vec3, v: Vec3, time: f64) -> Vec<Point> {
 }
 
 fn search<'a>(sky: &'a Sky, task: &Task, stop: &'a Stop) -> Search<'a> {
-    Search { sky, stop, budget: task.budget, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits: false }
+    Search { sky, stop, budget: task.budget, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits: None }
 }
 
 /// Waiting, flyby and mid-course trips: coasting arcs joined by instant burns.

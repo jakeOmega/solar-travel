@@ -102,7 +102,7 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, flybys: bool, latest: f64, stop:
     if horizon < 30.0 * DAY || burning > 0.1 * horizon {
         return;
     }
-    let on = Search { sky, stop, budget, accel, earliest: t0, sun_min, orbits: false };
+    let on = Search { sky, stop, budget, accel, earliest: t0, sun_min, orbits: None };
     if extra_burn {
         if let Some(plan) = midcourse(&on, origin, destination, horizon, wait) {
             horizon = horizon.min(1.02 * (plan.arrive() - t0));

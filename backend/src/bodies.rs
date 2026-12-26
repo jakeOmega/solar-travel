@@ -180,14 +180,26 @@ const LIGHT: [(&str, f64); 12] = [
     ("haumea", 2.64e11), ("quaoar", 8.0e10), ("makemake", 1.80e11), ("gonggong", 1.17e11), ("eris", 1.093e12), ("sedna", 7.0e10),
 ];
 
-/// A body's pull and the radius of a low orbit around it: the lowest safe flyby, or a fifth of its radius up for small ones.
+/// The orbits a trip may start or end in, as distances from the body's centre, m
+pub struct Orbits {
+    pub mu: f64,
+    /// Used unless another is asked for: the lowest safe flyby, or a fifth of the radius up for small bodies
+    pub usual: f64,
+    pub lowest: f64,
+    /// Half the distance at which the Sun takes over, beyond which orbits don't last
+    pub highest: f64,
+}
+
+/// Lowest altitudes for an orbit, km, from Mercury to Pluto: clear of the air, or of the mountains
+const LOWEST: [f64; 9] = [50.0, 200.0, 160.0, 150.0, 1000.0, 1000.0, 1000.0, 1000.0, 50.0];
+
 /// None for the Sun's orbit and places beyond the planets.
-pub fn low_orbit(body: usize) -> Option<Pull> {
-    let facts = BODIES.get(body)?;
-    if facts.pull.mu > 0.0 {
-        return Some(facts.pull);
-    }
-    LIGHT.iter().find(|(name, _)| *name == facts.name).map(|&(_, mu)| Pull { mu, lowest: 1.2 * facts.radius })
+pub fn orbits(body: usize) -> Option<Orbits> {
+    let Facts { name, radius, axis, pull, .. } = BODIES.get(body)?;
+    let light = || LIGHT.iter().find(|l| l.0 == *name).map(|l| Pull { mu: l.1, lowest: 1.2 * radius });
+    let Pull { mu, lowest: usual } = if pull.mu > 0.0 { *pull } else { light()? };
+    let lowest = LOWEST.get(body).map_or(1.05 * radius, |km| radius + km * 1e3);
+    Some(Orbits { mu, usual, lowest, highest: 0.5 * axis * AU * (mu / (3.0 * MU_SUN)).cbrt() })
 }
 
 pub fn find(name: &str) -> Option<usize> {

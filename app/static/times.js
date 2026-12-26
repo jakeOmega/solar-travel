@@ -39,6 +39,10 @@ function readForm() {
     if (bad) return { problem: `${f.name} must be from ${num(lo)} to ${num(hi)}.` };
     q[f.key] = Math.min(hi, Math.max(lo, v)) * f.per;
   }
+  if (q.low_orbits) {
+    const problem = readOrbits(q);
+    if (problem) return { problem };
+  }
   if (by === "dv") q.within_days = catalog.limits.any_days;
   const [from, to] = catalog.limits.date;
   if (!q.date || q.date < from || q.date > to) return { problem: `Pick a date from ${from.slice(0, 4)} to ${to.slice(0, 4)}.` };
@@ -55,6 +59,37 @@ function setBy(kind) {
   document.title = $("title").textContent = dv ? "Solar System map by minimum delta-v" : "Solar System travel-time map";
   $("cost-plain").textContent = `Smallest squared error in ${dv ? "km/s" : "time"}`;
   $("jump-text").textContent = `${dv ? "Minimum delta-v" : "Travel time"} just jumped`;
+}
+
+// ---- orbits ----
+
+/** Bodies a ship can orbit: those the solver gives a range of altitudes for */
+const orbitOf = id => catalog.bodies.find(b => b.id === id)?.orbit_km;
+/** The altitude at a body with settings q, km: its own, or the one for every body brought within its range. */
+function altitude(q, id) {
+  const { usual, range: [lo, hi] } = orbitOf(id), own = new URLSearchParams(q.orbit_each).get(id);
+  return own ? +own : q.orbit_km ? Math.min(hi, Math.max(lo, q.orbit_km)) : usual;
+}
+const readNumber = id => { const text = $(id).value.replace(/,/g, "").trim(); return text ? +text : null; };
+/** Adds the altitudes in the boxes to q.  Returns what is wrong with them, if anything. */
+function readOrbits(q) {
+  const all = readNumber("orbit-all"), each = new URLSearchParams(), bad = all != null && !(all > 0);
+  $("orbit-all").setAttribute("aria-invalid", bad);
+  if (bad) return "Altitude must be a number of kilometers above 0, or empty.";
+  if (all) q.orbit_km = all;
+  let problem;
+  for (const { id, orbit_km } of catalog.bodies) {
+    if (!orbit_km) continue;
+    const box = $("orbit-" + id), [lo, hi] = orbit_km.range;
+    box.closest(".slider").hidden = !$("show-" + id).checked;
+    box.placeholder = altitude(q, id).toLocaleString("en");
+    const own = $("show-" + id).checked ? readNumber("orbit-" + id) : null, wrong = own != null && !(own >= lo && own <= hi);
+    box.setAttribute("aria-invalid", wrong);
+    if (wrong) problem ??= `Altitude at ${names[id]} must be from ${lo.toLocaleString("en")} to ${hi.toLocaleString("en")} km.`;
+    else if (own != null) each.set(id, own);
+  }
+  if (each.size) q.orbit_each = each.toString();
+  return problem;
 }
 
 const isDv = () => by !== "time";
@@ -86,8 +121,12 @@ function address() {
 
 // ---- solving ----
 
-async function solvePair(q, origin, destination, signal) {
-  const r = await fetch("/api/trips", { method: "POST", body: JSON.stringify({ ...q, origin, destination }), signal });
+async function solvePair({ orbit_km, orbit_each, ...q }, origin, destination, signal) {
+  const ask = { ...q, origin, destination };
+  if (q.low_orbits) for (const end of ["origin", "destination"]) {
+    if (orbitOf(ask[end])) ask[end + "_orbit_km"] = altitude({ orbit_km, orbit_each }, ask[end]);
+  }
+  const r = await fetch("/api/trips", { method: "POST", body: JSON.stringify(ask), signal });
   if (!r.ok) throw new Error((await r.json()).error);
   let best = null, error = null;
   for await (const m of lines(r.body)) {
@@ -100,7 +139,7 @@ async function solvePair(q, origin, destination, signal) {
 /** What the solver was asked to make small */
 const rank = t => isDv() ? t.dv_used_km_s : t.arrive_day;
 
-const same = (a, b) => ["date", "dv_km_s", "accel_g", "may_wait", "within_days", "flybys", "low_orbits"].every(k => a[k] === b[k]);
+const same = (a, b) => ["date", "dv_km_s", "accel_g", "may_wait", "within_days", "flybys", "low_orbits", "orbit_km", "orbit_each"].every(k => a[k] === b[k]);
 
 async function solveAll(q) {
   request?.abort();
@@ -493,8 +532,14 @@ function results() {
     note((by === "dv" ? "Trips may take as long as they like, and wait before they leave. The search looks 300 years ahead, or 100,000 for stars."
       : `Every trip has to arrive within ${num(query.within_days / YEAR)} years of the date, and may wait before it leaves.`)
       + (query.flybys && query.within_days > 40 * YEAR ? " The search for flybys starts from routes that fit in 40 years." : ""));
-    note(query.low_orbits ? `Trips start and end in low orbits, some 200 to 300 km up at the rocky planets and just above the clouds at the giants, but outside the main rings at Saturn. Small bodies count too, going by their estimated masses. ${drawn.at.sun ? "At the Sun it is the same orbit as before. " : ""}Taking off, landing and turning into the orbit's plane cost extra.`
-      : "Trips start and end moving along with each body but far outside its gravity, so getting there from an orbit or the ground costs extra. The low orbit checkbox counts the orbit part.");
+    if (query.low_orbits) {
+      const round = ids.filter(orbitOf), say = id => `${names[id]} ${altitude(query, id).toLocaleString("en")} km`;
+      const others = query.orbit_km ? round.filter(id => altitude(query, id) !== query.orbit_km) : round;
+      note(`Trips start and end in circular orbits${query.orbit_km ? ` ${num(query.orbit_km)} km up` + (others.length ? ", except at these altitudes" : "") : " at these altitudes"}${others.length ? ": " + listed(others.map(say)) : ""}. ${drawn.at.sun ? "The altitude doesn't apply at the Sun. " : ""}`
+        + "From a high orbit, a ship may first drop close to the body and burn there if that costs less. Taking off, landing and turning into the orbit's plane aren't counted.");
+      const moved = query.orbit_km ? others.filter(id => !new URLSearchParams(query.orbit_each).has(id)) : [];
+      if (moved.length) note(`${num(query.orbit_km)} km is too low, or too far out to last, at ${listed(moved.map(id => names[id]))}, so the nearest altitude that works is used there.`, true);
+    } else note("Trips start and end moving along with each body but far outside its gravity, so getting there from an orbit or the ground isn't counted. The orbits checkbox counts the orbit part.");
   }
   if (isDv() && ids.some(id => isDistant(id) && id !== "lens-focus")) note("Delta-v to and from stars is rough. Trips that slow are not always solved, so a cheaper one may exist.", true);
   const slow = isDv() ? 0 : all.filter(t => t.arrive_day > 15 * YEAR).length;
@@ -571,6 +616,8 @@ function listen() {
     showAll();
     changed();
   });
+  $("low-orbits").addEventListener("change", () => { $("orbits").hidden = !$("low-orbits").checked; });
+  $("orbits").addEventListener("input", () => changed(900));
   for (const id of ["date", "may-wait", "flybys", "low-orbits"]) $(id).addEventListener("change", () => changed());
   for (const id of ["count", "cost"]) $(id).addEventListener("change", recount);
   for (const id of Object.keys(FIELDS)) {
@@ -636,6 +683,11 @@ function fromAddress() {
   $("may-wait").checked = q.may_wait;
   $("flybys").checked = q.flybys;
   $("low-orbits").checked = q.low_orbits;
+  $("orbits").hidden = !q.low_orbits;
+  const shown = x => +x > 0 ? (+x).toLocaleString("en") : "", own = new URLSearchParams(p.get("orbit_each") ?? "");
+  $("orbit-all").value = shown(p.get("orbit_km"));
+  for (const { id, orbit_km } of catalog.bodies) if (orbit_km) $("orbit-" + id).value = shown(own.get(id));
+  $("orbits").querySelector("details").open = own.size > 0;
   for (const [id, { key, per, start }] of Object.entries(FIELDS)) {
     const v = (+p.get(key) > 0 ? +p.get(key) : start) / per;
     $(id).value = num(v); $(id + "-slide").value = Math.log10(v);
@@ -656,6 +708,12 @@ try {
       box.type = "checkbox"; box.id = "show-" + b.id;
       add(label, "span", b.name);
     }
+  }
+  for (const { id, name, orbit_km } of catalog.bodies) if (orbit_km) {
+    const row = add($("orbit-each"), "div", null, "slider"), box = document.createElement("input");
+    add(row, "label", name).htmlFor = box.id = "orbit-" + id;
+    box.inputMode = "decimal"; box.autocomplete = "off";
+    add(row, "span", null, "number").append(box, " km");
   }
   [$("date").min, $("date").max] = catalog.limits.date;
   $("by").parentElement.hidden = !catalog.limits.within_days;       // a solver that can't do it

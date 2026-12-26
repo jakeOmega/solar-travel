@@ -321,6 +321,17 @@ def test_least_dv():
     assert abs(orbits(destination="jupiter")["events"][0]["dv_km_s"] - 6.3) < 0.3
     assert abs(orbits(origin="mars", destination="earth")["dv_used_km_s"] - t["dv_used_km_s"]) < 0.1
     assert orbits(destination="mars", accel_g=0.01)["dv_used_km_s"] > t["dv_used_km_s"] + 1      # little of a slow burn is low down
+    # from geostationary orbit: straight out to Mars, but to Jupiter by dropping down first
+    high = orbits(destination="mars", origin_orbit_km=35786)["events"][0]["dv_km_s"]
+    dive = orbits(destination="jupiter", origin_orbit_km=35786)["events"][0]["dv_km_s"]
+    assert abs(high - 2.1) < 0.15 and abs(dive - 5.3) < 0.2, (high, dive)
+    for bad in (dict(origin_orbit_km=100), dict(destination_orbit_km=1e7), dict(origin_orbit_km="low")):
+        try:
+            orbits(destination="mars", **bad)
+        except urllib.error.HTTPError as e:
+            assert e.code == 400
+        else:
+            raise AssertionError("accepted %r" % bad)
     # stars, with the Sun at the other end too
     if "distant" in get("/api/catalog"):
         any_days = get("/api/catalog")["limits"]["any_days"]

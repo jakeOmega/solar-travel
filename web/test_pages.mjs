@@ -86,6 +86,10 @@ const tests = {
     assert.equal(await v.inner().evaluate(() => document.querySelector("#by").value), "dv");
     await v.inner().check("#low-orbits");
     await v.until("/All \\d+ trips solved/.test(" + status + ") && /low_orbits=true/.test(location.hash)");
+    await v.inner().fill("#orbit-all", "35,786");
+    await v.until("/orbit_km=35786/.test(location.hash) && /All \\d+ trips solved/.test(" + status + ")");
+    assert.match(await v.inner().evaluate(() => document.querySelector("#notes").textContent), /circular orbits 35,786 km up/);
+    await v.inner().fill("#orbit-all", "");
     await v.inner().check("#flybys");
     await v.until("/no flybys yet/.test(" + status + ")");
     await v.inner().selectOption("#by", "time");
