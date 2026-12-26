@@ -91,6 +91,10 @@ main { grid-area: main; display: grid; grid-template-rows: minmax(0, 1fr) auto a
 #chart text { fill: var(--soft); font-size: 11px; font-variant-numeric: tabular-nums; }
 .chartbar { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; margin-bottom: 4px; }
 .chartbar button { width: 68px; margin-left: auto; }
+.pace { display: flex; gap: 14px; align-items: center; font-size: 13.5px; color: var(--soft); }
+.pace label { display: flex; gap: 6px; align-items: center; min-height: 34px; line-height: 1.25; }
+.pace select { color: var(--ink); padding: 3px 6px; min-height: 34px; }
+.pace input { width: 17px; height: 17px; margin: 0; flex: none; accent-color: var(--coast); }
 #timebox { --thumb: 8px; }
 /* line the thumb up with the chart's cursor: the plot starts 58px in and ends 12px short */
 #timebox #time { display: block; margin-left: calc(58px - var(--thumb)); width: calc(100% - 70px + 2 * var(--thumb)); }

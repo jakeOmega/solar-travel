@@ -2,6 +2,7 @@
 import { safeArrival } from "./arrive.js";
 import { add, duration, getJSON, lines, list, num } from "./common.js";
 import { SkyMap, bodyAt } from "./map.js";
+import { momentsOf, player } from "./playback.js";
 import { fitSlider } from "./sliders.js";
 import { Legs, bestOrder, bestShared, inOrder } from "./tour-search.js";
 
@@ -11,7 +12,7 @@ const FIELDS = { dv: ["dv_km_s", "Delta-v"], accel: ["accel_g", "Acceleration"] 
 const PARALLEL = Math.min(5, navigator.hardwareConcurrency || 4);   // browsers allow 6 connections per server
 const map = new SkyMap($("map"));
 let catalog, names, major;
-let query, shown = null, day = 0, playing = 0, request = null;
+let query, shown = null, day = 0, request = null;
 
 const typed = id => parseFloat($(id).value.replace(/,/g, ""));
 const exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 });
@@ -288,20 +289,12 @@ function setDay(d) {
 }
 
 const PLAY_MS = 20000;
-function stop() { cancelAnimationFrame(playing); playing = 0; $("play").textContent = "Play"; }
-function play() {
-  if (!shown) return;
-  if (day >= shown.end * 0.9999) setDay(0);
-  let last = performance.now();
-  $("play").textContent = "Pause";
-  const tick = now => {
-    const next = Math.min(shown.end, day + (now - last) * shown.end / PLAY_MS);
-    last = now;
-    setDay(next);
-    if (next >= shown.end) stop(); else playing = requestAnimationFrame(tick);
-  };
-  playing = requestAnimationFrame(tick);
-}
+const { stop } = player({
+  button: $("play"), near: "stops, flybys and burns",
+  length: () => shown ? PLAY_MS : 0,
+  at: () => day / shown.end * PLAY_MS, go: ms => setDay(ms >= PLAY_MS ? shown.end : ms / PLAY_MS * shown.end),
+  moments: () => shown.legs.flatMap(l => momentsOf(l.trip).map(d => (l.ready + d) / shown.end * PLAY_MS)),
+});
 
 // ---- start ----
 
@@ -338,7 +331,6 @@ function listen() {
     $("tilt").setAttribute("aria-pressed", map.tilted);
     map.fit();
   };
-  $("play").onclick = () => playing ? stop() : play();
   $("time").addEventListener("input", () => { stop(); setDay(+$("time").value); });
   const scrub = e => {
     if (!shown) return;

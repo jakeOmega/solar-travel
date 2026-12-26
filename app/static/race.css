@@ -17,8 +17,8 @@
 .ship-card .slider { margin-top: 6px; }
 .ship-card .number { display: grid; grid-template-columns: 88px 20px; gap: 6px; align-items: center; }
 
-#timebox .chartbar label { margin-left: auto; font-size: 13.5px; color: var(--soft); }
-#timebox .chartbar select { color: var(--ink); padding: 3px 6px; min-height: 34px; }
+#timebox .chartbar > label { margin-left: auto; font-size: 13.5px; color: var(--soft); }
+#timebox .chartbar > label select { color: var(--ink); padding: 3px 6px; min-height: 34px; }
 .chartbar #play { margin-left: 0; }
 #lanes { display: grid; grid-template-columns: fit-content(30%) minmax(60px, 1fr) 190px; gap: 7px 12px; align-items: center; font-size: 13.5px; margin: 6px 0 4px; }
 .lane { display: contents; }

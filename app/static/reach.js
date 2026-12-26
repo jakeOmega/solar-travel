@@ -2,6 +2,7 @@
 import { add, duration, getJSON, lines, list, num } from "./common.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap, bodyAt, locate } from "./map.js";
+import { player } from "./playback.js";
 import { abilities, marks, soonest, squeeze, timeScale } from "./reachable.js";
 import { fitSlider } from "./sliders.js";
 
@@ -18,7 +19,7 @@ const SLIDERS = ["dv", "accel", "ratio"];
 
 let catalog, names, major;
 let query, found = new Map(), orbits, eph, scale = null, request = null;   // found: body to { trip, rough, error }
-let day = 0, wanted = null, picked = null, playing = 0;    // wanted: the day last asked for, kept while ships change
+let day = 0, wanted = null, picked = null;    // wanted: the day last asked for, kept while ships change
 
 // ---- text ----
 
@@ -388,27 +389,19 @@ function setDay(d, asked) {
     add($("answer"), "p", "bodies within reach by then. " + (next ? `Next is ${names[next.id]}, on ${when(next.trip.arrive_day, fine())}.`
       : solving ? "Still solving." : list.length === others().length ? "That is all of them." : list.length ? "No trip was found to the rest." : "The search found no trip for this ship."), "how");
   }
-  if (!playing) address();
+  if (!playback.playing) address();
 }
 
+const playback = player({
+  button: $("play"), near: "arrivals",
+  length: () => scale ? PLAY_MS : 0,
+  at: () => scale.at(day) * PLAY_MS, go: ms => setDay(ms >= PLAY_MS ? scale.end : scale.day(ms / PLAY_MS), true), paused: address,
+  moments: () => arrivals().map(a => scale.at(a.trip.arrive_day) * PLAY_MS),
+});
 function stop() {
-  const was = playing;
-  cancelAnimationFrame(playing); playing = 0; $("play").textContent = "Play";
+  const was = playback.playing;
+  playback.stop();
   if (was) address();
-}
-function play() {
-  if (!scale) return;
-  if (day >= scale.end * 0.9999) setDay(0);
-  let last = performance.now(), u = scale.at(day);
-  $("play").textContent = "Pause";
-  const step = now => {
-    u = Math.min(1, u + Math.min(100, now - last) / PLAY_MS);
-    last = now;
-    playing = requestAnimationFrame(step);
-    setDay(u === 1 ? scale.end : scale.day(u), true);
-    if (u === 1) stop();
-  };
-  playing = requestAnimationFrame(step);
 }
 
 // ---- start ----
@@ -474,7 +467,6 @@ function listen() {
     $("tilt").setAttribute("aria-pressed", map.tilted);
     map.fit();
   };
-  $("play").onclick = () => (playing ? stop() : play());
   $("time").addEventListener("input", () => {
     if (!scale) return;
     const u = +$("time").value;

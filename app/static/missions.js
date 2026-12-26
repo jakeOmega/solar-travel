@@ -3,12 +3,13 @@ import { add, duration, getJSON, lines, list, num } from "./common.js";
 import { budget, passed, request, verdict } from "./compare.js";
 import { SkyMap, bodyAt, locate } from "./map.js";
 import { MISSIONS } from "./mission-paths.js";
+import { momentsOf, player } from "./playback.js";
 
 const $ = id => document.getElementById(id);
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const DAY_MS = 86400000;
 const solved = new Map();          // mission id: promise of the solver's best trip, or null
-let names, major, mission, ships = [], day = 0, end = 1, playing = 0;
+let names, major, mission, ships = [], day = 0, end = 1;
 
 const when = (d, m = mission) => new Date(Date.parse(m.date + "T00:00Z") + d * DAY_MS)
   .toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
@@ -303,20 +304,13 @@ function setDay(d) {
 }
 
 const PLAY_MS = 9000;
-function stop() { cancelAnimationFrame(playing); playing = 0; $("play").textContent = "Play"; }
-function play() {
-  if (!ships.length) return;
-  if (day >= end * 0.9999) setDay(0);
-  let last = performance.now();
-  $("play").textContent = "Pause";
-  const tick = now => {
-    const next = Math.min(end, day + (now - last) * end / PLAY_MS);
-    last = now;
-    setDay(next);
-    if (next >= end) stop(); else playing = requestAnimationFrame(tick);
-  };
-  playing = requestAnimationFrame(tick);
-}
+const playback = player({
+  button: $("play"), near: "flybys and burns",
+  length: () => ships.length ? PLAY_MS : 0,
+  at: () => day / end * PLAY_MS, go: ms => setDay(ms >= PLAY_MS ? end : ms / PLAY_MS * end),
+  moments: () => ships.flatMap(s => momentsOf(s.trip)).map(d => d / end * PLAY_MS),
+});
+const { stop } = playback;
 
 // ---- start ----
 
@@ -325,7 +319,6 @@ function listen() {
   $("zoom-out").onclick = () => map.zoom(1 / 1.6);
   $("fit").onclick = () => map.fit();
   $("tilt").onclick = () => { map.tilted = !map.tilted; $("tilt").setAttribute("aria-pressed", map.tilted); map.fit(); };
-  $("play").onclick = () => playing ? stop() : play();
   $("time").addEventListener("input", () => { stop(); setDay(+$("time").value); });
   const scrub = e => {
     if (!ships.length) return;
@@ -333,7 +326,7 @@ function listen() {
     setDay(end * Math.min(1, Math.max(0, (e.offsetX - PAD.l) / ($("chart").clientWidth - PAD.l - PAD.r))));
   };
   $("chart").addEventListener("pointerdown", e => { $("chart").setPointerCapture(e.pointerId); scrub(e); });
-  $("chart").addEventListener("pointermove", e => { if (e.buttons || (e.pointerType === "mouse" && !playing)) scrub(e); });
+  $("chart").addEventListener("pointermove", e => { if (e.buttons || (e.pointerType === "mouse" && !playback.playing)) scrub(e); });
   new ResizeObserver(chart).observe($("chart"));
   addEventListener("hashchange", () => { const m = chosen(); if (m !== mission) pick(m); });
 }

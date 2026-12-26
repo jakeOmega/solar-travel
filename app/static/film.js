@@ -1,6 +1,7 @@
 // The strip under the travel-time map that animates it over a run of dates.
 // It solves every date's trips, has series.js line the maps up, then plays them.
 import { add, duration, getJSON, startOf } from "./common.js";
+import { player } from "./playback.js";
 import { jumps, sequence, useLaterTrips } from "./series.js";
 
 const $ = id => document.getElementById(id);
@@ -31,7 +32,7 @@ export function dateRun(start, span, every, last) {
  * }
  */
 export function filmStrip(page) {
-  let film = null, at = 0, shown = -1, playing = 0, work = null, kept = { ship: "", trips: new Map(), skies: new Map() };
+  let film = null, at = 0, shown = -1, work = null, kept = { ship: "", trips: new Map(), skies: new Map() };
 
   const settings = () => ({ span: +$("span").value, every: +$("every").value });
   function plan() {
@@ -186,11 +187,12 @@ export function filmStrip(page) {
     });
   }
 
+  const biggest = () => film.jumps.flat().sort((x, y) => y.size - x.size).slice(0, 12);
   function list() {
-    const box = $("film-jumps"), all = film.jumps.flat().sort((x, y) => y.size - x.size), top = all.slice(0, 12).sort((x, y) => x.step - y.step);
+    const box = $("film-jumps"), count = film.jumps.flat().length, top = biggest().sort((x, y) => x.step - y.step);
     box.replaceChildren();
-    add(box, "h2", all.length > top.length ? `Biggest jumps in travel time, of ${all.length}` : "Jumps in travel time");
-    if (!all.length) add(box, "p", "None. Every travel time changes smoothly over these dates.", "hint");
+    add(box, "h2", count > top.length ? `Biggest jumps in travel time, of ${count}` : "Jumps in travel time");
+    if (!count) add(box, "p", "None. Every travel time changes smoothly over these dates.", "hint");
     for (const j of top) {
       const b = add(box, "button", `${page.names[j.a]} to ${page.names[j.b]}`);
       b.type = "button";
@@ -230,28 +232,17 @@ export function filmStrip(page) {
     page.show(film, at, newDate);
   }
 
-  function pause() {
-    cancelAnimationFrame(playing);
-    playing = 0;
-    $("play").textContent = "Play";
-  }
-  function play() {
-    if (at >= film.dates.length - 1) at = 0;
-    $("play").textContent = "Pause";
-    let last = null;
-    const tick = time => {
-      const t = at + (last == null ? 0 : Math.min(time - last, 100) / 1000 * +$("speed").value);
-      last = time;
-      playing = requestAnimationFrame(tick);
-      put(t);
-      if (at >= film.dates.length - 1) pause();
-    };
-    playing = requestAnimationFrame(tick);
-  }
+  const MAP_MS = 200;                          // each map's time on screen at normal speed
+  const last = () => film.dates.length - 1;
+  const { play, stop: pause } = player({
+    button: $("play"), near: "jumps",
+    length: () => film ? last() * MAP_MS : 0,
+    at: () => at * MAP_MS, go: ms => put(ms / MAP_MS),
+    moments: () => biggest().map(j => (j.step + 0.5) * MAP_MS),
+  });
 
   for (const id of ["span", "every"]) $(id).addEventListener("change", () => { reset(); page.saved(); });
   $("animate").onclick = make;
-  $("play").onclick = () => (playing ? pause() : play());
   $("scrub").addEventListener("input", () => { pause(); put(+$("scrub").value); });
   $("film-close").onclick = reset;
 

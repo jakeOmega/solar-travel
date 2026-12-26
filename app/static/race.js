@@ -4,6 +4,7 @@ import { GROUPS_OF_PLACES, abilities, add, duration, getJSON, lines, list, num, 
 import { Course, finishers, ignoredBurn, pace } from "./course.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap } from "./map.js";
+import { player } from "./playback.js";
 import { fitSlider } from "./sliders.js";
 
 const $ = id => document.getElementById(id);
@@ -59,7 +60,7 @@ class RaceMap extends SkyMap {
 
 const map = new RaceMap($("map"));
 let catalog, names, major, ships = [];
-let query, sky = null, clock = null, spot = 0, playing = 0, request = null;
+let query, sky = null, clock = null, spot = 0, request = null;
 const solved = new Map();                        // request text: { trip } or { problem }
 
 const when = d => new Date(Date.parse(query.date) + d * DAY_MS).toLocaleString("en-GB", {
@@ -334,7 +335,7 @@ function setSpot(u) {
   const box = $("readout");
   box.replaceChildren();
   add(box, "b", when(day));
-  if (clock) add(box, "span", `${duration(day)} gone${playing ? `, ${duration(clock.rate(u) / PLAY_MS * 1000)} a second` : ""}`);
+  if (clock) add(box, "span", `${duration(day)} gone${playback.playing ? `, ${duration(clock.rate(u) * playback.rate / PLAY_MS * 1000)} a second` : ""}`);
   for (const s of ships) {
     if (!s.lane) continue;                       // just added
     const { box: lane, bar, now } = s.lane;
@@ -348,20 +349,14 @@ function setSpot(u) {
   }
 }
 
-function stop() { cancelAnimationFrame(playing); playing = 0; $("play").textContent = "Play"; }
-function play() {
-  if (!clock) return;
-  if (spot >= 1) spot = 0;
-  let last = performance.now();
-  $("play").textContent = "Pause";
-  const tick = now => {
-    const next = Math.min(1, spot + Math.max(0, now - last) / PLAY_MS);
-    last = now;
-    if (next >= 1) stop(); else playing = requestAnimationFrame(tick);
-    setSpot(next);
-  };
-  playing = requestAnimationFrame(tick);
-}
+const playback = player({
+  button: $("play"), near: "flybys and arrivals",
+  length: () => clock ? PLAY_MS : 0,
+  at: () => spot * PLAY_MS, go: ms => setSpot(ms / PLAY_MS), paused: () => setSpot(spot),
+  moments: () => finishers(ships).flatMap(s => s.trip.events.filter(e => e.type === "flyby" || e.type === "arrive"))
+    .map(e => clock.at(e.day) * PLAY_MS),
+});
+const { stop } = playback;
 
 // ---- start ----
 
@@ -406,7 +401,6 @@ function listen() {
     $("tilt").setAttribute("aria-pressed", map.tilted);
     map.fit();
   };
-  $("play").onclick = () => playing ? (stop(), setSpot(spot)) : play();
   $("time").addEventListener("input", () => { stop(); setSpot(+$("time").value); });
   $("clock").addEventListener("change", () => {
     if (!clock) return;
