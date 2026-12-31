@@ -65,6 +65,66 @@ function descend(X, pairs, V) {
   return { X, cost };
 }
 
+const TURNS = Array.from({ length: 24 }, (_, k) => [Math.cos(k * Math.PI / 12), Math.sin(k * Math.PI / 12)]);
+
+/**
+ * A good start for descendAround(): from `X`, each point in turn goes to the best of 24 directions around `pin`.
+ * Points held on circles pass each other badly in a descent, so without this fewer starts end at the best map.
+ */
+function spreadAround(X, pin, pairs) {
+  X = X.map(p => [p[0] - X[pin][0], p[1] - X[pin][1]]);
+  const time = X.map(() => null), others = X.map(() => []);
+  for (const { i, j, t, w } of pairs) {
+    if (i === pin || j === pin) time[i === pin ? j : i] = t;
+    else { others[i].push([j, t, w]); others[j].push([i, t, w]); }
+  }
+  for (let round = 0; round < 3; round++) X.forEach((p, i) => {
+    if (i === pin) return;
+    const r = time[i] ?? Math.hypot(...p);
+    let least = Infinity;
+    for (const [c, s] of TURNS) {
+      const q = [r * c, r * s], cost = others[i].reduce((sum, [j, t, w]) => sum + w * (gap(q, X[j]) - t) ** 2, 0);
+      if (cost < least) { least = cost; X[i] = q; }
+    }
+  });
+  return X;
+}
+
+/**
+ * The same descent with point `pin` held at [0, 0] and every point with a known time to it held at exactly that
+ * distance, so that only its direction is free.  Points move one at a time: what lowers the cost for a point is a
+ * step to the mean of where its pairs want it (as above), or the nearest place to that on its circle, which is the
+ * lowest the bound on the cost goes there.  So the cost never rises here either.
+ */
+function descendAround(start, pin, pairs) {
+  const n = start.length, circle = Array(n).fill(null), others = start.map(() => []);
+  for (const { i, j, t, w } of pairs) {
+    if (i === pin || j === pin) circle[i === pin ? j : i] = t;
+    else { others[i].push([j, t, w]); others[j].push([i, t, w]); }
+  }
+  const onCircle = (i, p) => {
+    const r = Math.hypot(...p);
+    return circle[i] == null ? p : r < 1e-12 ? [circle[i], 0] : [p[0] / r * circle[i], p[1] / r * circle[i]];
+  };
+  const X = start.map((p, i) => i === pin ? [0, 0] : onCircle(i, [p[0] - start[pin][0], p[1] - start[pin][1]]));
+  let cost = costOf(X, pairs);
+  for (let step = 0; step < MAX_STEPS; step++) {
+    others.forEach((list, i) => {
+      if (!list.length) return;
+      let x = 0, y = 0, all = 0;
+      for (const [j, t, w] of list) {
+        const d = gap(X[i], X[j]), f = d < 1e-12 ? 0 : t / d;
+        x += w * (X[j][0] + f * (X[i][0] - X[j][0])); y += w * (X[j][1] + f * (X[i][1] - X[j][1])); all += w;
+      }
+      X[i] = onCircle(i, [x / all, y / all]);
+    });
+    const next = costOf(X, pairs), done = cost - next <= 1e-11 * cost;
+    cost = next;
+    if (done) break;
+  }
+  return { X, cost };
+}
+
 /**
  * The turn, flip and shift (never a stretch) that brings points X closest to the points `like`, as a
  * function on points.  Weights say how much each pair of points counts.  With `pivot`, that point of X
@@ -113,8 +173,9 @@ export function connected(ids, times) {
  * Prepares a fit.  ids: body ids.  target(a, b): symmetric time, or null if unknown.
  * Null if no time is known.  `settle(start)` descends from a layout given in units of the times;
  * `starts(like, count)` makes layouts to descend from, the first from real positions like(id).
+ * `exact(ids)`, if given, names the body among those on the map whose distances must all be exact.
  */
-export function problem(ids, target, costName = "days") {
+export function problem(ids, target, costName = "days", exact = null) {
   ids = connected(ids, target);
   const n = ids.length, raw = [];
   for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
@@ -125,6 +186,8 @@ export function problem(ids, target, costName = "days") {
   const unit = Math.sqrt(raw.reduce((s, p) => s + p.t ** 2, 0) / raw.length);
   const pairs = raw.map(p => ({ ...p, t: p.t / unit, w: COSTS[costName](p.t / unit) }));
 
+  const pin = exact ? ids.indexOf(exact(ids)) : -1;
+
   // (V + 11'/n)^-1 acts as the pseudo-inverse of V on centred positions
   const V = ids.map(() => ids.map(() => 1 / n));
   for (const { i, j, w } of pairs) { V[i][j] -= w; V[j][i] -= w; V[i][i] += w; V[j][j] += w; }
@@ -134,31 +197,35 @@ export function problem(ids, target, costName = "days") {
     ids, unit,
     time: target,
     settle(start) {
-      const { X, cost } = descend(start.map(p => [p[0] / unit, p[1] / unit]), pairs, inverse);
+      const from = start.map(p => [p[0] / unit, p[1] / unit]);
+      const { X, cost } = pin < 0 ? descend(from, pairs, inverse) : descendAround(from, pin, pairs);
       return { X: X.map(p => [p[0] * unit, p[1] * unit]), cost };
     },
     starts(like, count = n > 12 ? 12 : 40) {      // big maps settle from few starts, and each costs more
       const real = ids.map(like), reach = (Math.max(...real.map(p => Math.hypot(...p))) || 1) / unit;
       const rand = random(1), out = [real.map(p => [p[0] / reach, p[1] / reach])];
       while (out.length < count) out.push(ids.map(() => [(2 * rand() - 1) * unit, (2 * rand() - 1) * unit]));
-      return out;
+      if (pin < 0) return out;
+      // every other one as it is, since now and then only those lead to the best map
+      return out.map((X, k) => k % 2 ? spreadAround(X.map(p => [p[0] / unit, p[1] / unit]), pin, pairs).map(p => [p[0] * unit, p[1] * unit]) : X);
     },
-    /** The map a layout X makes: positions by id, each pair's time and distance, and the errors. */
+    /** The map a layout X makes: positions by id, each pair's time and distance, the errors, and the body held exact. */
     map(X, cost) {
       const out = raw.map(({ i, j, t }) => ({ a: ids[i], b: ids[j], t, d: gap(X[i], X[j]) }));
       const rms = Math.sqrt(out.reduce((s, p) => s + (p.d - p.t) ** 2, 0) / out.length);
-      return { at: Object.fromEntries(ids.map((id, i) => [id, X[i]])), pairs: out, rms, share: rms / unit, cost };
+      return { at: Object.fromEntries(ids.map((id, i) => [id, X[i]])), pairs: out, rms, share: rms / unit, cost, exact: ids[pin] ?? null };
     },
   };
 }
 
 /**
  * The best map of one set of times, turned towards the real directions like(id) gives.
- * Returns { at: {id: [x, y]}, pairs: [{a, b, t, d}], rms, share, cost } with rms in the
+ * `exact`: see problem().
+ * Returns { at: {id: [x, y]}, pairs: [{a, b, t, d}], rms, share, cost, exact } with rms in the
  * units of the times and share = rms / rms time, or null if no time is known.
  */
-export function fit(ids, target, like, costName = "days") {
-  const p = problem(ids, target, costName);
+export function fit(ids, target, like, costName = "days", exact = null) {
+  const p = problem(ids, target, costName, exact);
   if (!p) return null;
   let best = null;
   for (const s of p.starts(like)) {

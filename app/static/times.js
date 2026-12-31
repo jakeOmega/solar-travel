@@ -20,8 +20,9 @@ const INNER = ["sun", "mercury", "venus", "earth", "mars"];
 
 let by = "time";                             // what distances show: "time", "dv", or "deadline" for delta-v by one
 let catalog, orbiting, names, everyone, ids = [];      // everyone: all bodies on offer, outward; ids: those on the map
-let query, sky, trips = new Map(), drawn = null, center = "earth", request = null;
+let query, sky, trips = new Map(), drawn = null, request = null;
 const view = { x: 0, y: 0, scale: 1 };      // days at the middle, pixels per day
+let chosen = "earth", center = chosen;       // the body picked, and the one in the middle: the same unless the map lacks it
 let touched = false, moved = 0;       // moved: pixels dragged since the last press
 let strip, single = null, shownDate;  // single: the map for the chosen date, kept while the animation shows
 const labels = {};                    // where each name last sat, so that names hold still in the animation
@@ -82,7 +83,7 @@ function changed(delay = 0) {
 
 function address() {
   const { date, dv_km_s, accel_g, may_wait } = query, { within_days, ...rest } = query;
-  history.replaceState(null, "", "#" + new URLSearchParams({ ...(isDv() && { by }), ...(by === "dv" ? rest : query), count: $("count").value, cost: $("cost").value, center, bodies: ids.join(),
+  history.replaceState(null, "", "#" + new URLSearchParams({ ...(isDv() && { by }), ...(by === "dv" ? rest : query), count: $("count").value, cost: $("cost").value, exact: $("exact").checked, center: chosen, bodies: ids.join(),
     span: $("span").value, every: $("every").value }));
   $("to-planner").href = "./#" + new URLSearchParams({ ...(isDv() ? { goal: "least", date, accel_g } : { date, dv_km_s, accel_g, may_wait }), ...orbitParams(query) });
 }
@@ -193,12 +194,27 @@ function target(a, b, from = trips) {
 }
 
 const place = (id, from = sky) => id === "sun" ? [0, 0] : from[id].pos[0].slice(0, 2);
-function centerOnMap() { if (drawn && !drawn.at[center]) center = drawn.at.earth ? "earth" : Object.keys(drawn.at)[0]; }
+/** The body in the middle of a map with these bodies on it. */
+const middle = on => [chosen, "earth"].find(id => on.includes(id)) ?? on[0];
+function setCenter(at) {
+  center = at ? middle(Object.keys(at)) : chosen;
+  $("exact-name").textContent = names[center];
+}
+/** What fit() and sequence() need to know to keep distances to the middle exact, if they should. */
+const exact = () => $("exact").checked ? middle : null;
+const fitted = () => fit(ids, (a, b) => target(a, b), id => place(id), $("cost").value, exact());
+/** Whether the map was made to show this pair at its true size. */
+const isExact = p => drawn.exact && (p.a === drawn.exact || p.b === drawn.exact);
 
-function refit() {
-  drawn = fit(ids, (a, b) => target(a, b), id => place(id), $("cost").value);
-  centerOnMap();
-  showAll();
+function refit(keepView = false) {
+  const was = drawn?.at[chosen];
+  drawn = fitted();
+  setCenter(drawn?.at);
+  const now = drawn?.at[chosen];
+  if (keepView && touched && was && now) {       // the body stays where it is on the screen
+    view.x += now[0] - was[0]; view.y += now[1] - was[1];
+    draw();
+  } else showAll();
   results();
   table();
 }
@@ -214,15 +230,23 @@ function steadyMaps(film) {
 /** Draws the animation at time t, counted in dates.  Numbers come from the nearest date, positions from between. */
 function showFilm(film, t, newDate) {
   const first = !single, k = Math.round(t), low = Math.min(Math.floor(t), film.maps.length - 2), f = t - low;
-  single ??= { trips, sky, drawn, center };
-  if (!film.maps[k].at[center]) center = film.maps[k].at.earth ? "earth" : Object.keys(film.maps[k].at)[0];
+  single ??= { trips, sky, drawn };
+  setCenter(film.maps[k].at);
   const maps = steadyMaps(film), [p, q] = [maps[low].at, maps[low + 1].at], near = maps[k];
   const at = Object.fromEntries(Object.keys(near.at).map(id => {
     const [a, b] = [p[id] ?? q[id], q[id] ?? p[id]];
-    return [id, [0, 1].map(i => a[i] + f * (b[i] - a[i]))];
+    if (!near.exact) return [id, [0, 1].map(i => a[i] + f * (b[i] - a[i]))];
+    // around the middle, at [0, 0], so that distances from it stay true between dates
+    const r = Math.hypot(...a) + f * (Math.hypot(...b) - Math.hypot(...a)), from = Math.atan2(a[1], a[0]);
+    const turn = Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]);
+    return [id, [r * Math.cos(from + f * turn), r * Math.sin(from + f * turn)]];
   }));
   trips = film.trips[k]; sky = film.skies[k]; shownDate = film.dates[k];
-  drawn = { ...near, at, pairs: near.pairs.map(p => ({ ...p, d: Math.hypot(at[p.a][0] - at[p.b][0], at[p.a][1] - at[p.b][1]) })), film, maps, time: t };
+  drawn = { ...near, at, film, maps, time: t };
+  drawn.pairs = near.pairs.map(p => {
+    const d = Math.hypot(at[p.a][0] - at[p.b][0], at[p.a][1] - at[p.b][1]);
+    return { ...p, d, t: isExact(p) ? d : p.t };
+  });
   if (first) showAll(); else draw();
   if (!newDate) return;
   drawn.pairs = near.pairs;
@@ -231,7 +255,7 @@ function showFilm(film, t, newDate) {
 }
 function closeFilm() {
   ({ trips, sky, drawn } = single);
-  if (drawn && !drawn.at[center]) center = single.center;
+  setCenter(drawn?.at);
   single = null; shownDate = query.date;
   showAll();
   results();
@@ -298,6 +322,7 @@ function draw() {
   const svg = $("plane"), focus = document.activeElement?.dataset?.id, [w, h] = size();
   svg.replaceChildren();
   $("key").hidden = !drawn;
+  $("key").classList.toggle("exact", !!drawn?.exact);
   if (!drawn || !w) return;
   const c = px(drawn.at[center]);
   const spot = Object.fromEntries(Object.entries(drawn.at).map(([id, p]) => [id, px(p)]));
@@ -319,6 +344,7 @@ function draw() {
   }
   const dots = Object.values(spot).map(([x, y]) => [x - 8, y - 8, x + 8, y + 8]);     // boxes names keep clear of
   for (const p of near) {
+    if (isExact(p)) continue;
     const o = spot[p.a === center ? p.b : p.a], f = p.d ? p.t / p.d : 1, end = [0, 1].map(k => c[k] + f * (o[k] - c[k]));
     make(svg, "line", { class: p.t > p.d ? "short" : "long", x1: o[0], y1: o[1], x2: end[0], y2: end[1] });
     for (const g of [0.5, 1]) {
@@ -374,8 +400,10 @@ function draw() {
 const PLACES = [15, 24, 38, 54, 72, 92].flatMap(r => [0, 180, 90, -90, 35, -35, 145, -145, 65, -65, 115, -115].map(deg => [r, deg]));
 
 function choose(id) {
-  center = id;
+  chosen = id;
+  if ($("exact").checked) return void recount(true);
   address();
+  setCenter(drawn.at);
   if (drawn.film) {
     showFilm(drawn.film, drawn.time, true);
     if (touched) { view.x = view.y = 0; draw(); } else showAll();
@@ -445,6 +473,24 @@ function readout(id) {
 const percent = x => `${num(100 * x, 2)}%`;
 const off = p => Math.abs(p.d - p.t) / p.t;
 
+/** Sums up how far these pairs are drawn from their true size. */
+function errors(pairs, provisional) {
+  const ranked = pairs.map(off).sort((a, b) => a - b), mid = ranked.length / 2;
+  const typical = (ranked[Math.floor(mid)] + ranked[Math.ceil(mid) - 1]) / 2;
+  const worst = pairs.reduce((a, b) => (off(b) > off(a) ? b : a));
+  const farthest = pairs.reduce((a, b) => (Math.abs(b.d - b.t) > Math.abs(a.d - a.t) ? b : a));
+  const name = p => `${names[p.a]} and ${names[p.b]}`;
+  add($("answer"), "p", percent(typical), "big");
+  add($("answer"), "p", `Typical error: half of the ${pairs.length} pairs${drawn.exact ? ` without ${names[drawn.exact]}` : ""} are drawn closer to their true ${isDv() ? "delta-v" : "time"} than this.`
+    + (drawn.exact ? ` Distances to ${names[drawn.exact]} are exact.` : "") + provisional, "how");
+  const dl = add($("answer"), "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
+  row("Root mean square error", say(Math.sqrt(pairs.reduce((s, p) => s + (p.d - p.t) ** 2, 0) / pairs.length)));
+  row("Largest error in percent", percent(off(worst)));
+  row(name(worst), "");
+  row(`Largest error in ${isDv() ? "km/s" : "time"}`, say(Math.abs(farthest.d - farthest.t)));
+  row(name(farthest), "");
+}
+
 function results() {
   for (const id of ["answer", "from", "notes"]) $(id).replaceChildren();
   if (!drawn) {
@@ -455,20 +501,12 @@ function results() {
   }
   const solved = ids.flatMap(a => ids.map(b => trips.get(key(a, b)))).filter(Boolean);
   const complete = solved.length === ids.length * (ids.length - 1);
-  const ranked = drawn.pairs.map(off).sort((a, b) => a - b), mid = ranked.length / 2;
-  const typical = (ranked[Math.floor(mid)] + ranked[Math.ceil(mid) - 1]) / 2;
-  const worst = drawn.pairs.reduce((a, b) => (off(b) > off(a) ? b : a));
-  const farthest = drawn.pairs.reduce((a, b) => (Math.abs(b.d - b.t) > Math.abs(a.d - a.t) ? b : a));
-  const name = p => `${names[p.a]} and ${names[p.b]}`;
-  add($("answer"), "p", percent(typical), "big");
-  add($("answer"), "p", `Typical error: half of the ${drawn.pairs.length} pairs are drawn closer to their true ${isDv() ? "delta-v" : "time"} than this.`
-    + (!complete ? " Provisional, using one direction for some pairs." : solved.some(r => r.rough) ? " Provisional, without flybys." : ""), "how");
-  const dl = add($("answer"), "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
-  row("Root mean square error", say(drawn.rms));
-  row("Largest error in percent", percent(off(worst)));
-  row(name(worst), "");
-  row(`Largest error in ${isDv() ? "km/s" : "time"}`, say(Math.abs(farthest.d - farthest.t)));
-  row(name(farthest), "");
+  const loose = drawn.pairs.filter(p => !isExact(p));
+  if (loose.length) errors(loose, !complete ? " Provisional, using one direction for some pairs." : solved.some(r => r.rough) ? " Provisional, without flybys." : "");
+  else {
+    add($("answer"), "p", "Exact", "big");
+    add($("answer"), "p", `Every distance on this map is to or from ${names[drawn.exact]}, so none has an error.`, "how");
+  }
 
   add($("from"), "h2", `From ${names[center]}`);
   const t = add($("from"), "table"), head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
@@ -480,7 +518,7 @@ function results() {
     add(tr, "td", names[id]);
     if (!p) { add(tr, "td", "No trip"); add(tr, "td", ""); add(tr, "td", ""); continue; }
     add(tr, "td", say(p.t)); add(tr, "td", say(p.d));
-    add(tr, "td", `${p.d >= p.t ? "+" : "−"}${percent(off(p))}`);
+    add(tr, "td", isExact(p) ? "None" : `${p.d >= p.t ? "+" : "−"}${percent(off(p))}`);
   }
 
   const lost = ids.filter(id => !drawn.at[id]);
@@ -552,14 +590,16 @@ const isMain = id => id === "sun" || !!catalog.bodies.find(b => b.id === id)?.ma
 const isDistant = id => !!catalog.distant?.some(b => b.id === id);
 
 /** Times count or errors weigh differently: the trips stand, but every map is fitted again. */
-async function recount() {
+async function recount(keepView = false) {
   if (!query) return;
   address();
   if (single) {
     ({ trips, sky } = single);
-    single.drawn = fit(ids, (a, b) => target(a, b), id => place(id), $("cost").value);
+    single.drawn = fitted();
     await strip.refit();
-  } else refit();
+    if (!keepView || !drawn?.film) return;
+    if (touched) { view.x = view.y = 0; draw(); } else showAll();
+  } else refit(keepView);
 }
 
 function listen() {
@@ -574,7 +614,7 @@ function listen() {
     changed();
   });
   for (const id of ["date", "may-wait", "flybys"]) $(id).addEventListener("change", () => changed());
-  for (const id of ["count", "cost"]) $(id).addEventListener("change", recount);
+  for (const id of ["count", "cost", "exact"]) $(id).addEventListener("change", () => recount());
   for (const id of Object.keys(FIELDS)) {
     const slide = $(id + "-slide");
     slide.addEventListener("input", () => { $(id).value = num(+(10 ** slide.value).toPrecision(3)); changed(700); });
@@ -630,10 +670,12 @@ function fromAddress() {
   setBy(!dv ? "time" : p.get("by") === "deadline" || p.get("within_days") ? "deadline" : "dv");
   if (/^\d{4}-\d\d-\d\d$/.test(p.get("date"))) q.date = p.get("date");
   for (const id of ["count", "cost"]) if ([...$(id).options].some(o => o.value === p.get(id))) $(id).value = p.get(id);
-  const chosen = p.get("bodies")?.split(",").filter(id => names[id]);
-  for (const id of everyone) $("show-" + id).checked = chosen?.length ? chosen.includes(id) : isMain(id);
+  const ticked = p.get("bodies")?.split(",").filter(id => names[id]);
+  for (const id of everyone) $("show-" + id).checked = ticked?.length ? ticked.includes(id) : isMain(id);
   for (const id of ["span", "every"]) if ([...$(id).options].some(o => o.value === p.get(id))) $(id).value = p.get(id);
-  if (names[p.get("center")]) center = p.get("center");
+  if (names[p.get("center")]) chosen = p.get("center");
+  $("exact").checked = p.get("exact") === "true";
+  setCenter(null);
   $("date").value = q.date;
   $("may-wait").checked = q.may_wait;
   $("flybys").checked = q.flybys;
@@ -666,7 +708,7 @@ try {
   fromAddress();
   strip = filmStrip({
     names, last: catalog.limits.date[1], parallel: PARALLEL, place, solve: solvePair, show: showFilm, close: closeFilm,
-    now: () => query && !request ? { q: query, ids, cost: $("cost").value, size: sizeOf } : null,
+    now: () => query && !request ? { q: query, ids, cost: $("cost").value, exact: exact(), size: sizeOf } : null,
     aim: from => (a, b) => target(a, b, from),
     saved: address, say, what: () => isDv() ? "minimum delta-v" : "travel time",
   });
