@@ -131,14 +131,15 @@ const close = (cost, best, pairs) => Math.sqrt(cost / pairs) <= Math.max(1.15 * 
  * Fits every date.  targets[k](a, b): time on date k.  likes[k](id): real position.
  * Returns [{map, rearranged}], map as in fit(), or null when no trip is known.  `rearranged` is true
  * where the layout is a different one from the date before: bodies moved much more than times did.
+ * `exact`: see problem() in fit.js.
  * `pause` is awaited between dates, so that the page stays alive; it may throw to give up.
  */
-export async function sequence(ids, targets, likes, costName, pause = async () => {}) {
+export async function sequence(ids, targets, likes, costName, pause = async () => {}, exact = null) {
   const steps = [];
   let last = [];
   for (const [k, target] of targets.entries()) {
     await pause(k);
-    const p = problem(ids, target, costName);
+    const p = problem(ids, target, costName, exact);
     if (!p) { steps.push(null); last = []; continue; }
     // the last date's layouts carried on, then fresh ones
     const before = steps[k - 1], carried = [];

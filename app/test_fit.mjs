@@ -1,6 +1,6 @@
 // Checks on the map fit. Run: node app/test_fit.mjs
 import assert from "node:assert/strict";
-import { align, connected, fit } from "./static/fit.js";
+import { align, connected, fit, problem } from "./static/fit.js";
 
 const ids = [..."abcdefghi"];
 const real = Object.fromEntries(ids.map((id, i) => [id, [Math.cos(2.4 * i) * 1.5 ** i, Math.sin(2.4 * i) * 1.5 ** i]]));
@@ -40,6 +40,25 @@ const tests = {
     const m = fit(ids, t, like);
     assert(!m.at.i && m.pairs.length === 27 && m.share < 1e-4);
     assert.equal(fit(ids, () => null, like), null);
+  },
+  "distances to one body are exact when asked for, and the rest fit as well as they then can"() {
+    const t = (a, b) => (a + b === "bh" || a + b === "hb" ? null : Math.sqrt(gap(real[a], real[b])));      // b to h is unknown
+    for (const [name, w] of [["days", () => 1], ["share", x => x ** -2]]) for (const pin of ["a", "b", "i"]) {
+      const m = fit(ids, t, like, name, () => pin), free = fit(ids, t, like, name);
+      assert(m.exact === pin && free.exact === null);
+      const known = m.pairs.filter(p => p.a === pin || p.b === pin), cost = at => m.pairs.reduce((s, p) => s + w(p.t) * (gap(at[p.a], at[p.b]) - p.t) ** 2, 0);
+      for (const p of known) assert(Math.abs(p.d - p.t) < 1e-9 * p.t, `${pin}: ${p.a}${p.b} ${p.d} ${p.t}`);
+      const best = cost(m.at), c = m.at[pin];
+      assert(best > cost(free.at));
+      // turning any body around the exact one makes it worse, and random layouts settle no better
+      for (const id of ids) if (id !== pin) for (const turn of [0.003, -0.003]) {
+        const [x, y] = [m.at[id][0] - c[0], m.at[id][1] - c[1]];
+        assert(cost({ ...m.at, [id]: [c[0] + x * Math.cos(turn) - y * Math.sin(turn), c[1] + x * Math.sin(turn) + y * Math.cos(turn)] }) > best);
+      }
+      const p = problem(ids, t, name, () => pin);
+      for (let k = 0; k < 200; k++) assert(p.settle(ids.map((_, i) => [9 * Math.sin(9 * k + 5 * i), 9 * Math.cos(4 * k + 3 * i * i)])).cost > m.cost * (1 - 1e-5));
+    }
+    assert(fit(["a", "b", "c", "d"], (a, b) => gap(real[a], real[b]), like, "days", () => "c").share < 1e-4);      // nothing lost where a flat map is possible
   },
   "aligning undoes a turn and a flip"() {
     const P = ids.map(like), Q = P.map(([x, y]) => [-(0.6 * x - 0.8 * y) + 5, 0.8 * x + 0.6 * y - 2]);

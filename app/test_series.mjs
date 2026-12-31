@@ -93,6 +93,13 @@ const tests = {
     for (const id of ids) if (id !== "b") assert(gap(held[1].at[id], held[3].at[id]) < 0.1);
     assert.deepEqual(held[3].at.c, [0, 0]);
   },
+  async "distances to one body stay exact on every date, or to a stand-in where it is missing"() {
+    const at = k => (a, b) => (k === 2 && (a === "c" || b === "c") ? null : 10 + 3 * Math.sin(7 * (a.charCodeAt() + b.charCodeAt()) + a.charCodeAt() * b.charCodeAt() + 0.05 * k));
+    const ks = [0, 1, 2, 3], middle = on => (on.includes("c") ? "c" : on[0]);
+    const maps = (await sequence(ids, ks.map(at), ks.map(() => id => spots[id]), "days", async () => {}, middle)).map(m => m.map);
+    assert.deepEqual(maps.map(m => m.exact), ["c", "c", "a", "c"]);
+    for (const m of around(maps, "c")) for (const p of m.pairs) if (p.a === m.exact || p.b === m.exact) assert(Math.abs(gap(m.at[p.a], m.at[p.b]) - p.t) < 1e-9);
+  },
   async "a body with no trips for a while leaves the map and comes back"() {
     const t = times(id => spots[id]), without = (a, b) => (a === "c" || b === "c" ? null : t(a, b));
     const maps = await sequence(ids, [t, without, t], [0, 1, 2].map(() => id => spots[id]), "days");

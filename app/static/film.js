@@ -23,8 +23,8 @@ export function dateRun(start, span, every, last) {
 /**
  * page: {
  *   names, last (latest date), parallel,
- *   now(): { q, ids, cost, size } or null while the page has no map to start from; q: solver settings,
- *     size(trip): what a trip counts as on the map, a time or a delta-v,
+ *   now(): { q, ids, cost, exact, size } or null while the page has no map to start from; q: solver settings,
+ *     exact: see problem() in fit.js,  size(trip): what a trip counts as on the map, a time or a delta-v,
  *   say(size): that in words,  what(): what sizes are,
  *   aim(trips): function (a, b) giving the size the map aims for,
  *   place(id, sky): real position,  solve(q, a, b, signal): { trip, error },
@@ -133,13 +133,13 @@ export function filmStrip(page) {
 
   /** Lay out every date and find the jumps.  False if some date has no map. */
   async function fitAll(made, signal) {
-    const { cost, size: sizeOf } = page.now(), n = made.dates.length;
+    const { cost, exact, size: sizeOf } = page.now(), n = made.dates.length;
     const maps = await sequence(made.ids, made.trips.map(page.aim), made.skies.map(sky => id => page.place(id, sky)), cost, async k => {
       $("film-progress").value = k / n;
       say(`Lining up map ${k + 1} of ${n}.`);
       await new Promise(done => setTimeout(done));
       signal.throwIfAborted();
-    });
+    }, exact);
     if (maps.some(m => !m)) return false;
     made.maps = maps.map(m => m.map);
     made.rearranged = maps.flatMap((m, k) => (m.rearranged ? [k] : []));
@@ -235,12 +235,13 @@ export function filmStrip(page) {
 
   const MAP_MS = 200;                          // each map's time on screen at normal speed
   const last = () => film.dates.length - 1;
-  const { play, stop: pause } = player({
+  const playback = player({
     button: $("play"), near: "jumps",
     length: () => film ? last() * MAP_MS : 0,
     at: () => at * MAP_MS, go: ms => put(ms / MAP_MS),
     moments: () => biggest().map(j => (j.step + 0.5) * MAP_MS),
   });
+  const { play, stop: pause } = playback;
 
   for (const id of ["span", "every"]) $(id).addEventListener("change", () => { reset(); page.saved(); });
   $("animate").onclick = make;
@@ -252,7 +253,7 @@ export function filmStrip(page) {
     /** Fit again after a change in how times count or errors weigh. */
     async refit() {
       if (!film) return;
-      const made = film, was = at;
+      const made = film, was = at, { playing } = playback;
       pause();
       work?.abort();
       const mine = work = new AbortController();
@@ -261,6 +262,7 @@ export function filmStrip(page) {
         if (!await fitAll(made, mine.signal)) return reset();
         open(made);
         put(was, true);
+        if (playing) play();
       } catch (e) { if (!mine.signal.aborted) throw e; }       // else a newer change took over
       finally { if (work === mine) { work = null; $("film-progress").hidden = true; } }
     },

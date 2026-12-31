@@ -157,6 +157,8 @@ Sun, the planets and Pluto. This takes seconds, or minutes with the Python versi
   takes a budget of roughly 40 to 50 km/s to reach. The Python version doesn't offer the Sun.
 - The fit minimises the squared error in time, or in percent, which treats short trips as fairly
   as long ones. `app/static/fit.js` does this in the page, so a new backend needs nothing extra.
+- **Exact distances to the selected body** draws every distance to the body in the middle at its true size and
+  fits only the others, which then have larger errors. Click another body to make its distances the exact ones.
 
 ### Map by minimum delta-v
 
