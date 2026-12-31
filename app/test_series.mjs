@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { dateRun } from "./static/film.js";
 import { fit, motion } from "./static/fit.js";
-import { around, jumps, sequence, shareTrips, useLaterTrips } from "./static/series.js";
+import { around, jumps, sequence, shareTrips, useLaterTrips, windows } from "./static/series.js";
 
 const gap = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
 const ids = [..."abcdefgh"];
@@ -32,6 +32,13 @@ const tests = {
     assert.deepEqual(out[1], { dv_used_km_s: 5, depart_day: 12, arrive_day: 95 });
     assert.deepEqual(out[2], { dv_used_km_s: 5, depart_day: 2, arrive_day: 85 });
     assert.equal(out[3], null);                                                         // all left by then
+  },
+  "launch windows are the cheapest dates, with dearer ones on both sides"() {
+    assert.deepEqual(windows([9, 6, 9, 12, 7, 6.9, 7, 11]), [1, 5]);
+    assert.deepEqual(windows([5, 6, 7, 8, 7, 6]), []);                  // the best may lie outside these dates
+    assert.deepEqual(windows([9, 6, 6.2, 6, 9]), [1]);                  // one window, not two
+    assert.deepEqual(windows([null, 6, null]), [1]);
+    assert.deepEqual(windows([6, 6.1, 6, 6.1, 6]), []);
   },
   "jumps are sudden changes, not steady or small ones"() {
     const steady = Array.from({ length: 30 }, (_, k) => 100 + 12 * k), wave = steady.map((_, k) => 100 + 30 * Math.sin(k / 4));

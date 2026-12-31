@@ -110,6 +110,16 @@ const tests = {
     await v.until("/All \\d+ trips solved/.test(" + status + ") && /^Travel times/.test(document.querySelector('#table-title').textContent)");
     return v;
   },
+  windows: async () => {
+    const v = await visit("#map-by-3ddv-26may-5fwait-3dfalse-26exact-3dtrue-26bodies-3dearth-2cmars-2cjupiter-26date-3d2028-2d01-2d01-26every-3d20", "/All 6 trips solved/.test(" + status + ")");
+    await v.inner().click("#animate");
+    await v.until("document.querySelector('#film').classList.contains('ready')");
+    const list = await v.inner().evaluate(() => document.querySelector("#film-jumps").innerText);
+    assert.match(list, /^Launch windows from Earth\n+Mars\n+.*(Nov|Dec) 2028: 6\.?\d* km/);
+    await v.inner().selectOption("#ways", "back");
+    await v.until("/^Launch windows to Earth/.test(document.querySelector('#film-jumps').innerText)");
+    return v;
+  },
   tour: () => visit("#tour", "document.querySelector('.big') && " + big),
   race: () => visit("#race", "/\\d (days|years|hours)/.test(document.body.innerText)"),
   launch: () => visit("#launch", "/\\d (days|years)/.test(document.querySelector('aside')?.innerText)"),

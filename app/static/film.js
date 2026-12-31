@@ -25,6 +25,8 @@ export function dateRun(start, span, every, last) {
  *   names, last (latest date), parallel,
  *   now(): { q, ids, cost, exact, size } or null while the page has no map to start from; q: solver settings,
  *     exact: see problem() in fit.js,  size(trip): what a trip counts as on the map, a time or a delta-v,
+ *   windows(film): { title, none, list: [{ id, k, size, count }] }, each body's cheapest launch window, date k of `count` found,
+ *     or null where dates don't matter that way; the strip then marks jumps,
  *   say(size): that in words,  what(): what sizes are,
  *   aim(trips): function (a, b) giving the size the map aims for,
  *   place(id, sky): real position,  solve(q, a, b, signal): { trip, error },
@@ -111,7 +113,7 @@ export function filmStrip(page) {
       const dates = whole();
       if (dates.length < 2) { work = null; $("film").className = ""; return offer(); }
       let trips = dates.map(date => ({ date, trips: new Map(pairs.map(([a, b]) => [`${a}>${b}`, store.trips.get(name(date, a, b))])) }));
-      trips = p.q.within_days ? shareTrips(trips, p.q.within_days) : p.q.may_wait ? useLaterTrips(trips) : trips.map(f => f.trips);
+      trips = p.q.may_wait === false ? trips.map(f => f.trips) : p.q.within_days ? shareTrips(trips, p.q.within_days) : useLaterTrips(trips);
       const made = { ids: p.ids, dates, trips, skies: dates.map(d => store.skies.get(d)) };
       clearInterval(clock);
       if (!await fitAll(made, signal)) { work = null; $("film").className = ""; return say("Too few trips were found to draw these maps."); }
@@ -145,7 +147,9 @@ export function filmStrip(page) {
     made.rearranged = maps.flatMap((m, k) => (m.rearranged ? [k] : []));
     // sudden changes, the biggest first; of a pair's two directions only the bigger
     made.jumps = made.dates.slice(1).map(() => []);
-    for (const pair of made.trips[0].keys()) {
+    // delta-v for leaving on the date itself rises and falls steeply all the time, so there windows say more
+    made.windows = page.windows(made);
+    if (!made.windows) for (const pair of made.trips[0].keys()) {
       const [a, b] = pair.split(">");
       for (const j of jumps(made.trips.map(m => { const t = m.get(pair).trip; return t ? sizeOf(t) : null; }))) {
         const size = j.from == null || j.to == null ? Infinity : Math.abs(Math.log(j.to / j.from));
@@ -165,7 +169,8 @@ export function filmStrip(page) {
 
   function open(made) {
     film = made;
-    $("film").className = "ready";
+    playback.about(film.windows ? "windows" : "jumps");
+    $("film").className = film.windows ? "ready windows" : "ready";
     $("film-close").textContent = "Close";
     $("film-progress").hidden = true;
     say("");
@@ -180,6 +185,10 @@ export function filmStrip(page) {
   function marks() {
     const box = $("film-marks"), steps = film.dates.length - 1;
     box.replaceChildren();
+    for (const w of film.windows?.list ?? []) {
+      const mark = add(box, "i", null, "window");
+      mark.style.left = `${100 * w.k / steps}%`;
+    }
     film.jumps.forEach((found, k) => {
       if (!found.length) return;
       const mark = add(box, "i");
@@ -192,17 +201,32 @@ export function filmStrip(page) {
   function list() {
     const box = $("film-jumps"), count = film.jumps.flat().length, top = biggest().sort((x, y) => x.step - y.step);
     box.replaceChildren();
-    add(box, "h2", count > top.length ? `Biggest jumps in ${page.what()}, of ${count}` : `Jumps in ${page.what()}`);
-    if (!count) add(box, "p", `None. Every ${page.what()} changes smoothly over these dates.`, "hint");
-    for (const j of top) {
-      const b = add(box, "button", `${page.names[j.a]} to ${page.names[j.b]}`);
-      b.type = "button";
-      add(b, "small", `${sayDate(film.dates[j.step + 1])}: ${change(j)}`);
-      b.onclick = () => { pause(); put(j.step + 1); };
+    if (film.windows) listWindows(box);
+    else {
+      add(box, "h2", count > top.length ? `Biggest jumps in ${page.what()}, of ${count}` : `Jumps in ${page.what()}`);
+      if (!count) add(box, "p", `None. Every ${page.what()} changes smoothly over these dates.`, "hint");
+      for (const j of top) {
+        const b = add(box, "button", `${page.names[j.a]} to ${page.names[j.b]}`);
+        b.type = "button";
+        add(b, "small", `${sayDate(film.dates[j.step + 1])}: ${change(j)}`);
+        b.onclick = () => { pause(); put(j.step + 1); };
+      }
     }
     if (film.rearranged.length) add(box, "p", `The best layout itself changed on ${film.rearranged.length === 1 ? "one date" : `${film.rearranged.length} dates`} `
       + `(${film.rearranged.slice(0, 6).map(k => sayDate(film.dates[k])).join(", ")}${film.rearranged.length > 6 ? " and later" : ""}). `
-      + `Bodies move more there than their ${page.what()} changes, so those dates are not marked as jumps.`, "hint");
+      + `Bodies move more there than their ${page.what()} changes${film.windows ? "." : ", so those dates are not marked as jumps."}`, "hint");
+  }
+  /** Each body's cheapest date. */
+  function listWindows(box) {
+    const { title, none, list } = film.windows;
+    add(box, "h2", title);
+    if (!list.length) add(box, "p", none, "hint");
+    for (const w of list) {
+      const b = add(box, "button", page.names[w.id]);
+      b.type = "button";
+      add(b, "small", `${sayDate(film.dates[w.k])}: ${page.say(w.size)}${w.count > 1 ? `, best of ${w.count} windows` : ""}`);
+      b.onclick = () => { pause(); put(w.k); };
+    }
   }
 
   /** The jumps marked at time t: each date's biggest, fading over the next few dates. */
@@ -226,6 +250,7 @@ export function filmStrip(page) {
       box.replaceChildren();
       add(box, "b", sayDate(film.dates[k]));
       const j = now.at(-1);
+      for (const w of film.windows?.list ?? []) if (Math.abs(w.k - k) <= 1) add(box, "span", `${page.names[w.id]} window, ${page.say(w.size)}`, "window");
       if (j) add(box, "span", `${page.names[j.a]} to ${page.names[j.b]}: ${change(j)}`);
     }
     const newDate = k !== shown || fresh;
@@ -239,7 +264,7 @@ export function filmStrip(page) {
     button: $("play"), near: "jumps",
     length: () => film ? last() * MAP_MS : 0,
     at: () => at * MAP_MS, go: ms => put(ms / MAP_MS),
-    moments: () => biggest().map(j => (j.step + 0.5) * MAP_MS),
+    moments: () => film.windows ? film.windows.list.map(w => w.k * MAP_MS) : biggest().map(j => (j.step + 0.5) * MAP_MS),
   });
   const { play, stop: pause } = playback;
 
@@ -250,6 +275,12 @@ export function filmStrip(page) {
 
   return {
     offer, reset,
+    /** The chosen body changed, and launch windows are for that one. */
+    recenter() {
+      if (!film?.windows) return;
+      film.windows = page.windows(film);
+      marks(); list();
+    },
     /** Fit again after a change in how times count or errors weigh. */
     async refit() {
       if (!film) return;

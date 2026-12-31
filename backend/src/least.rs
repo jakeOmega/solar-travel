@@ -37,10 +37,17 @@ fn year_at(r: f64) -> f64 {
     TAU * (r * r * r / MU_SUN).sqrt()
 }
 
+/// Trips that must leave at once may take this many times half such an ellipse.
+const PATIENCE: f64 = 4.0;
+
 /// Delta-v of a coast from one body to another.
 fn coast_cost(on: &Search, ends: (usize, usize), leave: f64, arrive: f64) -> f64 {
-    let ((r1, v1), (r2, v2)) = (on.sky.state(ends.0, leave), on.sky.state(ends.1, arrive));
-    match lambert(r1, r2, arrive - leave, MU_SUN, false) {
+    arc_cost(on, ends, on.sky.state(ends.0, leave), on.sky.state(ends.1, arrive), arrive - leave)
+}
+
+/// `coast_cost` with the places and velocities of the ends known.
+fn arc_cost(on: &Search, ends: (usize, usize), (r1, v1): (Vec3, Vec3), (r2, v2): (Vec3, Vec3), time: f64) -> f64 {
+    match lambert(r1, r2, time, MU_SUN, false) {
         Some((a, b)) if min_sun_distance(r1, a, r2, b, MU_SUN) > on.sun_min * AU => {
             on.end(ends.0, (a - v1).norm()) + on.end(ends.1, (b - v2).norm())
         }
@@ -88,6 +95,62 @@ fn coasts(on: &Search, ends: (usize, usize), limit: f64, most: usize) -> Vec<(f6
         }
     }
     kept.into_iter().map(|(cost, leave, arrive)| (cost, Plan::simple(vec![leave, arrive], None))).collect()
+}
+
+/// The cheapest coast that leaves at once, in under one turn around the Sun, with no burn on the way.
+/// With a burn on the way or more turns, a ship could loiter near its origin until the planets line up, for next to
+/// nothing.  Then the date would hardly matter.
+/// `ways` are pairs of ends to choose from: one, or one for each place on the Sun's orbit.  Also returns which it chose.
+fn at_once(on: &Search, ways: &[(usize, usize)], limit: f64) -> Option<(f64, Plan, usize)> {
+    let start = on.earliest;
+    let &(origin, target) = ways.first()?;
+    let top = limit.min(PATIENCE * half_ellipse(on.sky.place(origin, start).norm(), on.sky.place(target, start).norm()));
+    // short trips change fastest with their length, and the target goes around many times in a long one
+    let turn = if target > SUN { f64::INFINITY } else { year_at(facts(target).axis * AU) };
+    let quick = geomspace(1e-3 * top, top, 300);
+    let steady = linspace(0.0, top, (60.0 * top / turn).clamp(300.0, 60000.0) as usize);
+    let mut lengths: Vec<f64> = quick.into_iter().chain(steady).filter(|&t| t > 0.0).collect();
+    lengths.sort_by(|a, b| a.total_cmp(b));
+    let last = lengths.len() - 1;
+    // looking up a planet takes much longer than the rest, so it is done once for all ways
+    let planet: Option<Vec<(Vec3, Vec3)>> = (target < SUN).then(|| {
+        lengths.iter().map_while(|&t| if on.stop.asked() { None } else { Some(on.sky.state(target, start + t)) }).collect()
+    });
+    let mut dips: Vec<(f64, usize, usize)> = Vec::new();
+    for (way, &(origin, target)) in ways.iter().enumerate() {
+        if on.stop.asked() {
+            return None;
+        }
+        let from = on.sky.state(origin, start);
+        let costs: Vec<f64> = lengths.iter().enumerate().map(|(i, &t)| {
+            let to = planet.as_ref().map_or_else(|| on.sky.state(target, start + t), |p| p[i]);
+            arc_cost(on, (origin, target), from, to, t)
+        }).collect();
+        dips.extend((0..=last).filter(|&i| {
+            costs[i] < NEVER && (i == 0 || costs[i] <= costs[i - 1]) && (i == last || costs[i] <= costs[i + 1])
+        }).map(|i| (costs[i], way, i)));
+    }
+    dips.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut best: Option<(f64, f64, usize)> = None;
+    for (rough, way, i) in dips.into_iter().take(6) {
+        let mut keep = |cost: f64, length: f64| {
+            if cost < NEVER && best.is_none_or(|b| cost < b.0) {
+                best = Some((cost, length, way));
+            }
+        };
+        keep(rough, lengths[i]);
+        // golden section
+        let (mut low, mut high) = (lengths[i.saturating_sub(1)], lengths[(i + 1).min(last)]);
+        let share = 0.5 * (5.0_f64.sqrt() - 1.0);
+        for _ in 0..25 {
+            let (a, b) = (high - share * (high - low), low + share * (high - low));
+            let (at_a, at_b) = (coast_cost(on, ways[way], start, start + a), coast_cost(on, ways[way], start, start + b));
+            keep(at_a, a);
+            keep(at_b, b);
+            if at_a < at_b { high = b } else { low = a }
+        }
+    }
+    best.map(|(cost, length, way)| (cost, Plan::simple(vec![start, start + length], None), way))
 }
 
 /// Starting points with a burn far from both ends: near the Sun to gain speed, or far out to change course cheaply.
@@ -222,13 +285,13 @@ fn flybys(on: &Search, ends: (usize, usize), limit: f64, most: f64) -> Option<(f
 }
 
 /// The lowest budget that arrives in time with full thrust, starting from what instant burns would need.
-fn with_thrust(sky: &Sky, task: &Task, limit: f64, guess: f64, stop: &Stop) -> Option<Direct> {
+fn with_thrust(sky: &Sky, task: &Task, limit: f64, guess: f64, may_wait: bool, stop: &Stop) -> Option<Direct> {
     let mut best: Option<Direct> = None;
     // on the way to a star only the planet's own motion matters
     let window = if task.interstellar() { (1.1 * synodic(task.origin, task.destination)).min(0.5 * limit) } else { 0.5 * limit };
     let mut fits = |budget: f64| {
         let one = Task { budget, ..*task };
-        for wait in [None, Some(window)] {
+        for wait in [None, Some(window)].into_iter().take(if may_wait { 2 } else { 1 }) {
             let found = solve(sky, &one, wait, Effort::Full, stop);
             let clear = |d: &Direct| d.full.as_ref().is_some_and(|f| f.delay + f.tof <= limit && f.closest() > 0.99 * task.sun_min * AU);
             if let Some(found) = found.filter(clear) {
@@ -278,8 +341,9 @@ fn thrust_cost(on: &Search, task: &Task, direct: &Direct) -> f64 {
 }
 
 /// Reports trips that arrive within `limit` of the task's date, each cheaper than the last.  The task's budget is ignored.
+/// Unless it `may_wait`, the ship leaves at once: see `at_once`, which rules out flybys too.
 /// Each comes with the task it solves, which names a place on the Sun's orbit instead of SUN.
-pub fn plan(sky: &Sky, task: &Task, limit: f64, flybys_too: bool, orbits: Option<[(usize, f64); 2]>, stop: &Stop, report: &mut dyn FnMut(&Task, Found)) {
+pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool, orbits: Option<[(usize, f64); 2]>, stop: &Stop, report: &mut dyn FnMut(&Task, Found)) {
     let on = Search { sky, stop, budget: 0.0, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits, moorings: None };
     let sun = task.origin == SUN || task.destination == SUN;
     let at = |spot: usize| {
@@ -302,7 +366,7 @@ pub fn plan(sky: &Sky, task: &Task, limit: f64, flybys_too: bool, orbits: Option
         let tries = if sun { 12 } else { 1 };
         let found = (0..tries).filter_map(|i| {
             let one = at(i * SPOTS / tries);
-            let found = with_thrust(sky, &one, limit, straight(&one) + 5e4, stop)?;
+            let found = with_thrust(sky, &one, limit, straight(&one) + 5e4, may_wait, stop)?;
             Some((thrust_cost(&on, &one, &found), one, found))
         }).min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((_, one, found)) = found {
@@ -312,7 +376,14 @@ pub fn plan(sky: &Sky, task: &Task, limit: f64, flybys_too: bool, orbits: Option
     }
     let search = |one: &Task| Search { sun_min: one.sun_min, ..on };
     let mut one = at(0);
-    let found = if sun {
+    let found = if !may_wait {
+        let ways: Vec<Task> = (0..if sun { SPOTS } else { 1 }).map(at).collect();
+        let ends: Vec<(usize, usize)> = ways.iter().map(|w| (w.origin, w.destination)).collect();
+        at_once(&search(&one), &ends, limit).map(|(cost, plan, way)| {
+            one = ways[way];
+            (cost, plan)
+        })
+    } else if sun {
         // which place on the orbit is best hardly matters when the date is free, so look at some first
         let mut spots: Vec<(f64, usize)> = (0..SPOTS).step_by(6).filter_map(|spot| {
             let one = at(spot);
@@ -343,7 +414,7 @@ pub fn plan(sky: &Sky, task: &Task, limit: f64, flybys_too: bool, orbits: Option
     });
     if hurry || slow {
         let guess = found.as_ref().map_or(f64::INFINITY, |f| f.0).min(straight(&one) + 1e4);
-        if let Some(full) = with_thrust(sky, &one, limit, guess, stop) {
+        if let Some(full) = with_thrust(sky, &one, limit, guess, may_wait, stop) {
             let cost = thrust_cost(&on, &one, &full);
             if slow || found.as_ref().is_none_or(|f| cost < f.0) {
                 report(&one, Found::Direct(full));
@@ -356,7 +427,7 @@ pub fn plan(sky: &Sky, task: &Task, limit: f64, flybys_too: bool, orbits: Option
     }
     let Some((most, plan)) = found else { return };
     report(&one, Found::Patched { route: vec![one.origin, one.destination], plan });
-    if !flybys_too || limit < 0.5 * YEAR || stop.asked() {
+    if !flybys_too || !may_wait || limit < 0.5 * YEAR || stop.asked() {
         return;
     }
     if let Some((_, route, plan)) = flybys(&search(&one), (one.origin, one.destination), limit, most.min(FLYBY_MOST)) {

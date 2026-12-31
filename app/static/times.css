@@ -18,6 +18,7 @@
 #plane .body:focus-visible .hit { stroke: var(--coast); stroke-width: 2; }
 #plane .hit { fill: transparent; }
 body:not([data-by=time]) .by-time, body[data-by=time] .by-dv, body:not([data-by=deadline]) .by-deadline { display: none !important; }
+#ways-row[hidden] { display: none; }
 #table td button { display: block; width: 100%; min-height: 0; padding: 3px 7px; border: 0; border-radius: 0; background: none; text-align: right; }
 #table td button:hover { background: var(--press); }
 #mapbox.stale #plane, #tablebox.stale { opacity: .4; }
@@ -47,6 +48,9 @@ main { grid-template-rows: minmax(0, 1fr) auto auto; }
 #scrub { display: block; margin-top: 4px; }
 #film-marks { position: relative; height: 16px; margin: 0 8px; }     /* the thumb's middle stops 8px short of each end */
 #film-marks i { position: absolute; top: 0; width: 3px; margin-left: -1.5px; background: var(--jump); border-radius: 0 0 2px 2px; }
+#film-marks .window { height: 14px; background: var(--coast); }
+#caption .window { display: block; color: var(--coast); }
+#mapbox:has(~ .windows) #jump-key { display: none; }
 #film-jumps button { display: block; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: 6px 2px; font-size: 14px; }
 #film-jumps small { display: block; color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; }
 #film-jumps p { margin: 8px 0 0; font-size: 13px; }

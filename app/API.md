@@ -101,7 +101,9 @@ to allow them (default true):
 ```
 
 The ship may wait, but has to arrive within that many days of the start. For no deadline, send `limits.any_days`: the
-search then looks 300 years ahead, or all of it for a star. `may_wait` and `ship` don't apply. The trip
+search then looks 300 years ahead, or all of it for a star. `ship` doesn't apply. With `may_wait` false the ship leaves
+on the start itself, with one burn to leave and one to arrive, less than once around the Sun and without flybys, whatever
+`flybys` says. Otherwise it could loiter near its origin for next to nothing, and the date would hardly matter. The trip
 with the lowest `dv_used_km_s` is best, and one without flybys comes first if there is one. The Rattle backend has this
 and the Python one doesn't.
 

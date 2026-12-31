@@ -177,6 +177,12 @@ deadlines cost more.
 - Point at a body or a number in the table to see that trip's route and dates.
 - The search for flybys tries departures in the first five years for trips away from the Sun, and arrivals in the last five of
   40 years for trips toward it. A cheaper route may exist outside that. The Python version doesn't have this map.
+- **Leave on the date itself** takes away the wait for a better date, so the map changes from day to day. Animated, it shows launch
+  windows opening and closing, and lists the cheapest date for each body. Turn on exact distances to see them true to size, for trips from the
+  selected body, to it, or the mean of both.
+  - Each trip has one burn to leave and one to arrive, no flybys, and goes less than once around the Sun. With more freedom a
+    ship could leave on time and then loiter near its origin until the planets line up, for next to nothing.
+  - These trips solve in about 5 ms each, so two years of maps take a few seconds to solve and about ten more to line up.
 
 ### Animate it over dates
 
