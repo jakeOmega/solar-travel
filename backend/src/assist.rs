@@ -10,6 +10,11 @@ use crate::stop::Stop;
 use crate::vector::{geomspace, linspace, vec3, Vec3};
 
 impl Search<'_> {
+    /// What a burn at a flyby counts for in a search, with what is over `trim` made dear.
+    pub fn trimmed(&self, dv: f64) -> f64 {
+        dv + 10.0 * (dv - self.trim).max(0.0)
+    }
+
     /// Acceleration for `bend`.  `home` marks a ship that has only been near the body it left.  Leaving is paid for
     /// far from that body, and falling back to burn deep in its gravity would get round that.  So would slowing down
     /// deep in the gravity of the body it is going to, ahead of arriving.
@@ -145,7 +150,9 @@ pub struct Search<'a> {
     /// The bodies at the ends and the size of the orbit around each, m.  None if trips start and end outside their gravity.
     /// This takes any amount of time to get in and out of them for granted.
     pub orbits: Option<[(usize, f64); 2]>,
-    /// The same where time matters
+    /// The largest burn allowed at a flyby, m/s.  More counts many times over.
+    pub trim: f64,
+    /// The same as `orbits` where time matters
     pub moorings: Option<&'a Moorings>,
 }
 
@@ -231,6 +238,7 @@ fn search(on: &Search, ends: (usize, usize), leave: &[f64], arrive: &[f64], limi
 }
 
 /// Costs one fully specified trip, showing each stop to `keep`.  NEVER if it can't be flown.
+/// The total is more than the stops add up to if a flyby takes a larger burn than allowed.
 pub fn route_cost(on: &Search, route: &[usize], plan: &Plan, mut keep: impl FnMut(Part)) -> f64 {
     price(on, route, plan, |part, a, b, bend| {
         let mut part = part;
@@ -239,7 +247,7 @@ pub fn route_cost(on: &Search, route: &[usize], plan: &Plan, mut keep: impl FnMu
             None => part.body.map_or((b - a).norm(), |body| on.end(body, (b - a).norm())),
         };
         keep(part);
-        part.dv
+        if bend.is_some() { on.trimmed(part.dv) } else { part.dv }
     })
 }
 

@@ -39,8 +39,14 @@
   </div>
   <label class="check by-time"><input type="checkbox" id="may-wait"> Wait at the origin if that arrives sooner</label>
   <label class="check by-dv"><input type="checkbox" id="leave-now" aria-describedby="leave-hint"> Leave on the date itself</label>
-  <p class="hint by-dv" id="leave-hint">Animate it to watch launch windows open and close. Trips then have no flybys, no burns on the way, and go less than once around the Sun.</p>
+  <p class="hint by-dv" id="leave-hint">Animate it to watch launch windows open and close. Trips then go less than once around the Sun, with no burns on the way.</p>
   <label class="check by-dv"><input type="checkbox" id="flybys"> Fly by planets if that saves delta-v</label>
+  <label id="patience-row" hidden>Trips with flybys may take
+    <select id="patience">
+      <option value="1.5">1.5 times as long as a simple trip</option>
+      <option value="2" selected>2 times as long as a simple trip</option>
+      <option value="3">3 times as long as a simple trip</option>
+    </select></label>
   <div id="orbit-options"></div>
   <div>
     <p id="status" role="status"></p>
@@ -114,6 +120,7 @@
       </select></label>
       <span id="film-status" role="status"></span>
       <button type="button" id="enough" class="working">Use the maps so far</button>
+      <button type="button" id="save" class="playing">Save as GIF</button>
       <button type="button" id="film-close">Close</button>
     </div>
     <progress id="film-progress" max="1" value="0" aria-label="Animation progress" hidden></progress>
@@ -121,6 +128,7 @@
       <input type="range" id="scrub" min="0" max="1" step="any" value="0" aria-label="Date shown">
       <div id="film-marks" aria-hidden="true"></div>
     </div>
+    <div id="saved" role="status" hidden></div>
   </section>
   <section id="tablebox" aria-label="Every trip">
     <h2 id="table-title">Travel times</h2>

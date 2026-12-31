@@ -180,9 +180,13 @@ deadlines cost more.
 - **Leave on the date itself** takes away the wait for a better date, so the map changes from day to day. Animated, it shows launch
   windows opening and closing, and lists the cheapest date for each body. Turn on exact distances to see them true to size, for trips from the
   selected body, to it, or the mean of both.
-  - Each trip has one burn to leave and one to arrive, no flybys, and goes less than once around the Sun. With more freedom a
+  - Each trip has one burn to leave and one to arrive, and goes less than once around the Sun. With more freedom a
     ship could leave on time and then loiter near its origin until the planets line up, for next to nothing.
-  - These trips solve in about 5 ms each, so two years of maps take a few seconds to solve and about ten more to line up.
+  - Flybys are allowed if the box for them is ticked, but only for trips of the body in the middle, because they are slow to search. They have
+    to be nearly free, with burns of 1 km/s at most: a ship that burns hard at a planet it passes is really launching from there, later.
+    It can't return straight to the planet it left, and the trip may take up to twice as long as a simple one, or 1.5 or 3 times.
+  - Two years of maps take about 15 seconds without flybys and about four minutes with them on a four-core computer. The work goes on in a
+    hidden tab. Phones may stop it when the screen locks or another app is open.
 
 ### Animate it over dates
 
@@ -201,6 +205,7 @@ plays the maps in order. With ten bodies each date takes one to three seconds on
   least, up to 15% worse than each date's best. If it still has to switch, the page says so
   separately, because no travel time jumped.
 - A ship can wait for a later date's trip, so where the search missed one, the earlier dates use it too.
+- **Save as GIF** writes the animation to a file, as the map is framed at that moment and at the speed chosen beside Play.
 
 ## Plan a grand tour
 
@@ -237,6 +242,7 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     node app/test_arrive.mjs
     node app/test_missions.mjs
     node app/test_series.mjs
+    node app/test_gif.mjs
     node app/test_tour.mjs
     node app/test_onboard.mjs
     node app/test_course.mjs

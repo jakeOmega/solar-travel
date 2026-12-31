@@ -362,7 +362,7 @@ def test_least_dv_at_once():
     if "within_days" not in limits:
         return
     def now(date, **kw):
-        q = {k: v for k, v in Q.items() if k != "dv_km_s"} | dict(date=date, may_wait=False, within_days=limits["any_days"]) | kw
+        q = {k: v for k, v in Q.items() if k != "dv_km_s"} | dict(date=date, may_wait=False, flybys=False, within_days=limits["any_days"]) | kw
         ts = solve(q)
         assert len(ts) == 1 and ts[0]["depart_day"] == 0 and not ts[0]["via"], (q, ts)
         assert [e["type"] for e in ts[0]["events"]] == ["depart", "arrive"] and not ts[0]["inside_sun_limit"], q
@@ -383,6 +383,24 @@ def test_least_dv_at_once():
     now("2028-12-01", low_orbits=True)
     assert now("2028-12-01", within_days=120) > now("2028-12-01") + 1
     assert now("2028-12-01", accel_g=0.01) > 5.5
+    # with flybys: cheaper where one lines up, but not by loitering, so most dates stay dear
+    cheaper = 0
+    def passing(date, **kw):
+        q = {k: v for k, v in Q.items() if k != "dv_km_s"} | dict(destination="jupiter", date=date, may_wait=False, within_days=limits["any_days"]) | kw
+        return min(solve(q), key=lambda t: t["dv_used_km_s"])
+    with ThreadPoolExecutor(min(4, os.cpu_count())) as pool:
+        found = list(pool.map(passing, dates[:30]))
+    for date, simple, t in zip(dates, jupiter, found):
+        assert t["depart_day"] == 0 and t["dv_used_km_s"] <= simple + 1e-6, (date, simple, t["dv_used_km_s"])
+        cheaper += t["dv_used_km_s"] < simple - 1
+        stops = [e["body"] for e in t["events"]]
+        assert all(a != b for a, b in zip(stops, stops[1:])), stops
+        assert all(e["dv_km_s"] < 1.03 for e in t["events"][1:-1]), t["events"]
+        if t["via"]:
+            assert t["arrive_day"] < 2.01 * 365.25 * 0.5 * ((1 + 5.2) / 2) ** 1.5, t["arrive_day"]
+    assert 5 < cheaper < 25 and max(t["dv_used_km_s"] for t in found) > 18, [t["dv_used_km_s"] for t in found]
+    longer = passing(dates[2], flyby_patience=3)["dv_used_km_s"]
+    assert longer < found[2]["dv_used_km_s"] - 2, longer
 
 
 def test_more_never_later():

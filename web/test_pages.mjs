@@ -111,13 +111,24 @@ const tests = {
     return v;
   },
   windows: async () => {
-    const v = await visit("#map-by-3ddv-26may-5fwait-3dfalse-26exact-3dtrue-26bodies-3dearth-2cmars-2cjupiter-26date-3d2028-2d01-2d01-26every-3d20", "/All 6 trips solved/.test(" + status + ")");
+    const v = await visit("#map-by-3ddv-26may-5fwait-3dfalse-26exact-3dtrue-26bodies-3dearth-2cmars-2cjupiter-26date-3d2028-2d01-2d01-26every-3d20", "/All \\d+ trips solved/.test(" + status + ")");
     await v.inner().click("#animate");
     await v.until("document.querySelector('#film').classList.contains('ready')");
     const list = await v.inner().evaluate(() => document.querySelector("#film-jumps").innerText);
     assert.match(list, /^Launch windows from Earth\n+Mars\n+.*(Nov|Dec) 2028: 6\.?\d* km/);
     await v.inner().selectOption("#ways", "back");
+    // which trips get flybys changes with this, so the map is solved again
+    await v.until("/All \\d+ trips/.test(" + status + ") && /Only trips to Earth/.test(document.querySelector('#notes').textContent) && !document.querySelector('#animate').disabled");
+    await v.inner().click("#animate");
     await v.until("/^Launch windows to Earth/.test(document.querySelector('#film-jumps').innerText)");
+    // claude.ai saves files for the page
+    await v.page.evaluate(() => { window.claude = { use: async () => ({ save: async file => { window.kept = [file.filename, file.data.size]; } }) }; });
+    await v.inner().click("#save");
+    await v.until("document.querySelector('#saved a')");
+    await v.inner().click("#saved a");
+    await v.until("/Saved/.test(document.querySelector('#saved').textContent)");
+    const [name, size] = await v.page.evaluate(() => window.kept);
+    assert(name === "solar-system-map-2028-01-01.gif" && size > 20000, `${name}, ${size}`);
     return v;
   },
   tour: () => visit("#tour", "document.querySelector('.big') && " + big),

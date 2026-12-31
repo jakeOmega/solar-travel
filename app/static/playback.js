@@ -79,6 +79,12 @@ export function player({ button, near, length, at, go, moments, start = () => 0,
   button.onclick = () => { if (frame) { stop(); paused?.(); } else play(); };
   return {
     play, stop,
+    /** Every frame of a playback from the start, `ms` apart in real time, at the speed set now: places in it. */
+    frames(ms) {
+      const end = length(), pace = now(), out = [0];
+      while (out.at(-1) < end) out.push(advance(out.at(-1), ms * speed.value, end, pace));
+      return out;
+    },
     /** Says what the moments are, where that changes. */
     about,
     get playing() { return !!frame; },

@@ -118,6 +118,8 @@ struct Least {
     /// Longest time from the date to arrival, s
     within: f64,
     flybys: bool,
+    /// Longest route with flybys for a ship that leaves at once, in simple trips: see least.rs
+    patience: f64,
 }
 
 impl Query {
@@ -166,7 +168,8 @@ impl Query {
             None => None,
             Some(_) => {
                 let within = number(q, "within_days", (DEADLINES.0, LONGEST_FAR / DAY))?.min(if is_star(origin) || is_star(destination) { f64::INFINITY } else { DEADLINES.1 });
-                Some(Least { within: within * DAY, flybys: choice("flybys", true)? })
+                let patience = if q.get("flyby_patience").is_some() { number(q, "flyby_patience", (1.0, 4.0))? } else { 2.0 };
+                Some(Least { within: within * DAY, flybys: choice("flybys", true)?, patience })
             }
         };
         let (budget, accel, exhaust) = match q.get("ship") {
@@ -180,7 +183,7 @@ impl Query {
     /// Text that is the same for equal requests only.
     pub fn key(&self) -> String {
         let Task { origin, destination, t0, accel, exhaust, budget, .. } = self.task;
-        let least = self.least.map_or(String::new(), |l| format!(" {} {}", l.within, l.flybys));
+        let least = self.least.map_or(String::new(), |l| format!(" {} {} {}", l.within, l.flybys, l.patience));
         format!("{origin} {destination} {t0} {accel} {exhaust} {budget} {} {:?}{least}", self.may_wait, self.orbits)
     }
 }
@@ -424,8 +427,8 @@ impl Trip {
 pub fn trips(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)) -> Result<(), String> {
     let mut failed = false;
     let (task, orbits) = (&query.task, query.orbits);
-    if let Some(Least { within, flybys }) = query.least {
-        least::plan(sky, task, within, query.may_wait, flybys, orbits, stop, &mut |task, found| {
+    if let Some(Least { within, flybys, patience }) = query.least {
+        least::plan(sky, task, within, query.may_wait, flybys, patience, orbits, stop, &mut |task, found| {
             if stop.asked() {
                 return;
             }
@@ -689,7 +692,7 @@ fn coast(r: Vec3, v: Vec3, time: f64) -> Vec<Point> {
 }
 
 fn search<'a>(sky: &'a Sky, task: &Task, stop: &'a Stop) -> Search<'a> {
-    Search { sky, stop, budget: task.budget, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits: None, moorings: None }
+    Search { sky, stop, budget: task.budget, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits: None, trim: f64::INFINITY, moorings: None }
 }
 
 /// Waiting, flyby and mid-course trips: coasting arcs joined by instant burns.
