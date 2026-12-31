@@ -36,10 +36,12 @@ export function dateRun(start, span, every, last) {
  *   windows(film): { title, none, list: [{ id, k, size, count, note }] }, each body's cheapest launch window, date k of `count` found,
  *     or null where dates don't matter that way; the strip then marks jumps,
  *   say(size): that in words,  what(): what sizes are,
- *   kindOf(q, a, b): text that differs where q asks for another kind of trip from a to b,  pace: words on how long a map takes,
+ *   kindOf(q, a, b): text that differs where q asks for another kind of trip from a to b,  pace(q, n): words on how long n maps take,
  *   title(): what the animation shows, for a file of it,  scale(): what the map's rings are,
  *   aim(trips): function (a, b) giving the size the map aims for,
  *   place(id, sky): real position,  solve(q, a, b, signal): { trip, error },
+ *   recall([[q, a, b]]): the same for each one solved before the page was loaded, else undefined,
+ *   begin(), ended(): this is about to solve, or was closed or cancelled,
  *   show(film, t, newDate): draw the film at t (0 is the first date, 1.5 is between the second and third),
  *   close(): go back to the single map,  saved(): settings changed
  * }
@@ -60,7 +62,7 @@ export function filmStrip(page) {
     const p = plan(), n = p?.dates.length ?? 0;
     $("animate").disabled = !p || n < 2 || n > MOST;
     say(!p ? "" : n < 2 ? `The solver's dates end on ${sayDate(page.last)}.`
-      : n > MOST ? `That is ${n} maps. Pick a longer step or a shorter span, for ${MOST} at most.` : `${n} maps to solve.${page.pace(p.q)}`);
+      : n > MOST ? `That is ${n} maps. Pick a longer step or a shorter span, for ${MOST} at most.` : `${n} maps to solve.${page.pace(p.q, n)}`);
   }
 
   function reset() {
@@ -86,16 +88,24 @@ export function filmStrip(page) {
     const p = plan();
     if (!p) return;
     reset();
+    page.begin();
     const mine = work = new AbortController(), signal = mine.signal, { date: _, ...ship } = p.q;
     if (kept.ship !== JSON.stringify(ship)) kept = { ship: JSON.stringify(ship), trips: new Map(), skies: new Map() };
     const store = kept, pairs = p.ids.flatMap(a => p.ids.filter(b => b !== a).map(b => [a, b]));
     const name = (date, a, b) => `${date} ${a}>${b} ${page.kindOf(ship, a, b)}`;
-    const jobs = p.dates.flatMap(date => pairs.filter(([a, b]) => !store.trips.has(name(date, a, b))).map(([a, b]) => [date, a, b]));
     $("film").className = "working";
     $("film-close").textContent = "Cancel";
     $("film-progress").hidden = false;
     // a phone that goes to sleep stops the work
     navigator.wakeLock?.request("screen").then(lock => { if (work === mine) awake = lock; else lock.release(); }, () => {});
+    const keep = (date, a, b, { trip, error }) => store.trips.set(name(date, a, b), { error, trip: trip && Object.fromEntries(
+      ["depart_day", "arrive_day", "kind", "via", "model", "inside_sun_limit", "dv_used_km_s"].map(k => [k, trip[k]])) });
+    const missing = () => p.dates.flatMap(date => pairs.filter(([a, b]) => !store.trips.has(name(date, a, b))).map(([a, b]) => [date, a, b]));
+    let jobs = missing();
+    const before = await page.recall(jobs.map(([date, a, b]) => [{ ...ship, date }, a, b]));
+    if (signal.aborted) return;
+    jobs.forEach((job, i) => { if (before[i]) keep(...job, before[i]); });
+    jobs = missing();
     const start = performance.now();
     let next = 0, solved = 0, enough = false;
     $("enough").onclick = () => { enough = true; };
@@ -104,7 +114,7 @@ export function filmStrip(page) {
       if (!jobs.length) return;
       const spent = (performance.now() - start) / 1000, left = spent * (jobs.length / solved - 1);
       $("film-progress").value = solved / jobs.length;
-      const about = left > 90 ? `${Math.round(left / 60)} min` : `${Math.max(5, 5 * Math.round(left / 5))} s`;
+      const about = left > 5400 ? `${(left / 3600).toFixed(1)} hours` : left > 90 ? `${Math.round(left / 60)} min` : `${Math.max(5, 5 * Math.round(left / 5))} s`;
       say(`Solving map ${Math.min(p.dates.length, 1 + p.dates.length - Math.ceil((jobs.length - solved) / pairs.length))} of ${p.dates.length}`
         + (spent > 3 && solved ? `, about ${about} left.` : "."));
     };
@@ -113,9 +123,8 @@ export function filmStrip(page) {
       tell();
       const worker = async () => {
         while (next < jobs.length && !enough) {
-          const [date, a, b] = jobs[next++], { trip, error } = await page.solve({ ...ship, date }, a, b, signal);
-          store.trips.set(name(date, a, b), { error, trip: trip && Object.fromEntries(
-            ["depart_day", "arrive_day", "kind", "via", "model", "inside_sun_limit", "dv_used_km_s"].map(k => [k, trip[k]])) });
+          const [date, a, b] = jobs[next++];
+          keep(date, a, b, await page.solve({ ...ship, date }, a, b, signal));
           solved++;
         }
       };
@@ -352,10 +361,10 @@ export function filmStrip(page) {
     }
   };
 
-  for (const id of ["span", "every"]) $(id).addEventListener("change", () => { reset(); page.saved(); });
+  for (const id of ["span", "every"]) $(id).addEventListener("change", () => { reset(); page.saved(); page.ended(); });
   $("animate").onclick = make;
   $("scrub").addEventListener("input", () => { pause(); put(+$("scrub").value); });
-  $("film-close").onclick = reset;
+  $("film-close").onclick = () => { reset(); page.ended(); };
 
   return {
     offer, reset,

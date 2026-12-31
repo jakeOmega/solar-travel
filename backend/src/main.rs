@@ -53,6 +53,8 @@ struct Cache {
 struct App {
     sky: Sky,
     pages: PathBuf,
+    /// Stands for this program, so that pages can tell when it changes
+    build: String,
     cache: Mutex<Cache>,
 }
 
@@ -110,7 +112,7 @@ fn run() -> Result<(), String> {
     let root = root.or_else(find_root).ok_or("Can't find app/static. Add --root with the path of the solar-travel folder.")?;
     let tables = ["backend/data/planets.bin", "prototype/small-bodies.bin"].map(|t| root.join(t).display().to_string());
     let sky = Sky::load(&tables).map_err(|e| e.to_string())?;
-    let app = Arc::new(App { sky, pages: root.join("app/static"), cache: Mutex::new(Cache::default()) });
+    let app = Arc::new(App { sky, pages: root.join("app/static"), build: fingerprint(), cache: Mutex::new(Cache::default()) });
 
     let listener = TcpListener::bind((host.as_str(), port)).map_err(|e| match e.kind() {
         io::ErrorKind::AddrInUse => format!(
@@ -151,6 +153,13 @@ fn announce(host: &str, port: u16) {
     } else if local && std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| r.to_lowercase().contains("microsoft")) {
         say("If your Windows browser can't reach it, stop this with Ctrl+C and add --host 0.0.0.0");
     }
+}
+
+/// A hash of this program's own file (FNV-1a), or nothing if it can't be read.
+fn fingerprint() -> String {
+    let Ok(program) = std::env::current_exe().and_then(std::fs::read) else { return String::new() };
+    let hash = program.iter().fold(0xcbf29ce484222325_u64, |hash, &byte| (hash ^ byte as u64).wrapping_mul(0x100000001b3));
+    format!("{hash:016x}")
 }
 
 /// This machine's address on its network.  Connecting a UDP socket sends nothing.
@@ -228,7 +237,7 @@ fn answer(app: &App, mut stream: TcpStream) -> io::Result<()> {
     };
     let asked = format!("{} {}", request.method, request.path);
     let reply = match (request.method.as_str(), request.path.as_str()) {
-        ("GET", "/api/catalog") => Ok(trips::catalog()),
+        ("GET", "/api/catalog") => Ok(trips::catalog(&app.build)),
         ("GET", "/api/orbits") => trips::ellipses(&app.sky, request.value("date")),
         ("GET", "/api/ephemeris") => trips::ephemeris(&app.sky, request.value("date"), request.value("days"), request.value("from")),
         ("POST", "/api/trips") => match read_query(&request.body) {

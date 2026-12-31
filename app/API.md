@@ -13,7 +13,7 @@ Errors are `{"error": "message"}` with status 400 for a bad request and 404 for 
 ## GET /api/catalog
 
 ```json
-{"solver": "python-prototype",
+{"solver": "python-prototype", "build": "04810aedf5291f84",
  "limits": {"date": ["1950-01-01", "2130-12-31"], "dv_km_s": [1, 1000000], "accel_g": [0.01, 100000],
             "ship": {"isp_s": [100, 30570322], "thrust_n": [0.001, 1e12], "dry_t": [0.001, 1e9],
                      "propellant_ratio": [0.01, 1000], "start_g": [5e-6, 100000]},
@@ -29,6 +29,9 @@ candidates) or `asteroid`. `major` marks the eight planets and Pluto, for anythi
 grow with the list. The page takes the ends of its sliders and the range of its
 boxes from `limits`. If `limits.ship` is missing, it hides the choice of describing the ship by its
 engine, so a backend can leave that out. The same goes for `limits.within_days` and the map of least delta-v.
+
+`build` is optional: any text that changes when the solver or its positions do. The travel-time map keeps slow trips in the browser
+under it, and keeps none without it.
 
 `sun_orbit_au` is optional. If it is there, `/api/trips` also takes `"sun"` as the origin or the
 destination, meaning a circular orbit that far from the Sun, in the plane of the other body's orbit.
@@ -103,8 +106,8 @@ to allow them (default true):
 The ship may wait, but has to arrive within that many days of the start. For no deadline, send `limits.any_days`: the
 search then looks 300 years ahead, or all of it for a star. `ship` doesn't apply. With `may_wait` false the ship leaves
 on the start itself, with one burn to leave and one to arrive, and less than once around the Sun. Otherwise it could loiter
-near its origin for next to nothing, and the date would hardly matter. For the same reason its flybys may have burns of
-1 km/s at most, no leg returns to the planet it left, and such a trip takes at most `flyby_patience` (1 to 4, default 2) times
+near its origin for next to nothing, and the date would hardly matter. For the same reason a burn at a
+flyby may be `flyby_burn_km_s` at most (0.1 to 1000, default 1), no leg returns to the planet it left, and such a trip takes at most `flyby_patience` (1 to 4, default 2) times
 as long as half an ellipse between the two orbits. The trip
 with the lowest `dv_used_km_s` is best, and one without flybys comes first if there is one. The Rattle backend has this
 and the Python one doesn't.

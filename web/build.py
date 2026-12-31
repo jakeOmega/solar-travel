@@ -2,6 +2,8 @@
 
 It needs Rust with the WebAssembly target: rustup target add wasm32-unknown-unknown
 """
+import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -22,9 +24,12 @@ def swap(text, old, new, where):
 
 shutil.rmtree(DIST, ignore_errors=True)
 DIST.mkdir()
+# pages keep slow trips until the solver, or the positions it reads, change
+sources = [*sorted((TOP / "backend/src").iterdir()), *sorted((HERE / "solver").iterdir()), TOP / "backend/data/planets.bin", TOP / "prototype/small-bodies.bin"]
+build = hashlib.sha256(b"".join(p.read_bytes() for p in sources)).hexdigest()[:16]
 subprocess.run(["rustc", "-O", "--edition", "2024", "--crate-type", "cdylib", "--target", "wasm32-unknown-unknown",
                 "-C", "lto", "-C", "codegen-units=1", "-C", "strip=symbols", "-C", "link-arg=-zstack-size=4194304",
-                HERE / "solver/lib.rs", "-o", DIST / "solver.wasm"], check=True)
+                HERE / "solver/lib.rs", "-o", DIST / "solver.wasm"], check=True, env=os.environ | {"SOLVER_BUILD": build})
 subprocess.run([sys.executable, HERE / "pack.py", DIST / "sky.json",
                 TOP / "backend/data/planets.bin", TOP / "prototype/small-bodies.bin"], check=True)
 

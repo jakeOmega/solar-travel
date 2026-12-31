@@ -41,12 +41,23 @@
   <label class="check by-dv"><input type="checkbox" id="leave-now" aria-describedby="leave-hint"> Leave on the date itself</label>
   <p class="hint by-dv" id="leave-hint">Animate it to watch launch windows open and close. Trips then go less than once around the Sun, with no burns on the way.</p>
   <label class="check by-dv"><input type="checkbox" id="flybys"> Fly by planets if that saves delta-v</label>
-  <label id="patience-row" hidden>Trips with flybys may take
+  <div id="at-once-flybys" hidden>
+  <label>Trips with flybys may take
     <select id="patience">
       <option value="1.5">1.5 times as long as a simple trip</option>
       <option value="2" selected>2 times as long as a simple trip</option>
       <option value="3">3 times as long as a simple trip</option>
     </select></label>
+  <label>Largest burn at a flyby
+    <select id="flyby-burn">
+      <option value="1" selected>1 km/s, clearest windows</option>
+      <option value="2">2 km/s</option>
+      <option value="5">5 km/s</option>
+      <option value="1000">Any size, lowest delta-v</option>
+    </select></label>
+  <label class="check"><input type="checkbox" id="every-pair" aria-describedby="every-hint"> Flybys for every pair of bodies</label>
+  <p class="hint" id="every-hint">Slow: about two minutes a map, so hours for a long animation. Otherwise only trips of the selected body get them.</p>
+  </div>
   <div id="orbit-options"></div>
   <div>
     <p id="status" role="status"></p>
