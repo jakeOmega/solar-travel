@@ -46,6 +46,15 @@
   };
   addEventListener("pagehide", () => { for (const give of open) give(); });
 
+  // ---- files: a page here can't download by itself, but claude.ai can offer the viewer one ----
+
+  const saveFile = async (filename, data) => {
+    const downloads = await parent.claude.use("downloads");
+    if (!downloads) throw new Error("unavailable");
+    await downloads.save({ filename, data });
+  };
+  Object.defineProperty(window, "saveFile", { get: () => parent.claude?.use ? saveFile : undefined });
+
   // ---- links and the address ----
 
   document.addEventListener("click", e => {

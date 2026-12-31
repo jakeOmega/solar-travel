@@ -54,7 +54,7 @@ fn smooth_cost(on: &Search, route: &[usize], plan: &Plan, soft: f64) -> f64 {
             let edge = soft / slow.max(1.0);
             let short = 0.5 * (bend.short + (bend.short * bend.short + edge * edge).sqrt());
             let apart = round(bend.gain * bend.gain) + 2.0 * slow * (0.5 * short).sin();
-            if bend.short > 0.0 { apart.min(round(na * na + nb * nb - 2.0 * na * nb * bend.short.cos())) } else { apart }
+            on.trimmed(if bend.short > 0.0 { apart.min(round(na * na + nb * nb - 2.0 * na * nb * bend.short.cos())) } else { apart })
         }
     })
 }
@@ -258,7 +258,7 @@ pub fn polish(on: &Search, route: &[usize], start: &Plan, latest: f64) -> Option
 /// The cheapest trip found near `start` that arrives by `latest`, and its delta-v.  Every date may move.
 /// With `more`, burns are added to legs where they help.
 pub fn cheapen(on: &Search, route: &[usize], start: &Plan, latest: f64, more: bool) -> (f64, Plan) {
-    let mut best = settle(on, route, start, latest);
+    let mut best = settle(on, route, start, latest, false);
     if !more {
         return best;
     }
@@ -268,7 +268,7 @@ pub fn cheapen(on: &Search, route: &[usize], start: &Plan, latest: f64, more: bo
             continue;
         }
         let Some(more) = add_burn(on, route, now, leg) else { continue };
-        let better = settle(on, route, &more, latest);
+        let better = settle(on, route, &more, latest, false);
         if better.0 < best.0 - 10.0 {
             best = better;
         }
@@ -276,8 +276,8 @@ pub fn cheapen(on: &Search, route: &[usize], start: &Plan, latest: f64, more: bo
     best
 }
 
-/// `cheapen` with the burns it has.
-fn settle(on: &Search, route: &[usize], start: &Plan, latest: f64) -> (f64, Plan) {
+/// `cheapen` with the burns it has.  `held` keeps the departure where it is.
+pub fn settle(on: &Search, route: &[usize], start: &Plan, latest: f64, held: bool) -> (f64, Plan) {
     // Dates and places move in steps that suit the distance from the Sun: 10 days and 0.05 AU at Earth.
     let pace = |r: f64| (r / AU).powf(1.5) * DAYS * DAY;
     let last = start.dates.len() - 1;
@@ -291,7 +291,7 @@ fn settle(on: &Search, route: &[usize], start: &Plan, latest: f64) -> (f64, Plan
         for (i, date) in plan.dates.iter_mut().enumerate() {
             *date = start.dates[i] + z[i] * paces[i];
         }
-        plan.dates[0] = plan.dates[0].max(on.earliest);
+        plan.dates[0] = if held { start.dates[0] } else { plan.dates[0].max(on.earliest) };
         plan.dates[last] = plan.dates[last].min(latest);
         for (i, burn) in plan.burns.iter_mut().enumerate() {
             let x = &z[last + 1 + 4 * i..];

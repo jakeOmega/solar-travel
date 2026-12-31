@@ -33,6 +33,8 @@ const KEPT: usize = 60;
 const FAR_BURN: f64 = 1500.0;
 /// Speed over the limit for each date to skip, m/s
 const SKIP: f64 = 4e3;
+/// The grid of dates can make a burn at a flyby look this much larger than it is, m/s.
+const ROUGH: f64 = 1200.0;
 /// Routes refined
 const TRIES: usize = 25;
 
@@ -129,12 +131,12 @@ fn low_speed(pull: Pull, speed: f64) -> f64 {
     (speed * speed + 2.0 * pull.mu / pull.lowest).sqrt()
 }
 
-/// Coasting legs from a body to `there` that leave at up to `most` m/s and land by `latest`.
-fn coasts(on: &Search, a: usize, t: f64, state: (Vec3, Vec3), to: usize, there: &Place, most: f64, latest: f64, out: &mut Vec<Leg>) {
+/// Coasting legs from a body to `there` that leave at up to `most` m/s and land by `latest`.  `prompt`: see `sweep`.
+fn coasts(on: &Search, a: usize, t: f64, state: (Vec3, Vec3), to: usize, there: &Place, most: f64, latest: f64, prompt: bool, out: &mut Vec<Leg>) {
     let b = there.body;
     let (near, far) = (facts(a).axis.min(facts(b).axis), facts(a).axis.max(facts(b).axis));
     let inner = far < INNER;
-    if a == b && !inner {
+    if a == b && (prompt || !inner) {
         return;
     }
     let longest = if inner { INNER_LEG } else { 0.8 * ((near + far) / 2.0).powf(1.5) * YEAR };
@@ -147,7 +149,7 @@ fn coasts(on: &Search, a: usize, t: f64, state: (Vec3, Vec3), to: usize, there: 
             break;
         }
         let (r2, v2) = there.states[date];
-        let full = if inner { ((time / year + 0.3) as u8).min(MOST_TURNS) } else { 0 };
+        let full = if inner && !prompt { ((time / year + 0.3) as u8).min(MOST_TURNS) } else { 0 };
         for (full, second) in (0..=full).flat_map(|f| [(f, false), (f, true)]) {
             let turns = Turns { full, second };
             let skip = &mut skip[2 * full as usize + second as usize];
@@ -209,7 +211,8 @@ pub struct Way {
 }
 
 /// Chains of legs past at least one planet that cost up to `slack` over the budget.  None if asked to stop.
-pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizon: f64, slack: f64) -> Option<Vec<Way>> {
+/// A `prompt` ship can't pass time waiting for a planet: no leg goes once around the Sun, or back to where it began.
+pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizon: f64, slack: f64, prompt: bool) -> Option<Vec<Way>> {
     let limit = on.budget + slack;
     let far = facts(origin).axis.max(facts(destination).axis);
     let grid = Grid::new(far, horizon);
@@ -217,7 +220,7 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
     for body in [VENUS, EARTH, MARS, JUPITER, SATURN, URANUS, NEPTUNE] {
         let axis = facts(body).axis;
         if axis < INNER || axis < far {
-            let end = if axis < INNER { horizon.min(window + INNER_TOUR) } else { horizon };
+            let end = if axis < INNER && !(prompt && facts(origin).axis > INNER) { horizon.min(window + INNER_TOUR) } else { horizon };
             places.push(Place::new(on, body, grid.step(body), end));
         }
     }
@@ -238,7 +241,7 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
             if on.stop.asked() {
                 return None;
             }
-            coasts(on, places[p].body, t, places[p].states[i], goal, &end, limit, latest, &mut legs);
+            coasts(on, places[p].body, t, places[p].states[i], goal, &end, limit, latest, prompt, &mut legs);
             legs.retain(|leg| on.end(destination, leg.into_speed) < limit);
         }
         last.push(legs);
@@ -260,8 +263,8 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
         }
         legs.clear();
         for (p, place) in places.iter().enumerate() {
-            coasts(on, origin, t, state, p, place, fastest, latest, &mut legs);
-            if place.body == origin && facts(origin).axis < INNER {
+            coasts(on, origin, t, state, p, place, fastest, latest, prompt, &mut legs);
+            if place.body == origin && facts(origin).axis < INNER && !prompt {
                 let mut speed = CRAWL;
                 while speed < fastest {
                     swings(on, t, state, p, place, speed, most - on.end(origin, speed), latest, &mut legs);
@@ -306,10 +309,10 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
         let fastest = arrived.iter().map(|a| low_speed(pull, 0.0).max(a.1 + most - a.0)).fold(0.0, f64::max);
         let fastest = (fastest * fastest - low_speed(pull, 0.0).powi(2)).max(0.0).sqrt();
         for (q, place) in places.iter().enumerate() {
-            coasts(on, body, t, state, q, place, fastest, latest, &mut legs);
+            coasts(on, body, t, state, q, place, fastest, latest, prompt, &mut legs);
         }
         let mut speeds: Vec<f64> = Vec::new();
-        if facts(body).axis < INNER {
+        if facts(body).axis < INNER && !prompt {
             for (cost, _, label, _) in &arrived {
                 let speed = label.leg.into_speed;
                 if speeds.iter().all(|s| (s - speed).abs() > 400.0) {
@@ -333,8 +336,9 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
                     continue;
                 }
                 let (into, size) = (label.leg.into, label.leg.into_speed);
-                let total = cost + flyby_cost(into, size, leg.out, leg.speed, &bend(into, size, leg.out, leg.speed, pull, on.pull_accel(label.home), false));
-                if total >= enough {
+                let burn = flyby_cost(into, size, leg.out, leg.speed, &bend(into, size, leg.out, leg.speed, pull, on.pull_accel(label.home), false));
+                let total = cost + burn;
+                if total >= enough || burn > on.trim + ROUGH {
                     continue;
                 }
                 let next = Label {
@@ -417,7 +421,7 @@ pub fn best_flybys(on: &Search, origin: usize, destination: usize, window: f64, 
 /// `best_flybys` for trips that are at most `horizon` long on the grid of dates, and arrive by `latest` in the end.
 fn within(on: &Search, origin: usize, destination: usize, window: f64, horizon: f64, mut latest: f64) -> Option<(Vec<usize>, Plan)> {
     let slack = 1000.0 + 0.03 * on.budget;
-    let ways = sweep(on, origin, destination, window, horizon, slack)?;
+    let ways = sweep(on, origin, destination, window, horizon, slack, false)?;
     // The grid makes a trip look dearer than it is, so those over budget may still turn out well, with more time.
     // Those under budget have time to gain.
     let score = |w: &Way| (w.plan.arrive() - on.earliest) * (1.0 + 0.1 * (w.cost - on.budget) / slack);

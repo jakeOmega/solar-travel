@@ -2,12 +2,20 @@
 // It solves every date's trips, has series.js line the maps up, then plays them.
 import { add, getJSON, startOf } from "./common.js";
 import { player } from "./playback.js";
+import { record } from "./record.js";
 import { jumps, sequence, shareTrips, useLaterTrips } from "./series.js";
 
 const $ = id => document.getElementById(id);
 const DAY_MS = 86400000, MOST = 400;          // more maps than this would take too long to solve and fit
 const LINGER = 4;                             // dates a jump stays marked on the map after it happens
 const sayDate = date => new Date(date).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
+/** Lets the page draw before going on.  Timers would wait up to a minute each while the tab is hidden, but messages don't. */
+const breathe = () => new Promise(done => {
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = () => { port1.close(); done(); };
+  port2.postMessage(0);
+});
 
 /** Dates from `start`, every `every` days for `span` days, that the solver covers. */
 export function dateRun(start, span, every, last) {
@@ -25,9 +33,11 @@ export function dateRun(start, span, every, last) {
  *   names, last (latest date), parallel,
  *   now(): { q, ids, cost, exact, size } or null while the page has no map to start from; q: solver settings,
  *     exact: see problem() in fit.js,  size(trip): what a trip counts as on the map, a time or a delta-v,
- *   windows(film): { title, none, list: [{ id, k, size, count }] }, each body's cheapest launch window, date k of `count` found,
+ *   windows(film): { title, none, list: [{ id, k, size, count, note }] }, each body's cheapest launch window, date k of `count` found,
  *     or null where dates don't matter that way; the strip then marks jumps,
  *   say(size): that in words,  what(): what sizes are,
+ *   kindOf(q, a, b): text that differs where q asks for another kind of trip from a to b,  pace: words on how long a map takes,
+ *   title(): what the animation shows, for a file of it,  scale(): what the map's rings are,
  *   aim(trips): function (a, b) giving the size the map aims for,
  *   place(id, sky): real position,  solve(q, a, b, signal): { trip, error },
  *   show(film, t, newDate): draw the film at t (0 is the first date, 1.5 is between the second and third),
@@ -35,7 +45,7 @@ export function dateRun(start, span, every, last) {
  * }
  */
 export function filmStrip(page) {
-  let film = null, at = 0, shown = -1, work = null, kept = { ship: "", trips: new Map(), skies: new Map() };
+  let film = null, at = 0, shown = -1, work = null, awake = null, saving = null, kept = { ship: "", trips: new Map(), skies: new Map() };
 
   const settings = () => ({ span: +$("span").value, every: +$("every").value });
   function plan() {
@@ -50,12 +60,15 @@ export function filmStrip(page) {
     const p = plan(), n = p?.dates.length ?? 0;
     $("animate").disabled = !p || n < 2 || n > MOST;
     say(!p ? "" : n < 2 ? `The solver's dates end on ${sayDate(page.last)}.`
-      : n > MOST ? `That is ${n} maps. Pick a longer step or a shorter span, for ${MOST} at most.` : `${n} maps to solve.${p.q.flybys ? " With flybys, each can take a minute or more." : ""}`);
+      : n > MOST ? `That is ${n} maps. Pick a longer step or a shorter span, for ${MOST} at most.` : `${n} maps to solve.${page.pace(p.q)}`);
   }
 
   function reset() {
     work?.abort();
     work = null;
+    stopSaving();
+    awake?.release().catch(() => {});
+    awake = null;
     pause();
     const had = film;
     film = null; shown = -1;
@@ -76,11 +89,13 @@ export function filmStrip(page) {
     const mine = work = new AbortController(), signal = mine.signal, { date: _, ...ship } = p.q;
     if (kept.ship !== JSON.stringify(ship)) kept = { ship: JSON.stringify(ship), trips: new Map(), skies: new Map() };
     const store = kept, pairs = p.ids.flatMap(a => p.ids.filter(b => b !== a).map(b => [a, b]));
-    const name = (date, a, b) => `${date} ${a}>${b}`;
+    const name = (date, a, b) => `${date} ${a}>${b} ${page.kindOf(ship, a, b)}`;
     const jobs = p.dates.flatMap(date => pairs.filter(([a, b]) => !store.trips.has(name(date, a, b))).map(([a, b]) => [date, a, b]));
     $("film").className = "working";
     $("film-close").textContent = "Cancel";
     $("film-progress").hidden = false;
+    // a phone that goes to sleep stops the work
+    navigator.wakeLock?.request("screen").then(lock => { if (work === mine) awake = lock; else lock.release(); }, () => {});
     const start = performance.now();
     let next = 0, solved = 0, enough = false;
     $("enough").onclick = () => { enough = true; };
@@ -139,7 +154,7 @@ export function filmStrip(page) {
     const maps = await sequence(made.ids, made.trips.map(page.aim), made.skies.map(sky => id => page.place(id, sky)), cost, async k => {
       $("film-progress").value = k / n;
       say(`Lining up map ${k + 1} of ${n}.`);
-      await new Promise(done => setTimeout(done));
+      await breathe();
       signal.throwIfAborted();
     }, exact);
     if (maps.some(m => !m)) return false;
@@ -174,6 +189,8 @@ export function filmStrip(page) {
     $("film-close").textContent = "Close";
     $("film-progress").hidden = true;
     say("");
+    awake?.release().catch(() => {});
+    awake = null;
     $("scrub").max = film.dates.length - 1;
     marks();
     list();
@@ -224,7 +241,7 @@ export function filmStrip(page) {
     for (const w of list) {
       const b = add(box, "button", page.names[w.id]);
       b.type = "button";
-      add(b, "small", `${sayDate(film.dates[w.k])}: ${page.say(w.size)}${w.count > 1 ? `, best of ${w.count} windows` : ""}`);
+      add(b, "small", `${sayDate(film.dates[w.k])}: ${page.say(w.size)}${w.count > 1 ? `, best of ${w.count} windows` : ""}${w.note ? `. ${w.note}` : ""}`);
       b.onclick = () => { pause(); put(w.k); };
     }
   }
@@ -239,6 +256,10 @@ export function filmStrip(page) {
     return out;
   }
 
+  /** The windows open around date k. */
+  const near = k => (film.windows?.list ?? []).filter(w => Math.abs(w.k - k) <= 1);
+  const windowText = w => `${page.names[w.id]} window, ${page.say(w.size)}`;
+
   function put(t, fresh) {
     at = Math.min(Math.max(t, 0), film.dates.length - 1);
     const k = Math.round(at), now = marked(at);
@@ -250,7 +271,7 @@ export function filmStrip(page) {
       box.replaceChildren();
       add(box, "b", sayDate(film.dates[k]));
       const j = now.at(-1);
-      for (const w of film.windows?.list ?? []) if (Math.abs(w.k - k) <= 1) add(box, "span", `${page.names[w.id]} window, ${page.say(w.size)}`, "window");
+      for (const w of near(k)) add(box, "span", windowText(w), "window");
       if (j) add(box, "span", `${page.names[j.a]} to ${page.names[j.b]}: ${change(j)}`);
     }
     const newDate = k !== shown || fresh;
@@ -267,6 +288,69 @@ export function filmStrip(page) {
     moments: () => film.windows ? film.windows.list.map(w => w.k * MAP_MS) : biggest().map(j => (j.step + 0.5) * MAP_MS),
   });
   const { play, stop: pause } = playback;
+
+  // ---- saving ----
+
+  let link = null;                             // the finished file's address
+  function stopSaving() {
+    saving?.abort();
+    saving = null;
+    if (link) URL.revokeObjectURL(link);
+    link = null;
+    $("saved").replaceChildren();
+    $("saved").hidden = true;
+    $("save").disabled = false;
+  }
+  $("save").onclick = async () => {
+    stopSaving();
+    pause();
+    const mine = saving = new AbortController(), was = at, box = $("saved");
+    // long ones get fewer frames a second
+    const ms = playback.frames(50).length > 500 ? 100 : 50, places = playback.frames(ms);
+    $("save").disabled = true;
+    box.hidden = false;
+    const text = add(box, "span", "Drawing the GIF."), stop = add(box, "button", "Cancel");
+    stop.type = "button";
+    stop.onclick = () => { stopSaving(); put(was, true); };
+    try {
+      const blob = await record({
+        svg: $("plane"), signal: mine.signal,
+        times: places.map((p, i) => ({ at: p / MAP_MS, ms: i === places.length - 1 ? 1500 : ms })),
+        show(t) {
+          put(t);
+          const k = Math.round(at), notes = near(k).map(w => ({ text: windowText(w), color: "--coast" })), j = film.marked.at(-1);
+          if (j) notes.push({ text: `${page.names[j.a]} to ${page.names[j.b]}: ${change(j)}`, color: "--jump" });
+          return { date: sayDate(film.dates[k]), notes, title: page.title(), scale: page.scale() };
+        },
+        tell: share => { text.textContent = `Drawing the GIF: ${Math.round(100 * share)}%.`; },
+      });
+      const file = `solar-system-map-${film.dates[0]}.gif`;
+      link = URL.createObjectURL(blob);
+      box.replaceChildren();
+      const image = add(box, "img");
+      image.src = link;
+      image.alt = "The animation as a GIF";
+      const words = add(box, "p", `${(blob.size / 1e6).toFixed(1)} MB. `), save = add(box, "a", "Save the file");
+      save.href = link;
+      save.download = file;
+      // where pages may not download by themselves, the frame around this one does it
+      if (window.saveFile) save.onclick = async e => {
+        e.preventDefault();
+        try { await window.saveFile(file, blob); words.textContent = "Saved. "; }
+        catch (e) { words.textContent = e?.code === "declined" ? "Not saved. " : "Saving isn't possible here. Try a right click or a long press on the picture. "; }
+      };
+      const close = add(box, "button", "Close");
+      close.type = "button";
+      close.onclick = stopSaving;
+      put(was, true);
+      $("save").disabled = false;
+      saving = null;
+    } catch (e) {
+      if (mine.signal.aborted) return;
+      stopSaving();
+      say(`Saving failed: ${e.message}`);
+    }
+  };
 
   for (const id of ["span", "every"]) $(id).addEventListener("change", () => { reset(); page.saved(); });
   $("animate").onclick = make;
@@ -285,6 +369,7 @@ export function filmStrip(page) {
     async refit() {
       if (!film) return;
       const made = film, was = at, { playing } = playback;
+      stopSaving();
       pause();
       work?.abort();
       const mine = work = new AbortController();

@@ -3,12 +3,12 @@
 //! With years to spare, burns are short next to the trip, so this treats them as instant and moves the dates, and any
 //! burns on the way, to wherever the total is lowest.  Close deadlines need faster ships whose burns take a real share of
 //! the trip.  Those go to thrust.rs, trying one budget after another.
-use crate::assist::{Burn, Plan, Search, NEVER};
+use crate::assist::{route_cost, Burn, Plan, Search, NEVER};
 use crate::bodies::*;
 use crate::flybys::{sweep, Way};
 use crate::lambert::{lambert, min_sun_distance, POLE};
 use crate::plan::{synodic, Found};
-use crate::polish::cheapen;
+use crate::polish::{cheapen, settle};
 use crate::stop::Stop;
 use crate::thrust::{burn_up, solve, Direct, Effort, Task};
 use crate::vector::{geomspace, linspace, Vec3};
@@ -26,6 +26,10 @@ const ROUGH: f64 = 600.0;
 const FLYBY_MOST: f64 = 1e5;
 /// Routes with flybys refined
 const TRIES: usize = 16;
+/// The same for trips that leave at once, where each is quicker to refine
+const PROMPT_TRIES: usize = 60;
+/// The largest burn at a flyby on those, m/s
+const TRIM: f64 = 1000.0;
 
 /// Half the period of an ellipse that spans both distances, s
 fn half_ellipse(a: f64, b: f64) -> f64 {
@@ -251,9 +255,9 @@ fn flybys(on: &Search, ends: (usize, usize), limit: f64, most: f64) -> Option<(f
         let bound = share * most + ROUGH;
         // with no budget, `sweep` doesn't favour early arrivals
         ways = if outward {
-            sweep(&Search { budget: 0.0, ..*on }, ends.0, ends.1, window, horizon, bound)?
+            sweep(&Search { budget: 0.0, ..*on }, ends.0, ends.1, window, horizon, bound, false)?
         } else {
-            let found = sweep(&Search { budget: 0.0, sky: &back, ..*on }, ends.1, ends.0, window, horizon, bound)?;
+            let found = sweep(&Search { budget: 0.0, sky: &back, ..*on }, ends.1, ends.0, window, horizon, bound, false)?;
             let out = |way: Way| Way { route: way.route.into_iter().rev().collect(), plan: turned(&way.plan, sum), cost: way.cost };
             found.into_iter().map(out).collect()
         };
@@ -281,6 +285,59 @@ fn flybys(on: &Search, ends: (usize, usize), limit: f64, most: f64) -> Option<(f
     near.into_iter().take(4).map(|(_, i, plan)| {
         let (cost, plan) = cheapen(on, &ways[i].route, &plan, latest, true);
         (cost, ways[i].route.clone(), plan)
+    }).filter(|f| f.0 < most).min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// The cheapest route past other planets that leaves at once and costs under `most`.
+/// Such a ship could still pass the time until the planets line up, then burn hard at one of them, which comes to launching
+/// late.  So flybys have to be nearly free, no leg goes once around the Sun or back to the planet it left, and there are no burns
+/// away from planets.  The trip may take `patience` times as long as half an ellipse.
+fn flybys_at_once(on: &Search, ends: (usize, usize), limit: f64, most: f64, patience: f64) -> Option<(f64, Vec<usize>, Plan)> {
+    let size = |body: usize| facts(body).axis * AU;
+    let horizon = limit.min(patience * half_ellipse(size(ends.0), size(ends.1)));
+    let on = &Search { trim: TRIM, ..*on };
+    let mut ways: Vec<Way> = Vec::new();
+    for share in [0.4, 0.65, 1.0] {
+        ways = sweep(&Search { budget: 0.0, ..*on }, ends.0, ends.1, 0.0, horizon, share * most + ROUGH, true)?;
+        if ways.iter().any(|way| way.cost < share * most) {
+            break;
+        }
+    }
+    // one start for each route and season of its first flyby
+    let mut kinds: HashMap<(&[usize], i64), usize> = HashMap::new();
+    for (i, way) in ways.iter().enumerate() {
+        let first = kinds.entry((&way.route, ((way.plan.dates[1] - on.earliest) / (60.0 * DAY)) as i64)).or_insert(i);
+        if way.cost < ways[*first].cost {
+            *first = i;
+        }
+    }
+    let mut starts: Vec<usize> = kinds.into_values().collect();
+    starts.sort_by(|&a, &b| ways[a].cost.total_cmp(&ways[b].cost).then(a.cmp(&b)));
+    starts.into_iter().take(PROMPT_TRIES).map(|i| {
+        let route = &ways[i].route;
+        let mut plan = ways[i].plan.clone();
+        let mut trim = TRIM;
+        // the search only makes larger burns dear, so aim lower until none is too large
+        for _ in 0..6 {
+            let on = Search { trim, ..*on };
+            let (cost, better) = settle(&on, route, &plan, on.earliest + horizon, true);
+            plan = better;
+            if cost > 1.5 * most || on.stop.asked() {
+                break;
+            }
+            let (mut largest, mut stop) = (0.0_f64, 0);
+            let cost = route_cost(&Search { trim: f64::INFINITY, ..on }, route, &plan, |part| {
+                if stop > 0 && stop < route.len() - 1 {
+                    largest = largest.max(part.dv);
+                }
+                stop += 1;
+            });
+            if largest <= 1.02 * TRIM {
+                return (cost, route.clone(), plan);
+            }
+            trim = (trim - 1.5 * (largest - TRIM)).max(0.0);
+        }
+        (NEVER, route.clone(), plan)
     }).filter(|f| f.0 < most).min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
@@ -341,10 +398,10 @@ fn thrust_cost(on: &Search, task: &Task, direct: &Direct) -> f64 {
 }
 
 /// Reports trips that arrive within `limit` of the task's date, each cheaper than the last.  The task's budget is ignored.
-/// Unless it `may_wait`, the ship leaves at once: see `at_once`, which rules out flybys too.
+/// Unless it `may_wait`, the ship leaves at once: see `at_once` and `flybys_at_once`, which `patience` is for.
 /// Each comes with the task it solves, which names a place on the Sun's orbit instead of SUN.
-pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool, orbits: Option<[(usize, f64); 2]>, stop: &Stop, report: &mut dyn FnMut(&Task, Found)) {
-    let on = Search { sky, stop, budget: 0.0, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits, moorings: None };
+pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool, patience: f64, orbits: Option<[(usize, f64); 2]>, stop: &Stop, report: &mut dyn FnMut(&Task, Found)) {
+    let on = Search { sky, stop, budget: 0.0, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits, trim: f64::INFINITY, moorings: None };
     let sun = task.origin == SUN || task.destination == SUN;
     let at = |spot: usize| {
         let mut one = *task;
@@ -427,10 +484,12 @@ pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool
     }
     let Some((most, plan)) = found else { return };
     report(&one, Found::Patched { route: vec![one.origin, one.destination], plan });
-    if !flybys_too || !may_wait || limit < 0.5 * YEAR || stop.asked() {
+    if !flybys_too || limit < 0.5 * YEAR || stop.asked() {
         return;
     }
-    if let Some((_, route, plan)) = flybys(&search(&one), (one.origin, one.destination), limit, most.min(FLYBY_MOST)) {
+    let (on, ends, most) = (search(&one), (one.origin, one.destination), most.min(FLYBY_MOST));
+    let found = if may_wait { flybys(&on, ends, limit, most) } else { flybys_at_once(&on, ends, limit, most, patience) };
+    if let Some((_, route, plan)) = found {
         report(&one, Found::Patched { route, plan });
     }
 }
