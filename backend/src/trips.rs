@@ -425,7 +425,7 @@ pub fn trips(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)
     let mut failed = false;
     let (task, orbits) = (&query.task, query.orbits);
     if let Some(Least { within, flybys }) = query.least {
-        least::plan(sky, task, within, flybys, orbits, stop, &mut |task, found| {
+        least::plan(sky, task, within, query.may_wait, flybys, orbits, stop, &mut |task, found| {
             if stop.asked() {
                 return;
             }

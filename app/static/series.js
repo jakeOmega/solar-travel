@@ -63,6 +63,23 @@ export function jumps(times) {
   return out;
 }
 
+/**
+ * Launch windows in a list of delta-v, one per date (null: no trip): dates that beat all those around them, with a rise
+ * of over a tenth on both sides before anything as cheap.  The first and last dates don't count, as the best may lie outside.
+ */
+export function windows(sizes) {
+  const rises = (k, step) => {
+    let top = sizes[k];
+    for (let i = k + step; i >= 0 && i < sizes.length; i += step) {
+      if (sizes[i] == null) return true;
+      if (sizes[i] < sizes[k] || (sizes[i] === sizes[k] && step < 0)) break;
+      top = Math.max(top, sizes[i]);
+    }
+    return top > (1 + LEAST) * sizes[k];
+  };
+  return sizes.flatMap((s, k) => s != null && k > 0 && k < sizes.length - 1 && rises(k, -1) && rises(k, 1) ? [k] : []);
+}
+
 /** Root mean square distance between two lists of points. */
 const spread = (X, Y) => Math.sqrt(X.reduce((s, p, i) => s + (p[0] - Y[i][0]) ** 2 + (p[1] - Y[i][1]) ** 2, 0) / X.length);
 

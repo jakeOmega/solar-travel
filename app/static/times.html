@@ -38,6 +38,8 @@
     <div class="ends" aria-hidden="true"></div>
   </div>
   <label class="check by-time"><input type="checkbox" id="may-wait"> Wait at the origin if that arrives sooner</label>
+  <label class="check by-dv"><input type="checkbox" id="leave-now" aria-describedby="leave-hint"> Leave on the date itself</label>
+  <p class="hint by-dv" id="leave-hint">Animate it to watch launch windows open and close. Trips then have no flybys, no burns on the way, and go less than once around the Sun.</p>
   <label class="check by-dv"><input type="checkbox" id="flybys"> Fly by planets if that saves delta-v</label>
   <div id="orbit-options"></div>
   <div>
@@ -62,6 +64,12 @@
       <option value="share">Smallest squared error in percent</option>
     </select></label>
   <label class="check"><input type="checkbox" id="exact"> <span>Exact distances to <span id="exact-name">the selected body</span>, best fit for the rest</span></label>
+  <label id="ways-row" hidden>Exact distances are for
+    <select id="ways">
+      <option value="out">Trips from the selected body</option>
+      <option value="back">Trips to the selected body</option>
+      <option value="both">The mean of both ways</option>
+    </select></label>
 </form>
 
 <main>

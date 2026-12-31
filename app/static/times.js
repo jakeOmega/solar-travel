@@ -3,7 +3,7 @@
 import { GROUPS_OF_PLACES, add, duration, getJSON, lines, list as listed, num, placesOf, startOf } from "./common.js";
 import { filmStrip } from "./film.js";
 import { fit } from "./fit.js";
-import { around } from "./series.js";
+import { around, windows } from "./series.js";
 import { Orbits, orbitParams } from "./orbits.js";
 import { fitSlider } from "./sliders.js";
 
@@ -32,7 +32,7 @@ const key = (a, b) => a + ">" + b;
 // ---- inputs ----
 
 function readForm() {
-  const q = { date: $("date").value, ...(isDv() ? { flybys: $("flybys").checked } : { may_wait: $("may-wait").checked }) };
+  const q = { date: $("date").value, ...(!isDv() ? { may_wait: $("may-wait").checked } : $("leave-now").checked ? { may_wait: false, flybys: false } : { flybys: $("flybys").checked }) };
   for (const [id, f] of fields()) {
     const v = parseFloat($(id).value.replace(/,/g, "")), [lo, hi] = limits(f);
     // the ends of the range are shown rounded
@@ -59,9 +59,20 @@ function setBy(kind) {
   document.title = $("title").textContent = dv ? "Solar System map by minimum delta-v" : "Solar System travel-time map";
   $("cost-plain").textContent = `Smallest squared error in ${dv ? "km/s" : "time"}`;
   $("jump-text").textContent = `${dv ? "Minimum delta-v" : "Travel time"} just jumped`;
+  refresh();
 }
 
 const isDv = () => by !== "time";
+/** Whether every trip of a map of delta-v leaves on the map's date */
+const atOnce = () => isDv() && $("leave-now").checked;
+
+/** Shows or turns off the controls that depend on others. */
+function refresh() {
+  $("flybys").disabled = atOnce();
+  $("ways-row").hidden = !(atOnce() && $("exact").checked);
+}
+/** Which trips distances to the middle are for: "out" from it, "back" to it, or "both". */
+const ways = () => $("ways-row").hidden ? "both" : $("ways").value;
 
 const picked = () => everyone.filter(id => $("show-" + id).checked);
 
@@ -83,7 +94,7 @@ function changed(delay = 0) {
 
 function address() {
   const { date, dv_km_s, accel_g, may_wait } = query, { within_days, ...rest } = query;
-  history.replaceState(null, "", "#" + new URLSearchParams({ ...(isDv() && { by }), ...(by === "dv" ? rest : query), count: $("count").value, cost: $("cost").value, exact: $("exact").checked, center: chosen, bodies: ids.join(),
+  history.replaceState(null, "", "#" + new URLSearchParams({ ...(isDv() && { by }), ...(by === "dv" ? rest : query), count: $("count").value, cost: $("cost").value, exact: $("exact").checked, ...(atOnce() && { ways: $("ways").value }), center: chosen, bodies: ids.join(),
     span: $("span").value, every: $("every").value }));
   $("to-planner").href = "./#" + new URLSearchParams({ ...(isDv() ? { goal: "least", date, accel_g } : { date, dv_km_s, accel_g, may_wait }), ...orbitParams(query) });
 }
@@ -187,8 +198,13 @@ function oneWay(a, b, from = trips) {
   const t = from.get(key(a, b))?.trip;
   return t ? sizeOf(t) : null;
 }
-/** The size the map aims for: the mean of the two directions, or the only one found. */
+/** The size the map aims for: the mean of the two directions, or the only one found, unless one was asked for. */
 function target(a, b, from = trips) {
+  if (ways() !== "both") {
+    const mid = middle(ids), other = a === mid ? b : b === mid ? a : null;
+    const one = other && (ways() === "out" ? oneWay(mid, other, from) : oneWay(other, mid, from));
+    if (one != null) return one;
+  }
   const both = [oneWay(a, b, from), oneWay(b, a, from)].filter(t => t != null);
   return both.length ? both.reduce((s, t) => s + t, 0) / both.length : null;
 }
@@ -225,6 +241,20 @@ function refit(keepView = false) {
 function steadyMaps(film) {
   if (film.held?.id !== center || film.held.from !== film.maps) film.held = { id: center, from: film.maps, maps: around(film.maps, center) };
   return film.held.maps;
+}
+
+/** The cheapest date to leave for each other body, or from it. */
+function launchWindows({ dates, trips }) {
+  if (!atOnce()) return null;
+  const mid = middle(ids), home = ways() === "back";
+  const list = ids.filter(id => id !== mid).flatMap(id => {
+    const sizes = trips.map(t => home ? oneWay(id, mid, t) : oneWay(mid, id, t)), found = windows(sizes);
+    if (!found.length) return [];
+    const k = found.reduce((a, b) => sizes[b] < sizes[a] ? b : a);
+    return [{ id, k, size: sizes[k], count: found.length }];
+  });
+  return { title: `Launch windows ${home ? "to" : "from"} ${names[mid]}`, list,
+    none: `None between ${dates[0]} and ${dates.at(-1)}. Try more dates.` };
 }
 
 /** Draws the animation at time t, counted in dates.  Numbers come from the nearest date, positions from between. */
@@ -405,6 +435,7 @@ function choose(id) {
   address();
   setCenter(drawn.at);
   if (drawn.film) {
+    strip.recenter();
     showFilm(drawn.film, drawn.time, true);
     if (touched) { view.x = view.y = 0; draw(); } else showAll();
     return;
@@ -510,7 +541,7 @@ function results() {
 
   add($("from"), "h2", `From ${names[center]}`);
   const t = add($("from"), "table"), head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
-  for (const h of ["", isDv() ? "Mean" : "Mean time", "Drawn at", "Error"]) add(head, "th", h);
+  for (const h of ["", { out: "Trip there", back: "Trip back" }[ways()] ?? (isDv() ? "Mean" : "Mean time"), "Drawn at", "Error"]) add(head, "th", h);
   for (const id of ids) {
     if (id === center) continue;
     const p = drawn.pairs.find(p => (p.a === center && p.b === id) || (p.b === center && p.a === id));
@@ -531,7 +562,10 @@ function results() {
   if (rough) note(`Times that are only estimates, because the precise solve failed: ${rough} of ${total}.`, true);
   if (all.some(t => t.model === "impulsive")) note("Trips that wait, fly by a planet or burn on the way are the best the search found. They may not be the best possible.");
   if (isDv()) {
-    note((by === "dv" ? "Trips may take as long as they like, and wait before they leave. The search looks 300 years ahead, or 100,000 for stars."
+    if (query.may_wait === false) note("Every trip leaves on the date itself, on the cheapest path with one burn to leave and one to arrive. Flybys, burns on the way and going around the Sun more than once are left out: "
+      + "with those a ship could leave on time, then loiter until the planets line up, and the date would hardly matter."
+      + (by === "dv" ? "" : ` It has to arrive within ${num(query.within_days / YEAR)} years.`));
+    else note((by === "dv" ? "Trips may take as long as they like, and wait before they leave. The search looks 300 years ahead, or 100,000 for stars."
       : `Every trip has to arrive within ${num(query.within_days / YEAR)} years of the date, and may wait before it leaves.`)
       + (query.flybys && query.within_days > 40 * YEAR ? " The search for flybys starts from routes that fit in 40 years." : ""));
   }
@@ -544,7 +578,8 @@ function results() {
   if (drawn.at.sun) note(`A ship can't stop at the Sun, so its distance is ${isDv() ? "for a trip" : "the time"} to or from a circular orbit ${catalog.sun_orbit_au} AU out, joined wherever suits the trip best.`);
   const uneven = drawn.pairs.map(({ a, b }) => [a, b, oneWay(a, b), oneWay(b, a)]).filter(r => r[2] != null && r[3] != null)
     .sort((r, s) => Math.abs(Math.log(s[2] / s[3])) - Math.abs(Math.log(r[2] / r[3])))[0];
-  note("A map distance is the same both ways, so it aims for the mean of the two directions."
+  const only = { out: `trips from ${names[center]}`, back: `trips to ${names[center]}` }[ways()];
+  note("A map distance is the same both ways, so it aims for the mean of the two directions" + (only ? `, except that distances to ${names[center]} are for ${only} only.` : ".")
     + (uneven && Math.abs(Math.log(uneven[2] / uneven[3])) > 0.01
       ? ` They differ most for ${names[uneven[0]]} to ${names[uneven[1]]}: ${say(uneven[2])} there, ${say(uneven[3])} back.` : ""));
   note("Only distances carry meaning. " + (drawn.film
@@ -613,8 +648,9 @@ function listen() {
     showAll();
     changed();
   });
-  for (const id of ["date", "may-wait", "flybys"]) $(id).addEventListener("change", () => changed());
-  for (const id of ["count", "cost", "exact"]) $(id).addEventListener("change", () => recount());
+  for (const id of ["leave-now", "exact"]) $(id).addEventListener("change", refresh);
+  for (const id of ["date", "may-wait", "flybys", "leave-now"]) $(id).addEventListener("change", () => changed());
+  for (const id of ["count", "cost", "exact", "ways"]) $(id).addEventListener("change", () => recount());
   for (const id of Object.keys(FIELDS)) {
     const slide = $(id + "-slide");
     slide.addEventListener("input", () => { $(id).value = num(+(10 ** slide.value).toPrecision(3)); changed(700); });
@@ -669,12 +705,14 @@ function fromAddress() {
   const dv = catalog.limits.within_days && ["dv", "deadline"].includes(p.get("by"));
   setBy(!dv ? "time" : p.get("by") === "deadline" || p.get("within_days") ? "deadline" : "dv");
   if (/^\d{4}-\d\d-\d\d$/.test(p.get("date"))) q.date = p.get("date");
-  for (const id of ["count", "cost"]) if ([...$(id).options].some(o => o.value === p.get(id))) $(id).value = p.get(id);
+  for (const id of ["count", "cost", "ways"]) if ([...$(id).options].some(o => o.value === p.get(id))) $(id).value = p.get(id);
   const ticked = p.get("bodies")?.split(",").filter(id => names[id]);
   for (const id of everyone) $("show-" + id).checked = ticked?.length ? ticked.includes(id) : isMain(id);
   for (const id of ["span", "every"]) if ([...$(id).options].some(o => o.value === p.get(id))) $(id).value = p.get(id);
   if (names[p.get("center")]) chosen = p.get("center");
   $("exact").checked = p.get("exact") === "true";
+  $("leave-now").checked = isDv() && !q.may_wait;
+  refresh();
   setCenter(null);
   $("date").value = q.date;
   $("may-wait").checked = q.may_wait;
@@ -707,7 +745,7 @@ try {
   for (const [id, f] of Object.entries(FIELDS)) if (catalog.limits[f.key]) fitSlider($(id + "-slide"), limits(f));
   fromAddress();
   strip = filmStrip({
-    names, last: catalog.limits.date[1], parallel: PARALLEL, place, solve: solvePair, show: showFilm, close: closeFilm,
+    names, last: catalog.limits.date[1], parallel: PARALLEL, place, windows: launchWindows, solve: solvePair, show: showFilm, close: closeFilm,
     now: () => query && !request ? { q: query, ids, cost: $("cost").value, exact: exact(), size: sizeOf } : null,
     aim: from => (a, b) => target(a, b, from),
     saved: address, say, what: () => isDv() ? "minimum delta-v" : "travel time",

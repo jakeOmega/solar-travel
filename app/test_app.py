@@ -357,6 +357,34 @@ def test_least_dv():
     assert least(destination="neptune", within_days=30, accel_g=0.01) == []
 
 
+def test_least_dv_at_once():
+    limits = get("/api/catalog")["limits"]
+    if "within_days" not in limits:
+        return
+    def now(date, **kw):
+        q = {k: v for k, v in Q.items() if k != "dv_km_s"} | dict(date=date, may_wait=False, within_days=limits["any_days"]) | kw
+        ts = solve(q)
+        assert len(ts) == 1 and ts[0]["depart_day"] == 0 and not ts[0]["via"], (q, ts)
+        assert [e["type"] for e in ts[0]["events"]] == ["depart", "arrive"] and not ts[0]["inside_sun_limit"], q
+        return ts[0]["dv_used_km_s"]
+    dates = [f"{y}-{m:02}-01" for y in range(2027, 2032) for m in range(1, 13)]
+    with ThreadPoolExecutor(min(4, os.cpu_count())) as pool:
+        mars = list(pool.map(now, dates))
+        jupiter = list(pool.map(lambda d: now(d, destination="jupiter"), dates))
+    # never cheaper than with a free choice of date; windows 26 and 13 months apart, with dear dates between them
+    lows = lambda dvs: [i for i in range(1, len(dvs) - 1) if dvs[i] < min(dvs[i - 1], dvs[i + 1]) and dvs[i] < 1.5 * min(dvs)]
+    assert 5.5 < min(mars) < 6.6 and max(mars) > 15 and 14 < min(jupiter) < 15.5 and max(jupiter) > 20, (mars, jupiter)
+    gaps = lambda at: [b - a for a, b in zip(at, at[1:])]
+    assert all(24 <= g <= 28 for g in gaps(lows(mars))) and len(lows(mars)) == 2, lows(mars)
+    assert all(12 <= g <= 14 for g in gaps(lows(jupiter))) and len(lows(jupiter)) >= 4, lows(jupiter)
+    # the Sun, both ways, a star, orbits, a deadline, and an engine too weak for short burns
+    assert 45 < now("2027-01-01", destination="sun") < 55 and 45 < now("2027-01-01", origin="sun") < 80
+    now("2027-01-01", destination="alpha-centauri")
+    now("2028-12-01", low_orbits=True)
+    assert now("2028-12-01", within_days=120) > now("2028-12-01") + 1
+    assert now("2028-12-01", accel_g=0.01) > 5.5
+
+
 def test_more_never_later():
     if get("/api/catalog").get("solver") != "rattle":
         return

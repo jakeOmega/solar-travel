@@ -56,7 +56,8 @@ export function player({ button, near, length, at, go, moments, start = () => 0,
   const check = add(box, "label"), slow = add(check, "input");
   slow.type = "checkbox";
   slow.checked = true;
-  add(check, "span", `Slow down near ${near}`);
+  const words = add(check, "span"), about = what => { words.textContent = `Slow down near ${what}`; };
+  about(near);
   button.after(box);
 
   let frame = 0;
@@ -78,6 +79,8 @@ export function player({ button, near, length, at, go, moments, start = () => 0,
   button.onclick = () => { if (frame) { stop(); paused?.(); } else play(); };
   return {
     play, stop,
+    /** Says what the moments are, where that changes. */
+    about,
     get playing() { return !!frame; },
     /** How many times normal speed it runs at right now. */
     get rate() { return speed.value * now().pace(at()); },
