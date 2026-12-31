@@ -131,6 +131,20 @@ const tests = {
     assert(name === "solar-system-map-2028-01-01.gif" && size > 20000, `${name}, ${size}`);
     return v;
   },
+  pairs: async () => {
+    const v = await visit("#map-by-3ddv-26may-5fwait-3dfalse-26exact-3dtrue-26every-5fpair-3dtrue-26bodies-3dvenus-2cearth-2cmars-2cjupiter-26date-3d2028-2d01-2d01-26span-3d91-26every-3d30", "/All \\d+ trips solved/.test(" + status + ")");
+    assert(!/Only trips from/.test(await v.inner().evaluate(() => document.querySelector("#notes").textContent)));
+    await v.inner().click("#animate");
+    await v.until("document.querySelector('#film').classList.contains('ready')");
+    // after a reload the trips come from the browser's own store, so this map no longer goes without flybys for a time
+    await v.page.reload();
+    await v.until("/All \\d+ trips/.test(" + status + ") && !document.querySelector('#animate').disabled");
+    const again = Date.now();
+    await v.inner().click("#animate");
+    await v.until("document.querySelector('#film').classList.contains('ready')");
+    assert(Date.now() - again < 1500, `${Date.now() - again} ms`);
+    return v;
+  },
   tour: () => visit("#tour", "document.querySelector('.big') && " + big),
   race: () => visit("#race", "/\\d (days|years|hours)/.test(document.body.innerText)"),
   launch: () => visit("#launch", "/\\d (days|years)/.test(document.querySelector('aside')?.innerText)"),

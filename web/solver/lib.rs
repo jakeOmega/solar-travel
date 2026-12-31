@@ -108,7 +108,7 @@ fn reply(sky: &Sky, request: &str) -> Result<(), String> {
     let (path, query) = first.split_once('?').unwrap_or((first, ""));
     let value = |name: &str| query.split('&').filter_map(|part| part.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v);
     match path {
-        "GET /api/catalog" => say(&trips::catalog()),
+        "GET /api/catalog" => say(&trips::catalog(option_env!("SOLVER_BUILD").unwrap_or(""))),
         "GET /api/orbits" => say(&trips::ellipses(sky, value("date"))?),
         "GET /api/ephemeris" => say(&trips::ephemeris(sky, value("date"), value("days"), value("from"))?),
         "POST /api/trips" => {

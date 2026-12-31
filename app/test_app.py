@@ -399,6 +399,13 @@ def test_least_dv_at_once():
         if t["via"]:
             assert t["arrive_day"] < 2.01 * 365.25 * 0.5 * ((1 + 5.2) / 2) ** 1.5, t["arrive_day"]
     assert 5 < cheaper < 25 and max(t["dv_used_km_s"] for t in found) > 18, [t["dv_used_km_s"] for t in found]
+    # larger burns there allow cheaper routes, and never dearer ones
+    for limit in (2, 1000):
+        with ThreadPoolExecutor(min(4, os.cpu_count())) as pool:
+            freer = list(pool.map(lambda d: passing(d, flyby_burn_km_s=limit), dates[:12]))
+        assert all(b["dv_used_km_s"] <= a["dv_used_km_s"] + 1e-6 for a, b in zip(found, freer))
+        assert sum(b["dv_used_km_s"] < a["dv_used_km_s"] - 2 for a, b in zip(found, freer)) >= 2, [b["dv_used_km_s"] for b in freer]
+        assert all(e["dv_km_s"] < 1.03 * limit for t in freer for e in t["events"][1:-1]), limit
     longer = passing(dates[2], flyby_patience=3)["dv_used_km_s"]
     assert longer < found[2]["dv_used_km_s"] - 2, longer
 
@@ -425,7 +432,7 @@ def test_bad_requests():
     for bad in (dict(Q, origin="moon"), dict(Q, destination="earth"), dict(Q, date="2026-02-30"),
                 dict(Q, dv_km_s="fast"), dict(Q, accel_g=0), dict(Q, dv_km_s=1.1e6), dict(Q, accel_g=1.1e5), dict(Q, may_wait="no"), [],
                 dict(Q, start_day=-1), dict(Q, start_day="1"), dict(Q, date="2130-12-31", start_day=1.5), dict(Q, date="1800-01-01"),
-                *([dict(Q, within_days=0), dict(Q, within_days=1e8), dict(Q, within_days=99, flybys=1), dict(Q, within_days=99, low_orbits="yes")] if "within_days" in get("/api/catalog")["limits"] else []),
+                *([dict(Q, within_days=0), dict(Q, within_days=1e8), dict(Q, within_days=99, flybys=1), dict(Q, within_days=99, flyby_burn_km_s=0), dict(Q, within_days=99, low_orbits="yes")] if "within_days" in get("/api/catalog")["limits"] else []),
                 ship(900, 1e5, 100, 0), ship(4e7, 1e5, 100, 1), ship(900, 1e-3, 1e6, 1), ship(3e7, 1e9, 1, 1000)):
         try:
             solve(bad)

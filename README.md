@@ -182,11 +182,14 @@ deadlines cost more.
   selected body, to it, or the mean of both.
   - Each trip has one burn to leave and one to arrive, and goes less than once around the Sun. With more freedom a
     ship could leave on time and then loiter near its origin until the planets line up, for next to nothing.
-  - Flybys are allowed if the box for them is ticked, but only for trips of the body in the middle, because they are slow to search. They have
-    to be nearly free, with burns of 1 km/s at most: a ship that burns hard at a planet it passes is really launching from there, later.
-    It can't return straight to the planet it left, and the trip may take up to twice as long as a simple one, or 1.5 or 3 times.
+  - Flybys are allowed if the box for them is ticked, but only for trips of the body in the middle, because they are slow to search. **Flybys for
+    every pair of bodies** gives them to all: about two minutes a map on a four-core computer.
+  - A burn at a flyby may be 1 km/s at most: a ship that burns hard at a planet it passes is really launching from there, later. That also rules out
+    some cheaper routes, so a menu allows 2 km/s, 5 km/s or any size. Launch windows then show less.
+  - It can't return straight to the planet it left, and the trip may take up to twice as long as a simple one, or 1.5 or 3 times.
   - Two years of maps take about 15 seconds without flybys and about four minutes with them on a four-core computer. The work goes on in a
     hidden tab. Phones may stop it when the screen locks or another app is open.
+  - The browser keeps finished trips with flybys for 30 days, until the solver changes. So after a reload or a crash, **Animate** goes on from there.
 
 ### Animate it over dates
 

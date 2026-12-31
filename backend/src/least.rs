@@ -28,8 +28,8 @@ const FLYBY_MOST: f64 = 1e5;
 const TRIES: usize = 16;
 /// The same for trips that leave at once, where each is quicker to refine
 const PROMPT_TRIES: usize = 60;
-/// The largest burn at a flyby on those, m/s
-const TRIM: f64 = 1000.0;
+/// Burns at flybys, m/s, small enough that those trips are found easily
+const TIGHT: f64 = 1000.0;
 
 /// Half the period of an ellipse that spans both distances, s
 fn half_ellipse(a: f64, b: f64) -> f64 {
@@ -290,12 +290,13 @@ fn flybys(on: &Search, ends: (usize, usize), limit: f64, most: f64) -> Option<(f
 
 /// The cheapest route past other planets that leaves at once and costs under `most`.
 /// Such a ship could still pass the time until the planets line up, then burn hard at one of them, which comes to launching
-/// late.  So flybys have to be nearly free, no leg goes once around the Sun or back to the planet it left, and there are no burns
+/// late.  So no burn at a flyby may be over `trim`, no leg goes once around the Sun or back to the planet it left, and there are no burns
 /// away from planets.  The trip may take `patience` times as long as half an ellipse.
-fn flybys_at_once(on: &Search, ends: (usize, usize), limit: f64, most: f64, patience: f64) -> Option<(f64, Vec<usize>, Plan)> {
+fn flybys_at_once(on: &Search, ends: (usize, usize), limit: f64, most: f64, patience: f64, trim: f64) -> Option<(f64, Vec<usize>, Plan)> {
     let size = |body: usize| facts(body).axis * AU;
     let horizon = limit.min(patience * half_ellipse(size(ends.0), size(ends.1)));
-    let on = &Search { trim: TRIM, ..*on };
+    let on = &Search { trim, ..*on };
+    let allowed = trim;
     let mut ways: Vec<Way> = Vec::new();
     for share in [0.4, 0.65, 1.0] {
         ways = sweep(&Search { budget: 0.0, ..*on }, ends.0, ends.1, 0.0, horizon, share * most + ROUGH, true)?;
@@ -316,7 +317,7 @@ fn flybys_at_once(on: &Search, ends: (usize, usize), limit: f64, most: f64, pati
     starts.into_iter().take(PROMPT_TRIES).map(|i| {
         let route = &ways[i].route;
         let mut plan = ways[i].plan.clone();
-        let mut trim = TRIM;
+        let mut trim = allowed;
         // the search only makes larger burns dear, so aim lower until none is too large
         for _ in 0..6 {
             let on = Search { trim, ..*on };
@@ -332,10 +333,10 @@ fn flybys_at_once(on: &Search, ends: (usize, usize), limit: f64, most: f64, pati
                 }
                 stop += 1;
             });
-            if largest <= 1.02 * TRIM {
+            if largest <= 1.02 * allowed {
                 return (cost, route.clone(), plan);
             }
-            trim = (trim - 1.5 * (largest - TRIM)).max(0.0);
+            trim = (trim - 1.5 * (largest - allowed)).max(0.0);
         }
         (NEVER, route.clone(), plan)
     }).filter(|f| f.0 < most).min_by(|a, b| a.0.total_cmp(&b.0))
@@ -398,9 +399,9 @@ fn thrust_cost(on: &Search, task: &Task, direct: &Direct) -> f64 {
 }
 
 /// Reports trips that arrive within `limit` of the task's date, each cheaper than the last.  The task's budget is ignored.
-/// Unless it `may_wait`, the ship leaves at once: see `at_once` and `flybys_at_once`, which `patience` is for.
+/// Unless it `may_wait`, the ship leaves at once: see `at_once` and `flybys_at_once`, which `patience` and `trim` are for.
 /// Each comes with the task it solves, which names a place on the Sun's orbit instead of SUN.
-pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool, patience: f64, orbits: Option<[(usize, f64); 2]>, stop: &Stop, report: &mut dyn FnMut(&Task, Found)) {
+pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool, patience: f64, trim: f64, orbits: Option<[(usize, f64); 2]>, stop: &Stop, report: &mut dyn FnMut(&Task, Found)) {
     let on = Search { sky, stop, budget: 0.0, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits, trim: f64::INFINITY, moorings: None };
     let sun = task.origin == SUN || task.destination == SUN;
     let at = |spot: usize| {
@@ -488,7 +489,14 @@ pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool
         return;
     }
     let (on, ends, most) = (search(&one), (one.origin, one.destination), most.min(FLYBY_MOST));
-    let found = if may_wait { flybys(&on, ends, limit, most) } else { flybys_at_once(&on, ends, limit, most, patience) };
+    let found = if may_wait {
+        flybys(&on, ends, limit, most)
+    } else {
+        // room for larger burns brings up so many more routes that good ones with small burns can get lost
+        let tight = if trim > TIGHT { flybys_at_once(&on, ends, limit, most, patience, TIGHT) } else { None };
+        let loose = flybys_at_once(&on, ends, limit, most, patience, trim);
+        tight.into_iter().chain(loose).min_by(|a, b| a.0.total_cmp(&b.0))
+    };
     if let Some((_, route, plan)) = found {
         report(&one, Found::Patched { route, plan });
     }

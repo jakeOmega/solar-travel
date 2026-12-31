@@ -120,6 +120,8 @@ struct Least {
     flybys: bool,
     /// Longest route with flybys for a ship that leaves at once, in simple trips: see least.rs
     patience: f64,
+    /// The largest burn at a flyby on those, m/s
+    trim: f64,
 }
 
 impl Query {
@@ -169,7 +171,8 @@ impl Query {
             Some(_) => {
                 let within = number(q, "within_days", (DEADLINES.0, LONGEST_FAR / DAY))?.min(if is_star(origin) || is_star(destination) { f64::INFINITY } else { DEADLINES.1 });
                 let patience = if q.get("flyby_patience").is_some() { number(q, "flyby_patience", (1.0, 4.0))? } else { 2.0 };
-                Some(Least { within: within * DAY, flybys: choice("flybys", true)?, patience })
+                let trim = if q.get("flyby_burn_km_s").is_some() { number(q, "flyby_burn_km_s", (0.1, 1000.0))? * 1e3 } else { 1000.0 };
+                Some(Least { within: within * DAY, flybys: choice("flybys", true)?, patience, trim })
             }
         };
         let (budget, accel, exhaust) = match q.get("ship") {
@@ -183,7 +186,7 @@ impl Query {
     /// Text that is the same for equal requests only.
     pub fn key(&self) -> String {
         let Task { origin, destination, t0, accel, exhaust, budget, .. } = self.task;
-        let least = self.least.map_or(String::new(), |l| format!(" {} {} {}", l.within, l.flybys, l.patience));
+        let least = self.least.map_or(String::new(), |l| format!(" {} {} {} {}", l.within, l.flybys, l.patience, l.trim));
         format!("{origin} {destination} {t0} {accel} {exhaust} {budget} {} {:?}{least}", self.may_wait, self.orbits)
     }
 }
@@ -225,14 +228,15 @@ fn sample_days(sky: &Sky, body: usize) -> f64 {
     step.min(400.0) // follows the Sun's own 12-year wobble
 }
 
-pub fn catalog() -> String {
+/// `build` names this version of the solver, since pages keep trips.
+pub fn catalog(build: &str) -> String {
     let mut w = Writer::new();
     let range = |w: &mut Writer, (low, high): (f64, f64)| {
         w.list([low, high], |w, x| {
             w.number(x);
         });
     };
-    w.raw("{\"solver\":\"rattle\",\"limits\":{\"date\":");
+    w.raw("{\"solver\":\"rattle\",\"build\":").text(build).raw(",\"limits\":{\"date\":");
     w.list([FIRST_DATE, LAST_DATE], |w, x| {
         w.text(x);
     });
@@ -427,8 +431,8 @@ impl Trip {
 pub fn trips(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)) -> Result<(), String> {
     let mut failed = false;
     let (task, orbits) = (&query.task, query.orbits);
-    if let Some(Least { within, flybys, patience }) = query.least {
-        least::plan(sky, task, within, query.may_wait, flybys, patience, orbits, stop, &mut |task, found| {
+    if let Some(Least { within, flybys, patience, trim }) = query.least {
+        least::plan(sky, task, within, query.may_wait, flybys, patience, trim, orbits, stop, &mut |task, found| {
             if stop.asked() {
                 return;
             }

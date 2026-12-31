@@ -5,6 +5,7 @@ import { filmStrip } from "./film.js";
 import { fit } from "./fit.js";
 import { around, windows } from "./series.js";
 import { Orbits, orbitParams } from "./orbits.js";
+import { Store } from "./store.js";
 import { fitSlider } from "./sliders.js";
 
 const $ = id => document.getElementById(id);
@@ -16,6 +17,8 @@ const FIELDS = {
   accel: { key: "accel_g", per: 1, name: "Acceleration", start: 3 },
 };
 const PARALLEL = Math.min(5, navigator.hardwareConcurrency || 4);   // browsers allow 6 connections per server
+const ANY_BURN = 1000;               // the menu's choice for no limit, km/s
+const PAIR_SECONDS = 5;              // of one core, for a trip with flybys that leaves at once
 const INNER = ["sun", "mercury", "venus", "earth", "mars"];
 
 let by = "time";                             // what distances show: "time", "dv", or "deadline" for delta-v by one
@@ -24,6 +27,8 @@ let query, sky, trips = new Map(), drawn = null, request = null;
 const view = { x: 0, y: 0, scale: 1 };      // days at the middle, pixels per day
 let chosen = "earth", center = chosen;       // the body picked, and the one in the middle: the same unless the map lacks it
 let touched = false, moved = 0;       // moved: pixels dragged since the last press
+let store;                            // slow trips from before this page was loaded
+let looking = false, cut = false;     // whether the map is having flybys added, and whether an animation cut that short
 let strip, single = null, shownDate;  // single: the map for the chosen date, kept while the animation shows
 const labels = {};                    // where each name last sat, so that names hold still in the animation
 
@@ -32,7 +37,7 @@ const key = (a, b) => a + ">" + b;
 // ---- inputs ----
 
 function readForm() {
-  const q = { date: $("date").value, ...(!isDv() ? { may_wait: $("may-wait").checked } : $("leave-now").checked ? { may_wait: false, flybys: $("flybys").checked, ...($("flybys").checked && { flyby_patience: +$("patience").value }) } : { flybys: $("flybys").checked }) };
+  const q = { date: $("date").value, ...(!isDv() ? { may_wait: $("may-wait").checked } : $("leave-now").checked ? { may_wait: false, flybys: $("flybys").checked, ...($("flybys").checked && { flyby_patience: +$("patience").value, flyby_burn_km_s: +$("flyby-burn").value }) } : { flybys: $("flybys").checked }) };
   for (const [id, f] of fields()) {
     const v = parseFloat($(id).value.replace(/,/g, "")), [lo, hi] = limits(f);
     // the ends of the range are shown rounded
@@ -68,17 +73,18 @@ const atOnce = () => isDv() && $("leave-now").checked;
 
 /** Shows or turns off the controls that depend on others. */
 function refresh() {
-  $("patience-row").hidden = !(atOnce() && $("flybys").checked);
+  $("at-once-flybys").hidden = !(atOnce() && $("flybys").checked);
   $("ways-row").hidden = !(atOnce() && $("exact").checked);
 }
+const everyPair = () => $("every-pair").checked;
 /** Which trips distances to the middle are for: "out" from it, "back" to it, or "both". */
 const ways = () => $("ways-row").hidden ? "both" : $("ways").value;
 /**
  * Whether to look for flybys from a to b with settings q.  For ships that leave at once that takes seconds a trip, on every
- * date, so only trips of the body in the middle get it.
+ * date, so only trips of the body in the middle get it unless more was asked for.
  */
 function mayPass(q, a, b, on = ids) {
-  if (!q.flybys || q.may_wait !== false) return !!q.flybys;
+  if (!q.flybys || q.may_wait !== false || everyPair()) return !!q.flybys;
   const mid = middle(on), way = ways();
   return way === "both" ? a === mid || b === mid : (way === "out" ? a : b) === mid;
 }
@@ -103,14 +109,19 @@ function changed(delay = 0) {
 
 function address() {
   const { date, dv_km_s, accel_g, may_wait } = query, { within_days, ...rest } = query;
-  history.replaceState(null, "", "#" + new URLSearchParams({ ...(isDv() && { by }), ...(by === "dv" ? rest : query), count: $("count").value, cost: $("cost").value, exact: $("exact").checked, ...(atOnce() && { ways: $("ways").value }), center: chosen, bodies: ids.join(),
+  history.replaceState(null, "", "#" + new URLSearchParams({ ...(isDv() && { by }), ...(by === "dv" ? rest : query), count: $("count").value, cost: $("cost").value, exact: $("exact").checked, ...(atOnce() && { ways: $("ways").value, every_pair: everyPair() }), center: chosen, bodies: ids.join(),
     span: $("span").value, every: $("every").value }));
   $("to-planner").href = "./#" + new URLSearchParams({ ...(isDv() ? { goal: "least", date, accel_g } : { date, dv_km_s, accel_g, may_wait }), ...orbitParams(query) });
 }
 
 // ---- solving ----
 
+/** What a trip is kept under, or null if it is quick enough to solve again. */
+const lasting = (q, a, b) => q.within_days && q.flybys ? JSON.stringify(orbiting.ask(q, a, b)) : null;
+
 async function solvePair(q, origin, destination, signal) {
+  const name = lasting(q, origin, destination), [before] = name ? await store.recall([name]) : [];
+  if (before) return before;
   const r = await fetch("/api/trips", { method: "POST", body: JSON.stringify(orbiting.ask(q, origin, destination)), signal });
   if (!r.ok) throw new Error((await r.json()).error);
   let best = null, error = null;
@@ -119,21 +130,24 @@ async function solvePair(q, origin, destination, signal) {
     if (m.trip && (!best || rank(m.trip) < rank(best))) best = m.trip;
   }
   if (best) { delete best.path; delete best.events; }
+  if (name && !error) store.keep(name, { trip: best, error });
   return { trip: best, error };
 }
 /** What the solver was asked to make small */
 const rank = t => isDv() ? t.dv_used_km_s : t.arrive_day;
 
-const same = (a, b) => ["date", "dv_km_s", "accel_g", "may_wait", "within_days", "flybys", "flyby_patience", "low_orbits", "orbit_km", "orbit_each"].every(k => a[k] === b[k]);
+const same = (a, b) => ["date", "dv_km_s", "accel_g", "may_wait", "within_days", "flybys", "flyby_patience", "flyby_burn_km_s", "low_orbits", "orbit_km", "orbit_each"].every(k => a[k] === b[k]);
 
 async function solveAll(q) {
   request?.abort();
   const mine = request = new AbortController(), signal = mine.signal, start = performance.now();
   const want = picked();
+  looking = cut = false;
   strip.reset();
   if (want.length < 2) { stale(true); $("progress").hidden = true; return status("Tick at least two bodies.", true); }
-  // trips already solved for these settings still stand, so ticking a body solves only what it adds
-  const found = query && same(q, query) ? trips : new Map();
+  // trips already solved for these settings still stand, so ticking a body solves only what it adds,
+  // but not those with flybys that this map leaves out
+  const found = new Map(query && same(q, query) ? [...trips].filter(([k, t]) => !t.passes || mayPass(q, ...k.split(">"), want)) : []);
   const missing = ([a, b]) => !found.has(key(a, b)) || found.get(key(a, b)).error;
   // flybys take most of the time, so the first map does without them
   const twice = q.flybys, wanted = want.flatMap(a => want.filter(b => b !== a).map(b => [a, b])), more = twice ? wanted.filter(([a, b]) => mayPass(q, a, b, want) && !found.get(key(a, b))?.passes) : [];
@@ -170,6 +184,8 @@ async function solveAll(q) {
     put(now);
     if (more.length) {
       improved = 0; next = 0;
+      looking = true;
+      strip.offer();                           // no need to wait for this map to start on the others
       tell();
       await Promise.all(Array.from({ length: PARALLEL }, async () => {
         while (next < more.length) {
@@ -183,6 +199,7 @@ async function solveAll(q) {
       put(now);
     }
     if (request === mine) request = null;
+    looking = false;
     strip.offer();
     status(more.length ? `All ${more.length} trips solved in ${num((performance.now() - start) / 1000, 2)} s.`
       : jobs.length ? `All ${jobs.length} trips solved in ${num((performance.now() - start) / 1000, 2)} s.` : `All ${2 * there.length} trips solved.`);
@@ -440,7 +457,7 @@ function draw() {
 const PLACES = [15, 24, 38, 54, 72, 92].flatMap(r => [0, 180, 90, -90, 35, -35, 145, -145, 65, -65, 115, -115].map(deg => [r, deg]));
 
 function choose(id) {
-  const more = isDv() && query?.may_wait === false && query.flybys;
+  const more = isDv() && query?.may_wait === false && query.flybys && !everyPair();
   if (more && drawn?.film) {                    // a long animation shouldn't be lost to a stray click
     if (id !== center) $("readout").append(` The flybys here are for ${names[center]}'s trips. Close the animation to center on another body.`);
     return;
@@ -583,8 +600,10 @@ function results() {
   if (isDv()) {
     if (query.may_wait === false) note("Every trip leaves on the date itself, on the cheapest path with one burn to leave and one to arrive. Burns on the way and going around the Sun more than once are left out: "
       + "with those a ship could leave on time, then loiter until the planets line up, and the date would hardly matter."
-      + (query.flybys ? ` For the same reason a ship may burn at most 1 km/s at a flyby and can't return straight to the planet it left, and trips with flybys take up to ${num(query.flyby_patience)} times as long as a simple one.`
-        + ` Only ${{ out: `trips from ${names[center]}`, back: `trips to ${names[center]}`, both: `${names[center]}'s trips` }[ways()]} may have flybys here.` : "")
+      + (query.flybys ? (query.flyby_burn_km_s < ANY_BURN ? ` For the same reason a ship may burn at most ${num(query.flyby_burn_km_s)} km/s at a flyby and can't return straight to the planet it left`
+        : " With burns of any size at a flyby, a ship can put its real departure off until then, so launch windows show less. It still can't return straight to the planet it left")
+        + `, and trips with flybys take up to ${num(query.flyby_patience)} times as long as a simple one.`
+        + (everyPair() ? "" : ` Only ${{ out: `trips from ${names[center]}`, back: `trips to ${names[center]}`, both: `${names[center]}'s trips` }[ways()]} may have flybys here.`) : "")
       + (by === "dv" ? "" : ` It has to arrive within ${num(query.within_days / YEAR)} years.`));
     else note((by === "dv" ? "Trips may take as long as they like, and wait before they leave. The search looks 300 years ahead, or 100,000 for stars."
       : `Every trip has to arrive within ${num(query.within_days / YEAR)} years of the date, and may wait before it leaves.`)
@@ -658,6 +677,26 @@ async function recount(keepView = false) {
   } else refit(keepView);
 }
 
+/** How long an animation of n maps takes, if that is long. */
+function pace(q, n) {
+  if (!q.flybys) return "";
+  const kept = " Finished trips are kept in this browser, so after a reload or a crash Animate goes on from there.";
+  if (q.may_wait !== false) return " With flybys, each can take a minute or more." + kept;
+  if (!everyPair()) return " With flybys, each takes several seconds. It goes on while you use other tabs.";
+  const hours = n * ids.length * (ids.length - 1) * PAIR_SECONDS * (q.flyby_burn_km_s > 1 ? 2 : 1) / 4 / 3600;
+  return ` With flybys for every pair that takes about ${hours < 1.5 ? `${Math.max(1, Math.round(60 * hours))} minutes` : `${Math.round(hours)} hours`} on a four-core computer.${kept}`;
+}
+
+/** An animation needs the solver, so the map in view waits for its flybys. */
+function begin() {
+  if (!request) return;
+  request.abort();
+  request = null;
+  looking = false; cut = true;
+  $("progress").hidden = true;
+  status("This map has no flybys yet. They come once you close the animation.");
+}
+
 function listen() {
   $("by").addEventListener("change", () => {
     // the trips so far have no size of the other kind
@@ -670,10 +709,10 @@ function listen() {
     changed();
   });
   for (const id of ["leave-now", "exact", "flybys"]) $(id).addEventListener("change", refresh);
-  for (const id of ["date", "may-wait", "flybys", "leave-now", "patience"]) $(id).addEventListener("change", () => changed());
+  for (const id of ["date", "may-wait", "flybys", "leave-now", "patience", "flyby-burn", "every-pair"]) $(id).addEventListener("change", () => changed());
   for (const id of ["count", "cost", "exact", "ways"]) $(id).addEventListener("change", () => {
     // which trips get flybys may have changed
-    if ((id === "exact" || id === "ways") && atOnce() && $("flybys").checked) changed(); else recount();
+    if ((id === "exact" || id === "ways") && atOnce() && $("flybys").checked && !everyPair()) changed(); else recount();
   });
   for (const id of Object.keys(FIELDS)) {
     const slide = $(id + "-slide");
@@ -735,13 +774,14 @@ function fromAddress() {
   for (const id of ["span", "every"]) if ([...$(id).options].some(o => o.value === p.get(id))) $(id).value = p.get(id);
   if (names[p.get("center")]) chosen = p.get("center");
   $("exact").checked = p.get("exact") === "true";
-  if ([...$("patience").options].some(o => o.value === p.get("flyby_patience"))) $("patience").value = p.get("flyby_patience");
+  for (const [id, name] of [["patience", "flyby_patience"], ["flyby-burn", "flyby_burn_km_s"]]) if ([...$(id).options].some(o => o.value === p.get(name))) $(id).value = p.get(name);
+  $("every-pair").checked = p.get("every_pair") === "true";
   $("leave-now").checked = isDv() && !q.may_wait;
+  $("flybys").checked = q.flybys;
   refresh();
   setCenter(null);
   $("date").value = q.date;
   $("may-wait").checked = q.may_wait;
-  $("flybys").checked = q.flybys;
   orbiting.fill(p);
   for (const [id, { key, per, start }] of Object.entries(FIELDS)) {
     const v = (+p.get(key) > 0 ? +p.get(key) : start) / per;
@@ -768,13 +808,15 @@ try {
   [$("date").min, $("date").max] = catalog.limits.date;
   $("by").parentElement.hidden = !catalog.limits.within_days;       // a solver that can't do it
   for (const [id, f] of Object.entries(FIELDS)) if (catalog.limits[f.key]) fitSlider($(id + "-slide"), limits(f));
+  store = new Store(catalog.build);
   fromAddress();
   strip = filmStrip({
     names, last: catalog.limits.date[1], parallel: PARALLEL, place, windows: launchWindows, show: showFilm, close: closeFilm,
-    now: () => query && !request ? { q: query, ids, cost: $("cost").value, exact: exact(), size: sizeOf } : null,
+    now: () => query && (!request || looking) ? { q: query, ids, cost: $("cost").value, exact: exact(), size: sizeOf } : null,
     kindOf: (q, a, b) => mayPass(q, a, b) ? "flybys" : "",
     solve: (q, a, b, signal) => solvePair({ ...q, flybys: mayPass(q, a, b) }, a, b, signal),
-    pace: q => !q.flybys ? "" : q.may_wait === false ? " With flybys, each takes several seconds. It goes on while you use other tabs." : " With flybys, each can take a minute or more.",
+    recall: jobs => jobs.length && jobs[0][0].within_days && jobs[0][0].flybys ? store.recall(jobs.map(([q, a, b]) => lasting({ ...q, flybys: mayPass(q, a, b) }, a, b) ?? "")) : [],
+    pace, begin, ended() { if (cut) changed(); },
     title: () => !isDv() ? `Travel time on ${num(query.dv_km_s)} km/s, ${num(query.accel_g)} g`
       : `Minimum delta-v${atOnce() ? { out: ` from ${names[center]}`, back: ` to ${names[center]}`, both: "" }[ways()] + ", leaving on the date" : ""}`,
     scale: () => $("ring-key").textContent,
