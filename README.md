@@ -120,7 +120,9 @@ The page works this out from the trip's path (`app/static/onboard.js`), so a bac
 
 "Find" in the planner can look for the lowest delta-v, the lowest acceleration, or with an engine the
 least propellant that arrives by the end of a date. The page does this by solving about 60 trips
-(`app/static/arrive.js`), so a backend needs nothing extra. That takes seconds, longer on small budgets, or from half a minute to
+(`app/static/arrive.js`), so a backend needs nothing extra. For the least delta-v or propellant it first asks the Rattle backend for the
+trip with the lowest delta-v by that date, which can be a slow one with many flybys, and then looks for anything lower. Trips that only
+guess where moons are don't count, unless there are no others. That takes seconds, longer on small budgets, or from half a minute to
 many minutes with the Python version. Slow trips are not always solved to the best answer, so it checks a range of
 values below each answer instead of only closing in on one.
 

@@ -9,10 +9,12 @@ const spread = (a, b, n) => Array.from({ length: n }, (_, i) => a * (b / a) ** (
 
 /**
  * solve(x) resolves to the earliest arrival in days, or null when there is no trip.
+ * `start`, if given, is a value known to do, and only lower ones count then.
  * Returns { lowest, atFloor, soonest: { x, day } }.  lowest is null if nothing arrives by day `by`.
  */
-export async function findLowest({ lo, hi, by, solve, parallel = 4 }) {
+export async function findLowest({ lo, hi, by, solve, start, parallel = 4 }) {
   const seen = new Map();
+  if (start) { hi = start; seen.set(start, -Infinity); }
 
   async function tryAll(values) {
     const todo = [...new Set(values.map(x => Math.min(hi, Math.max(lo, round(x)))))].filter(x => !seen.has(x));
@@ -31,7 +33,7 @@ export async function findLowest({ lo, hi, by, solve, parallel = 4 }) {
     return others[0]?.[1] ?? x;
   };
 
-  await tryAll(spread(lo, hi, Math.max(8, Math.ceil(3 * Math.log10(hi / lo)) + 1)));
+  if (!start) await tryAll(spread(lo, hi, Math.max(8, Math.ceil(3 * Math.log10(hi / lo)) + 1)));
   // the values that arrive in time may lie between two of those, around the soonest arrival
   for (let i = 0; i < 4 && lowest() === Infinity && soonest(); i++) {
     const x = soonest()[0];
@@ -56,6 +58,15 @@ export async function findLowest({ lo, hi, by, solve, parallel = 4 }) {
   }
   const s = soonest();
   return { lowest: best < Infinity ? best : null, atFloor: best <= lo, soonest: s ? { x: s[0], day: s[1] } : null };
+}
+
+/** A value of x with four digits that is no less. */
+export const roundUp = x => { const near = round(x); return near < x ? round(x * 1.0005) : near; };
+
+/** The soonest day by which one of these trips can be counted on to arrive, or null. */
+export function soonestArrival(trips) {
+  const days = trips.map(safeArrival).filter(day => day !== null);
+  return days.length ? Math.min(...days) : null;
 }
 
 /**

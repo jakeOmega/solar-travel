@@ -1,6 +1,6 @@
 // Checks on the arrive-by search. Run: node app/test_arrive.mjs
 import assert from "node:assert/strict";
-import { findLowest, safeArrival } from "./static/arrive.js";
+import { findLowest, roundUp, safeArrival, soonestArrival } from "./static/arrive.js";
 
 const near = (x, y) => assert(Math.abs(x / y - 1) < 1.1e-3, `${x} should be ${y}`);
 const run = (f, by, lo = 1, hi = 1e6) => findLowest({ lo, hi, by, solve: async x => f(x) });
@@ -35,6 +35,18 @@ const tests = {
     assert.equal(safeArrival(trip("full-thrust", 90, 90)), 300);
     assert.equal(safeArrival(trip("impulsive", 4, 0, 6)), 305);
     assert.equal(safeArrival(trip("impulsive", 30, 30)), null);
+  },
+  async "from a value known to do, only lower ones count"() {
+    const from = start => findLowest({ lo: 1, hi: 1e6, by: 300, start, solve: async x => { assert(x < start); return x < 7.31 ? null : 200; } });
+    near((await from(15)).lowest, 7.31);
+    assert.equal((await from(6)).lowest, 6);
+  },
+  async "values round up, and trips count by their safe arrival"() {
+    for (const x of [7.3101, 0.123449, 99999]) assert(roundUp(x) >= x && roundUp(x) < 1.002 * x);
+    assert.equal(roundUp(7.31), 7.31);
+    const trip = arrive_day => ({ model: "full-thrust", arrive_day });
+    assert.equal(soonestArrival([trip(9), trip(5)]), 5);
+    assert.equal(soonestArrival([]), null);
   },
   async "the lowest value allowed can be the answer"() {
     const r = await run(() => 5, 10);

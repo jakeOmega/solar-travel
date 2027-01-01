@@ -1,4 +1,4 @@
-import { findLowest, safeArrival } from "./arrive.js";
+import { findLowest, roundUp, safeArrival, soonestArrival } from "./arrive.js";
 import { AU_KM, abilities, add, budgetsFor, capital, centerOf, distance, duration, getJSON, kilometers, lines, list, moonPasses, moonPassesNote, moonsOf, namesOf, num, offerPlaces, orbitsFor, skyFor, standing } from "./common.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap, around, bodyAt, locate } from "./map.js";
@@ -218,22 +218,33 @@ async function search(q) {
   const clock = setInterval(say, 250);
   say();
   try {
-    const [lo, hi] = searchRange(q, q.goal);
-    const found = await findLowest({
-      lo, hi, by: deadline(q),
+    const [lo, hi] = searchRange(q, q.goal), by = deadline(q), guesses = new Map();
+    const ask = async body => {
+      const r = await fetch("/api/trips", { method: "POST", body, signal });
+      if (!r.ok) throw new Error((await r.json()).error);
+      const all = [];
+      for await (const { trip, error } of lines(r.body)) {
+        if (trip) all.push(trip);
+        if (error) failed++;                     // one failed solve is not the end of the search
+      }
+      tried++;
+      return all;
+    };
+    const cheap = q.goal === "accel" ? null : await cheapest(q, by, lo, hi, ask);
+    let found = await findLowest({
+      lo, hi, by, start: cheap?.x,
       solve: async x => {
-        const r = await fetch("/api/trips", { method: "POST", body: requestBody(withValue(q, q.goal, x)), signal });
-        if (!r.ok) throw new Error((await r.json()).error);
-        const all = [];
-        for await (const { trip, error } of lines(r.body)) {
-          if (trip) all.push(trip);
-          if (error) failed++;                   // one failed solve is not the end of the search
-        }
-        tried++;
-        const days = standing(all).map(safeArrival).filter(day => day !== null);
-        return days.length ? Math.min(...days) : null;
+        const all = await ask(requestBody(withValue(q, q.goal, x)));
+        guesses.set(x, soonestArrival(all));
+        // trips that guess where moons are need less than real ones, so a search for the least would end on those
+        return soonestArrival(all.filter(t => !t.moon_guess));
       },
     });
+    if (cheap && found.lowest === cheap.x) found.least = cheap.least;
+    if (found.lowest === null && [...guesses.values()].some(day => day !== null && day <= by)) {
+      found = await findLowest({ lo, hi, by, solve: async x => guesses.has(x) ? guesses.get(x) : soonestArrival(await ask(requestBody(withValue(q, q.goal, x)))) });
+      found.guess = true;
+    }
     clearInterval(clock);
     if (tried && failed === tried) throw new Error("no trip could be solved");
     if (found.lowest !== null) {
@@ -255,9 +266,42 @@ async function search(q) {
   }
 }
 
+/**
+ * The least propellant or delta-v for a trip that arrives by day `by`, from the search for the least delta-v, or null.
+ * The search for the soonest arrival can miss slow trips that take less.  Gives the value and what to ask for to get its trip.
+ */
+async function cheapest(q, by, lo, hi, ask) {
+  const ratio = q.goal === "ratio";
+  let x = ratio ? Math.min(hi, Math.max(lo, 1)) : hi, best = null;
+  for (let i = 0; i < 4; i++) {
+    const least = { within_days: by, accel_g: ratio ? abilities(withValue(q, "ratio", x).ship).start : q.accel_g };
+    let all;
+    try { all = await ask(requestBody({ ...q, found: { least } })); } catch (e) {
+      if (signalled(e)) throw e;
+      return best;                               // too short a time for that search, or an engine too weak
+    }
+    const fits = all.filter(t => !t.moon_guess && safeArrival(t) !== null && safeArrival(t) <= by);
+    if (!fits.length) return best;
+    const dv = Math.min(...fits.map(t => t.dv_used_km_s)), need = Math.max(lo, roundUp(ratio ? Math.expm1(dv / abilities(q.ship).ve) : dv));
+    if (need > hi) return best;
+    // a ship with less propellant is stronger, which only helps
+    if (!ratio || need <= x) {
+      if (!(best?.x <= need)) best = { x: need, least };
+      if (!ratio || (1 + x) / (1 + need) < 1.3) return best;
+    }
+    x = Math.min(hi, need * (need > x ? 1.05 : 1.01));
+  }
+  return best;
+}
+const signalled = e => e.name === "AbortError";
+
 /** The request itself, without what only the page uses. */
 function requestBody({ goal, arrive_by, found, neptune, ...q }) {
   const ask = orbiting.ask(q, q.origin, q.destination);
+  if (found?.least) {
+    const { dv_km_s, ship, ...rest } = ask;
+    return JSON.stringify({ ...rest, ...found.least });
+  }
   if (!isLeast(goal)) return JSON.stringify(ask);
   const { dv_km_s, may_wait, ...rest } = ask;
   return JSON.stringify({ within_days: catalog.limits.any_days, ...rest, ...(goal === LEAST_NOW && { may_wait: false }) });
@@ -302,12 +346,14 @@ async function solve(q) {
     if (!r.ok) throw new Error((await r.json()).error);
     for await (const msg of lines(r.body)) {
       if (msg.error) throw new Error(msg.error);
+      if (msg.trip?.moon_guess && q.found && !q.found.guess) continue;
       const days = Math.max(1, msg.trip?.arrive_day ?? 1);
       const sky = first || days > eph.days ? await skyFor(catalog, q.date, [...trips.map(t => t.arrive_day), days], signal, center(q)) : eph;
       if (first) await reset();
       orbits = rings; eph = sky; eph.days = Math.max(days, eph.days ?? 0);
       $("results").classList.remove("stale");
       if (msg.trip && q.found && !(safeArrival(msg.trip) !== null && safeArrival(msg.trip) <= deadline(q))) continue;
+      if (msg.trip && q.found?.least && msg.trip.dv_used_km_s > 1.0001 * budget(q)) continue;
       if (msg.trip) {
         trips = standing([...trips, msg.trip]);
         picked &&= trips.includes(shown);
