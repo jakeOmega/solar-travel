@@ -17,6 +17,9 @@ a server for your own computer, not a public one.
 | `src/polish.rs` | Moves such a route off the grid, to its earliest arrival |
 | `src/least.rs` | The least delta-v that arrives by a deadline |
 | `src/plan.rs` | Decides which of those to try |
+| `src/moons.rs` | Orbits of the moons, and a sky scaled so that a planet stands in for the Sun |
+| `src/wind.rs` | Very weak engines around a planet, which wind slowly between orbits |
+| `src/moor.rs` | Leaving and entering orbits around planets and moons |
 | `src/sun.rs` | Trips to and from the Sun, over the places on the orbit where they may end |
 | `src/lambert.rs`, `src/bodies.rs`, `src/vector.rs` | Coasting arcs, body positions, small maths |
 | `src/trips.rs`, `src/json.rs`, `src/main.rs` | Requests, replies and the web server |

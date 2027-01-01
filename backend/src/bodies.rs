@@ -1,6 +1,7 @@
 //! The bodies and where they are: heliocentric, ICRF axes, SI units, seconds TDB from J2000.
 //!
 //! Positions come from two Chebyshev tables, whose format is in prototype/table.py.
+use crate::moons::World;
 use crate::vector::{vec3, Vec3};
 use std::io;
 use std::sync::Arc;
@@ -11,6 +12,8 @@ pub const YEAR: f64 = 365.25 * DAY;
 pub const MU_SUN: f64 = 1.32712440041279e20;
 pub const C: f64 = 299792458.0;
 pub const G0: f64 = 9.80665;
+/// Angle between the ecliptic and the equator at J2000, rad
+pub const OBLIQUITY: f64 = 84381.448 / 3600.0 * (std::f64::consts::PI / 180.0);
 
 /// What a planet offers a flyby.
 #[derive(Clone, Copy)]
@@ -21,6 +24,7 @@ pub struct Pull {
     pub lowest: f64,
 }
 
+#[derive(Clone, Copy)]
 pub struct Facts {
     pub name: &'static str,
     pub group: &'static str,
@@ -49,6 +53,7 @@ pub const JUPITER: usize = 4;
 pub const SATURN: usize = 5;
 pub const URANUS: usize = 6;
 pub const NEPTUNE: usize = 7;
+pub const PLUTO: usize = 8;
 pub const COUNT: usize = 21;
 
 /// Everywhere else a body is its index here.
@@ -220,6 +225,9 @@ pub struct Sky {
     tables: Arc<Tables>,
     /// If set, this is the sky backward and in a mirror, and that a date is this less the one in the tables.  See `reversed`.
     back: Option<f64>,
+    /// Light speed, and the size of the orbit around the Sun, AU.  Both differ around a planet.
+    pub c: f64,
+    pub near: f64,
 }
 
 /// The position tables, one series per body in the order of BODIES.
@@ -229,6 +237,8 @@ struct Tables {
     spots: Vec<(Vec3, Vec3)>,
     /// Position and velocity at J2000 of each place in DISTANT
     distant: Vec<(Vec3, Vec3)>,
+    /// Set if this is the sky around a planet.  Then bodies are its moons, and the Sun is the planet.
+    world: Option<World>,
 }
 
 fn bytes<const N: usize>(from: &[u8], at: usize) -> Option<[u8; N]> {
@@ -295,16 +305,9 @@ impl Sky {
                 None => return Err(format!("the position tables lack {}", body.name)),
             }
         }
-        let mut sky = Tables { series, spots: Vec::new(), distant: Vec::new() };
-        let radius = SUN_ORBIT * AU;
+        let mut sky = Tables { series, spots: Vec::new(), distant: Vec::new(), world: None };
         for partner in 0..COUNT {
-            let (r, v) = sky.state(partner, 0.0);
-            let (out, up) = (r / r.norm(), r.cross(v));
-            let ahead = (up / up.norm()).cross(out);
-            for spot in 0..SPOTS {
-                let (sin, cos) = (std::f64::consts::TAU * spot as f64 / SPOTS as f64).sin_cos();
-                sky.spots.push(((out * cos + ahead * sin) * radius, (ahead * cos - out * sin) * (MU_SUN / radius).sqrt()));
-            }
+            sky.add_spots(partner, 0.0, SUN_ORBIT * AU);
         }
         for distant in DISTANT.iter() {
             sky.distant.push(match (&distant.star, &DISTANT[DISTANT.len() - 1].star) {
@@ -317,7 +320,65 @@ impl Sky {
                 (None, None) => (Vec3::ZERO, Vec3::ZERO),
             });
         }
-        Ok(Sky { tables: Arc::new(sky), back: None })
+        Ok(Sky { tables: Arc::new(sky), back: None, c: C, near: SUN_ORBIT })
+    }
+
+    /// The sky around a planet.  `date`: when the orbit around it lines up with those of its moons, real seconds after J2000
+    pub fn around(world: World, date: f64) -> Sky {
+        let near = world.facts[world.moons.len()].axis;
+        let (count, c, date) = (world.moons.len(), C * world.speed(), date * world.time);
+        let mut sky = Tables { series: Vec::new(), spots: Vec::new(), distant: Vec::new(), world: Some(world) };
+        for partner in 0..count {
+            sky.add_spots(partner, date, near * AU);
+        }
+        Sky { tables: Arc::new(sky), back: None, c, near }
+    }
+
+    /// The same sky with another orbit close to the planet, for a date in there
+    pub fn with_near(&self, near: f64, t: f64) -> Sky {
+        let old = &self.tables;
+        let mut sky = Tables { series: Vec::new(), spots: Vec::new(), distant: Vec::new(), world: old.world.clone() };
+        if let Some(world) = sky.world.as_mut() {
+            let moons = world.moons.len();
+            world.facts[moons].axis = near;
+            for partner in 0..moons {
+                sky.add_spots(partner, t, near * AU);
+            }
+        }
+        Sky { tables: Arc::new(sky), back: None, c: self.c, near }
+    }
+
+    pub fn world(&self) -> Option<&World> {
+        self.tables.world.as_ref()
+    }
+
+
+    pub fn facts(&self, body: usize) -> &Facts {
+        match self.world() {
+            Some(world) => &world.facts[body.min(world.moons.len())],
+            None => facts(body),
+        }
+    }
+
+    /// See `orbits`.  In the sky around a planet, sizes are scaled like the rest.
+    pub fn orbits(&self, body: usize) -> Option<Orbits> {
+        let Some(world) = self.world() else { return orbits(body) };
+        let Orbits { mu, usual, lowest, highest } = world.moons.get(body)?.orbits()?;
+        let size = world.length;
+        Some(Orbits { mu: mu * size * world.speed() * world.speed(), usual: usual * size, lowest: lowest * size, highest: highest * size })
+    }
+
+    /// The bodies that flybys may use
+    pub fn flyers(&self) -> Vec<usize> {
+        match self.world() {
+            Some(world) => (0..world.moons.len()).filter(|&b| world.facts[b].pull.mu > 0.0).collect(),
+            None => vec![VENUS, EARTH, MARS, JUPITER, SATURN, URANUS, NEPTUNE],
+        }
+    }
+
+    /// How near the Sun flybys can take a ship, AU
+    pub fn inmost(&self) -> f64 {
+        self.world().map_or(facts(VENUS).axis, |w| w.facts[0].axis)
     }
 
     /// The same bodies seen in a film played backward and in a mirror, with date t at sum - t.
@@ -325,7 +386,7 @@ impl Sky {
     /// Backward alone, everything would circle the wrong way.  The mirror, which keeps the ecliptic's pole in
     /// place, puts that right.  A trip in here is one from its destination to its origin out there, at the same cost.
     pub fn reversed(&self, sum: f64) -> Sky {
-        Sky { tables: self.tables.clone(), back: Some(sum) }
+        Sky { tables: self.tables.clone(), back: Some(sum), c: self.c, near: self.near }
     }
 
     /// Position (m) and velocity (m/s), as in `Tables::state`.
@@ -350,6 +411,17 @@ pub fn mirrored(r: Vec3) -> Vec3 {
 }
 
 impl Tables {
+    /// Adds the spots on the orbit of this radius (m) in the plane of a body's orbit at time t.
+    fn add_spots(&mut self, partner: usize, t: f64, radius: f64) {
+        let (r, v) = self.state(partner, t);
+        let (out, up) = (r / r.norm(), r.cross(v));
+        let ahead = (up / up.norm()).cross(out);
+        for spot in 0..SPOTS {
+            let (sin, cos) = (std::f64::consts::TAU * spot as f64 / SPOTS as f64).sin_cos();
+            self.spots.push(((out * cos + ahead * sin) * radius, (ahead * cos - out * sin) * (MU_SUN / radius).sqrt()));
+        }
+    }
+
     /// Position (m) and velocity (m/s).  NaN before the table's dates, which every solver step rejects.
     /// After them, a body goes on along the ellipse it was last on, so its place on it slowly becomes a guess.
     pub fn state(&self, body: usize, t: f64) -> (Vec3, Vec3) {
@@ -359,6 +431,9 @@ impl Tables {
         }
         if body > SUN {
             return self.spots[body - SUN - 1];
+        }
+        if let Some(world) = &self.world {
+            return world.state(body, t);
         }
         let s = &self.series[body];
         let q = (t - s.start) / s.length;

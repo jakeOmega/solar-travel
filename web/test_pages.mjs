@@ -55,6 +55,12 @@ const tests = {
     assert.match(await v.inner().evaluate(() => document.querySelector(".big").textContent), /^9\.8\d years$/);
     return v;
   },
+  async moons() {
+    const v = await visit("#planner-origin-3dio-26destination-3dcallisto-26date-3d2027-2d01-2d01-26dv-5fkm-5fs-3d20-26accel-5fg-3d1", big);
+    await v.until("!/ing/.test(document.querySelector('#status').textContent)");
+    assert.match(await v.inner().evaluate(() => document.querySelector("#speed-title").textContent), /Jupiter/);
+    return v;
+  },
   async links() {
     const v = await visit("", big);
     await v.inner().click("#to-reach");

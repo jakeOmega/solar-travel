@@ -118,8 +118,8 @@ impl Grid {
         Grid { dates, least, most: (horizon / 100.0).clamp(least, 30.0 * DAY) }
     }
 
-    fn step(&self, body: usize) -> f64 {
-        (facts(body).axis.powf(1.5) * YEAR / self.dates).clamp(self.least, self.most)
+    fn step(&self, sky: &Sky, body: usize) -> f64 {
+        (sky.facts(body).axis.powf(1.5) * YEAR / self.dates).clamp(self.least, self.most)
     }
 }
 
@@ -136,7 +136,7 @@ fn low_speed(pull: Pull, speed: f64) -> f64 {
 /// Coasting legs from a body to `there` that leave at up to `most` m/s and land by `latest`.  `prompt`: see `sweep`.
 fn coasts(on: &Search, a: usize, t: f64, state: (Vec3, Vec3), to: usize, there: &Place, most: f64, latest: f64, prompt: bool, out: &mut Vec<Leg>) {
     let b = there.body;
-    let (near, far) = (facts(a).axis.min(facts(b).axis), facts(a).axis.max(facts(b).axis));
+    let (near, far) = (on.sky.facts(a).axis.min(on.sky.facts(b).axis), on.sky.facts(a).axis.max(on.sky.facts(b).axis));
     let inner = far < INNER;
     if a == b && (prompt || !inner) {
         return;
@@ -216,18 +216,18 @@ pub struct Way {
 /// A `prompt` ship can't pass time waiting for a planet: no leg goes once around the Sun, or back to where it began.
 pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizon: f64, slack: f64, prompt: bool) -> Option<Vec<Way>> {
     let limit = on.budget + slack;
-    let far = facts(origin).axis.max(facts(destination).axis);
+    let far = on.sky.facts(origin).axis.max(on.sky.facts(destination).axis);
     let grid = Grid::new(far, horizon);
     let mut places: Vec<Place> = Vec::new();
-    for body in [VENUS, EARTH, MARS, JUPITER, SATURN, URANUS, NEPTUNE] {
-        let axis = facts(body).axis;
+    for body in on.sky.flyers() {
+        let axis = on.sky.facts(body).axis;
         // a ship that may arrive at any speed has nothing to gain from a first pass of its destination
         if (axis < INNER || axis < far) && on.passes != Some(body) {
-            let end = if axis < INNER && !(prompt && facts(origin).axis > INNER) { horizon.min(window + INNER_TOUR) } else { horizon };
-            places.push(Place::new(on, body, grid.step(body), end));
+            let end = if axis < INNER && !(prompt && on.sky.facts(origin).axis > INNER) { horizon.min(window + INNER_TOUR) } else { horizon };
+            places.push(Place::new(on, body, grid.step(on.sky, body), end));
         }
     }
-    let end = Place::new(on, destination, grid.step(destination), horizon);
+    let end = Place::new(on, destination, grid.step(on.sky, destination), horizon);
     let goal = places.len();
 
     // The last legs come first: the least speed any of them arrives with from some date on bounds what may be spent.
@@ -259,7 +259,7 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
     let mut labels: Vec<Label> = Vec::new();
     let mut waiting: Vec<Vec<Vec<usize>>> = places.iter().map(|p| vec![Vec::new(); p.dates.len()]).collect();
     let mut legs: Vec<Leg> = Vec::new();
-    let start = Place::new(on, origin, grid.step(origin), window);
+    let start = Place::new(on, origin, grid.step(on.sky, origin), window);
     let most = limit - rest[0];
     let fastest = on.end_speed(origin, most);
     for (&t, &state) in start.dates.iter().zip(&start.states) {
@@ -269,7 +269,7 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
         legs.clear();
         for (p, place) in places.iter().enumerate() {
             coasts(on, origin, t, state, p, place, fastest, latest, prompt, &mut legs);
-            if place.body == origin && facts(origin).axis < INNER && !prompt {
+            if place.body == origin && on.sky.facts(origin).axis < INNER && !prompt {
                 let mut speed = CRAWL;
                 while speed < fastest {
                     swings(on, t, state, p, place, speed, most - on.end(origin, speed), latest, &mut legs);
@@ -297,7 +297,7 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
             continue;
         }
         let place = &places[p];
-        let (body, state, pull) = (place.body, place.states[i], facts(place.body).pull);
+        let (body, state, pull) = (place.body, place.states[i], on.sky.facts(place.body).pull);
         // of ships that arrive alike, only the cheapest matters
         here.sort_by(|&x, &y| labels[x].cost.total_cmp(&labels[y].cost));
         seen.clear();
@@ -317,7 +317,7 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
             coasts(on, body, t, state, q, place, fastest, latest, prompt, &mut legs);
         }
         let mut speeds: Vec<f64> = Vec::new();
-        if facts(body).axis < INNER && !prompt {
+        if on.sky.facts(body).axis < INNER && !prompt {
             for (cost, _, label, _) in &arrived {
                 let speed = label.leg.into_speed;
                 if speeds.iter().all(|s| (s - speed).abs() > 400.0) {
@@ -341,7 +341,7 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
                     continue;
                 }
                 let (into, size) = (label.leg.into, label.leg.into_speed);
-                let burn = flyby_cost(into, size, leg.out, leg.speed, &bend(into, size, leg.out, leg.speed, pull, on.pull_accel(label.home), false));
+                let burn = flyby_cost(into, size, leg.out, leg.speed, &bend(into, size, leg.out, leg.speed, pull, on.pull_accel(label.home, body), false));
                 let total = cost + burn;
                 if total >= enough || burn > on.trim + ROUGH {
                     continue;

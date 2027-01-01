@@ -26,13 +26,13 @@ struct Ship {
 
 /// Rates of change.  `push` is the direction of the thrust, a unit vector, as in thrust.rs.
 fn rate(x: &Ship, task: &Task, push: Option<Vec3>) -> Ship {
-    let g = (1.0 + x.u.dot(x.u) / (C * C)).sqrt();
+    let g = (1.0 + x.u.dot(x.u) / (task.c * task.c)).sqrt();
     let r2 = x.r.dot(x.r);
     let mut d = Ship { r: x.u / g, u: x.r * (-MU_SUN / (r2 * r2.sqrt())), dv: 0.0, clock: 1.0 / g };
     if let Some(q) = push {
         let a = task.accel * (x.dv / task.exhaust).min(600.0).exp();
-        let along = q.dot(x.u) / C;
-        d.u = d.u + (q + x.u * (along / C)) * (a / (g * (1.0 + along * along).sqrt()));
+        let along = q.dot(x.u) / task.c;
+        d.u = d.u + (q + x.u * (along / task.c)) * (a / (g * (1.0 + along * along).sqrt()));
         d.dv = a / g;
     }
     d
@@ -109,7 +109,7 @@ impl Aim<'_> {
     fn halves(&self, z: &Unknowns) -> [(Ship, [(f64, Option<Vec3>); 2]); 2] {
         let (r, v) = self.sky.state(self.task.destination, self.from + (z[6] + z[7] + z[8]) * self.time);
         let (u, push) = if self.task.stops {
-            (v / (1.0 - v.dot(v) / (C * C)).sqrt(), direction(z, 3))
+            (v / (1.0 - v.dot(v) / (self.task.c * self.task.c)).sqrt(), direction(z, 3))
         } else {
             let u = Vec3 { x: z[3], y: z[4], z: z[5] } * self.speed;
             (u, u / u.norm())
@@ -208,7 +208,7 @@ const CLOSE: f64 = 1e-8;
 /// that took.
 fn refine(sky: &Sky, task: &Task, delay: f64, seed: &Seed, spiral: Option<(f64, Vec<Ship>)>, stop: &Stop) -> Option<Full> {
     let (r, v) = sky.state(task.origin, task.t0 + delay);
-    let leaving = Ship { r, u: v / (1.0 - v.dot(v) / (C * C)).sqrt(), dv: 0.0, clock: 0.0 };
+    let leaving = Ship { r, u: v / (1.0 - v.dot(v) / (task.c * task.c)).sqrt(), dv: 0.0, clock: 0.0 };
     let (before, early) = spiral.unwrap_or_default();
     let start = *early.last().unwrap_or(&leaving);
     let coast = (seed.tof - seed.b1 - seed.b2).max(FLIP * seed.tof);
@@ -217,14 +217,14 @@ fn refine(sky: &Sky, task: &Task, delay: f64, seed: &Seed, spiral: Option<(f64, 
     let length = (sky.place(task.destination, from + time) - start.r).norm();
     let used = (start.dv + seed.dv1 + seed.dv2) / task.budget;
     let mut aim = Aim {
-        sky, task, start, from, time, length, speed: (length / time).min(C),
+        sky, task, start, from, time, length, speed: (length / time).min(task.c),
         limited: seed.coast <= 1.05 * FLIP * seed.tof && used < 1.0 - 1e-3,
         grid: Default::default(),
     };
     let share = |t: f64| (t / time).max(SLIVER);
     let (d1, mut d2) = seed.pushes();
     if !task.stops {
-        d2 = seed.w2 / ((1.0 - seed.w2.dot(seed.w2) / (C * C)).sqrt() * aim.speed);
+        d2 = seed.w2 / ((1.0 - seed.w2.dot(seed.w2) / (task.c * task.c)).sqrt() * aim.speed);
     }
     let mut z = [d1.x, d1.y, d1.z, d2.x, d2.y, d2.z, share(seed.b1), share(coast), share(seed.b2), used];
     for round in 0.. {
@@ -365,7 +365,7 @@ fn spiral(sky: &Sky, task: &Task, window: f64, stop: &Stop) -> Option<Direct> {
         let rest = Task {
             t0: task.t0 + delay + time, accel: task.accel * (x.dv / task.exhaust).exp(), budget: task.budget - x.dv, ..*task
         };
-        let g = (1.0 + x.u.dot(x.u) / (C * C)).sqrt();
+        let g = (1.0 + x.u.dot(x.u) / (task.c * task.c)).sqrt();
         let Some(near) = Seed::free(sky, &rest, x.r, x.u / g) else { continue };
         let Some(full) = refine(sky, task, delay, &near, Some((time, path)), stop) else { continue };
         let arrival = |d: &Direct| d.full.as_ref().map_or(f64::INFINITY, |f| f.delay + f.tof);

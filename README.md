@@ -51,6 +51,23 @@ explains how.
 - A ship may burn close to a planet it passes, where a burn does the most good. It gets no such bonus at the planet
   it leaves until it has been to another, because leaving is counted from outside that planet's gravity.
 
+## Moons
+
+The planner and the drive race also take 21 moons: Earth's, both of Mars, and the larger ones of Jupiter, Saturn, Uranus, Neptune and
+Pluto. They need the Rattle backend or the web version.
+
+- **Around one planet**, such as Io to Callisto or Earth to the Moon, the map centers on the planet and the whole trip is solved
+  around it, with waiting, extra burns and flybys of its other moons. Only the planet pulls on the ship on the way. The Sun's pull is left out, and a moon's counts only for a flyby or an orbit around it.
+- **Between a planet and its moon**, the trip starts or ends in an orbit around the planet, at the altitude you set.
+- **To or from anywhere else**, such as Io to Earth, the trip includes the climb out of the planet's gravity from the moon's distance, or the slowing down
+  there. It takes it that the moon is at the best place on its orbit, and the map shows the moon at its planet.
+- Trips end matched to the moon's motion, outside its own gravity. **Count leaving and entering orbits** adds an orbit around the moon.
+- Moons are within about a degree of where they really are, from 1950 to 2135. Their orbits are ellipses that turn and swing,
+  fitted to published theories by `prototype/moons.py`.
+- Engines that are weak next to the planet's pull wind from one orbit to the other over many turns. Turning into the plane
+  of a tilted orbit is counted between moons, but not for a planet's own orbit.
+- The maps, launch windows and the grand tour don't have moons.
+
 ## To the stars
 
 The planner, the drive race and the travel-time map also offer places far beyond the planets. The travel-time map leaves

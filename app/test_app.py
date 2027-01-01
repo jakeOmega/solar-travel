@@ -293,6 +293,58 @@ def least(**kw):
     return sorted(solve(q), key=lambda t: t["dv_used_km_s"])
 
 
+def test_moons():
+    c = get("/api/catalog")
+    if "moons" not in c:
+        print("    this backend doesn't offer moons")
+        return
+    assert len(c["moons"]) == 21 and {m["planet"] for m in c["moons"]} <= {b["id"] for b in c["bodies"]}
+    # The Moon at the total eclipse of 2027-08-02, 10:07 UT: in front of the Sun
+    day = (10 + 7 / 60) / 24
+    sun = -body_at(get("/api/ephemeris?date=2027-08-02&days=1"), "earth", day)
+    moon = body_at(get("/api/ephemeris?date=2027-08-02&days=1&center=earth"), "moon", day)
+    assert np.degrees(np.arccos(sun @ moon / np.linalg.norm(sun) / np.linalg.norm(moon))) < 1.5
+    for m in c["moons"]:
+        ring = np.array(get("/api/orbits?date=2027-08-02&center=" + m["planet"])["orbits"][m["id"]]) * 1.495978707e8
+        assert 0.94 < np.linalg.norm(ring, axis=1).min() / m["from_planet_km"] <= 1.001, m["id"]
+
+    def check(q):
+        ts = solve(dict(Q, date="2027-01-01", accel_g=1, **q))
+        assert ts, q
+        for t in ts:
+            p = t["path"]
+            eph = get("/api/ephemeris?date=2027-01-01&days=%r&center=%s" % (t["arrive_day"] + 0.1, t["center"]))
+            for e in t["events"]:
+                if e["body"] in eph["bodies"]:
+                    i = np.argmin(abs(np.array(p["day"]) - e["day"]))
+                    at = body_at(eph, e["body"], e["day"])
+                    assert np.linalg.norm(p["pos"][i] - at) < 0.01 * np.linalg.norm(at), (q, e)
+            assert t["dv_used_km_s"] <= q["dv_km_s"] * (1 + 1e-6)
+        return ts
+
+    check(dict(origin="io", destination="callisto", dv_km_s=20))
+    check(dict(origin="titan", destination="rhea", dv_km_s=5))
+    for origin, destination in (("earth", "moon"), ("moon", "earth")):
+        t = check(dict(origin=origin, destination=destination, dv_km_s=5))[0]
+        assert t["center"] == "earth" and 1.5 < t["arrive_day"] < 2.6, t["arrive_day"]
+        # in or out of an orbit 302 km up
+        assert abs(np.linalg.norm(t["path"]["pos"][0 if origin == "earth" else -1]) * 1.495978707e8 - 6680) < 20
+    # by hand, with circular orbits: 3.55 km/s from Io to Europa, 3.9 from low orbit to the Moon's motion
+    for origin, destination, dv in (("io", "europa", 3.55), ("earth", "moon", 3.9)):
+        got = least(origin=origin, destination=destination, accel_g=1, within_days=c["limits"]["any_days"], flybys=False)[0]
+        assert abs(got["dv_used_km_s"] - dv) < 0.05, (origin, got["dv_used_km_s"])
+    # Elsewhere a trip starts on the moon's orbit, which helps a big burn: Io already has 17.3 km/s of the 24.5 to get away
+    near, far = (solve(dict(Q, origin=o, destination="earth", dv_km_s=60))[0] for o in ("io", "jupiter"))
+    assert near["arrive_day"] < far["arrive_day"] and near["events"][0]["body"] == "io" and "center" not in near
+    for bad in (dict(origin="io", destination="io"), dict(origin="io", destination="vulcan")):
+        try:
+            solve(dict(Q, **bad))
+        except urllib.error.HTTPError as e:
+            assert e.code == 400
+        else:
+            raise AssertionError(bad)
+
+
 def test_least_dv():
     if "within_days" not in get("/api/catalog")["limits"]:
         print("    this backend doesn't look for the least delta-v")
@@ -455,7 +507,7 @@ def test_start_day():
 
 
 def test_bad_requests():
-    for bad in (dict(Q, origin="moon"), dict(Q, destination="earth"), dict(Q, date="2026-02-30"),
+    for bad in (dict(Q, origin="vulcan"), dict(Q, destination="earth"), dict(Q, date="2026-02-30"),
                 dict(Q, dv_km_s="fast"), dict(Q, accel_g=0), dict(Q, dv_km_s=1.1e6), dict(Q, accel_g=1.1e5), dict(Q, may_wait="no"), [],
                 *([dict(Q, stop="no")] if get("/api/catalog").get("no_stop") else []),
                 dict(Q, start_day=-1), dict(Q, start_day="1"), dict(Q, date="2130-12-31", start_day=1.5), dict(Q, date="1800-01-01"),

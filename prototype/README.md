@@ -44,6 +44,12 @@ weakens it step by step. That takes from half a minute to several minutes.
 
 They are too light to help as flybys, so the search never uses them that way.
 
+## Moons
+
+`moons.py` fits the orbits in `backend/src/moons.rs`. The Python solver doesn't have moons. The fit follows the theories that Stellarium carries
+(ELP 82B, MarsSat, L1.2, TASS 1.7 and GUST86) and the IAU's formulas for Triton and Charon, to 1.3 degrees at worst from 1950 to
+2135 and mostly to 0.3. The Moon is the least exact, at about 0.5 degrees on average.
+
 ## Known limits
 
 - Trips start and end at rest relative to the body, outside its gravity well. `assist.py`

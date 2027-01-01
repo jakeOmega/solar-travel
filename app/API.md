@@ -42,10 +42,16 @@ no orbit or ephemeris. The Rattle backend has it and the Python one doesn't.
 J2000. `group` is `beyond` (the gravity lens focus) or `star`. `/api/trips` takes them at either end. They move in straight
 lines and have no orbits, so `/api/orbits` leaves them out. The Rattle backend has them and the Python one doesn't.
 
+`moons` is optional as well, in the same form plus `planet`, the id of the body it circles, `from_planet_km`, its mean distance from that, and
+`planet_orbit_km`, the highest orbit around the planet that a trip to or from that moon may use. They are not in `bodies`. `limits.near.dv_km_s` is the range of budgets for trips around
+one planet. The Rattle backend has them and the Python one doesn't.
+
 ## GET /api/orbits?date=2026-12-24
 
 `{"orbits": {"mercury": [[x, y, z], ...]}}`. A closed outline of each body's orbit on that date,
 for drawing. The osculating ellipse is enough.
+
+With `&center=jupiter`, a planet with moons, it has the orbits of those moons in place of the bodies, around that planet. Axes stay those of the ecliptic.
 
 ## GET /api/ephemeris?date=2026-12-24&days=400
 
@@ -60,6 +66,9 @@ is longer than that, except to or from a star, where it can take up to 100,000 y
 A backend with `distant` places adds `"distant": {"sirius": {"pos": [x, y, z], "vel": [x, y, z]}}`, with positions on day 0.
 It also takes `from`: the samples then start that many days after the date, and days count from there. After 2470 the
 planets go on along the ellipses they were on, so their places slowly become guesses.
+
+With `center` it has the planet's moons around it, as above. `days` may be up to 1,666 turns of the inmost
+moon, which is 530 days at Mars and 45,000 at Earth.
 
 ## POST /api/trips
 
@@ -95,6 +104,13 @@ body's motion far outside its gravity. `origin_orbit_km` and `destination_orbit_
 leaving one orbit and entering the other. A ship may drop low first and burn there. Its path starts when it leaves the
 orbit and ends when it is in the other, with the body's own positions for the time it is still close to it. This has no
 effect at the Sun, stars and the lens focus. The Rattle backend has it and the Python one doesn't.
+
+Moons work at either end. If both ends belong to one planet, that is two of its moons or one and the planet itself, the trip stays around it.
+Each trip then has `center`, the planet's id, and positions, speeds, `sun_min_au` and `sun_turns` are around that planet. Only it pulls
+on the ship, and `via` holds moons. A planet at one end means a circular orbit around it, at its `_orbit_km` even without `low_orbits`, in the plane
+of the moon's orbit and anywhere along it. With `low_orbits` the moons have orbits too. Otherwise a moon stands for its planet, with
+the climb from the moon's distance, or the way down to it, in the first or last event. Where the moon is on its orbit is then left open, and the path ends at the
+planet. With `stop` false the speed at such a moon takes it that the ship crosses its orbit at a right angle.
 
 `stop` (default true) set to false lets the ship arrive at any speed, for an impact or a flyby probe. It starts matched to
 its origin, or in orbit there, as usual. Nothing is spent at the end, so the `arrive` event has a `dv_km_s` of 0, and
@@ -146,6 +162,7 @@ The launch window chart (`launch.html`) sends up to 4,800 of these with `may_wai
 | `model` | `full-thrust` (continuous thrust; relativity, except where a weak engine needs any number of burns), `impulsive` (instant burns), `estimate` (fast model only) |
 | `limited_by` | `budget` or `acceleration` (for a `ship`, thrust) |
 | `depart_day`, `arrive_day` | Days after the requested date |
+| `center` | The planet that the trip stays around. Missing for trips around the Sun |
 | `ship_days` | Trip length on the ship's clock |
 | `dv_used_km_s`, `peak_speed_km_s` | Peak speed is relative to the Sun |
 | `arrive_speed_km_s` | Only with `stop` false: speed relative to the destination on arrival, before its gravity adds to it |

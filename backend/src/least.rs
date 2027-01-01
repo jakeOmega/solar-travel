@@ -8,6 +8,7 @@ use crate::bodies::*;
 use crate::flybys::{sweep, Way};
 use crate::lambert::{lambert, min_sun_distance, POLE};
 use crate::plan::{synodic, Found};
+use crate::moor::Berth;
 use crate::polish::{cheapen, settle};
 use crate::stop::Stop;
 use crate::thrust::{burn_up, solve, Direct, Effort, Task};
@@ -110,7 +111,7 @@ fn at_once(on: &Search, ways: &[(usize, usize)], limit: f64) -> Option<(f64, Pla
     let &(origin, target) = ways.first()?;
     let top = limit.min(PATIENCE * half_ellipse(on.sky.place(origin, start).norm(), on.sky.place(target, start).norm()));
     // short trips change fastest with their length, and the target goes around many times in a long one
-    let turn = if target > SUN { f64::INFINITY } else { year_at(facts(target).axis * AU) };
+    let turn = if target > SUN { f64::INFINITY } else { year_at(on.sky.facts(target).axis * AU) };
     let quick = geomspace(1e-3 * top, top, 300);
     let steady = linspace(0.0, top, (60.0 * top / turn).clamp(300.0, 60000.0) as usize);
     let mut lengths: Vec<f64> = quick.into_iter().chain(steady).filter(|&t| t > 0.0).collect();
@@ -248,7 +249,7 @@ fn flybys(on: &Search, ends: (usize, usize), limit: f64, most: f64) -> Option<(f
     // On the way in they come last, so then it looks at the way out in a sky that runs backward.
     let sum = 2.0 * on.earliest + horizon;
     let back = on.sky.reversed(sum);
-    let outward = facts(ends.0).axis <= facts(ends.1).axis;
+    let outward = on.sky.facts(ends.0).axis <= on.sky.facts(ends.1).axis;
     let mut ways: Vec<Way> = Vec::new();
     // The work grows fast with the delta-v allowed, so start low.
     for share in [0.4, 0.65, 1.0] {
@@ -293,7 +294,7 @@ fn flybys(on: &Search, ends: (usize, usize), limit: f64, most: f64) -> Option<(f
 /// late.  So no burn at a flyby may be over `trim`, no leg goes once around the Sun or back to the planet it left, and there are no burns
 /// away from planets.  The trip may take `patience` times as long as half an ellipse.
 fn flybys_at_once(on: &Search, ends: (usize, usize), limit: f64, most: f64, patience: f64, trim: f64) -> Option<(f64, Vec<usize>, Plan)> {
-    let size = |body: usize| facts(body).axis * AU;
+    let size = |body: usize| on.sky.facts(body).axis * AU;
     let horizon = limit.min(patience * half_ellipse(size(ends.0), size(ends.1)));
     let on = &Search { trim, ..*on };
     let allowed = trim;
@@ -346,7 +347,7 @@ fn flybys_at_once(on: &Search, ends: (usize, usize), limit: f64, most: f64, pati
 fn with_thrust(sky: &Sky, task: &Task, limit: f64, guess: f64, may_wait: bool, stop: &Stop) -> Option<Direct> {
     let mut best: Option<Direct> = None;
     // on the way to a star only the planet's own motion matters
-    let window = if task.interstellar() { (1.1 * synodic(task.origin, task.destination)).min(0.5 * limit) } else { 0.5 * limit };
+    let window = if task.interstellar() { (1.1 * synodic(sky, task.origin, task.destination)).min(0.5 * limit) } else { 0.5 * limit };
     let mut fits = |budget: f64| {
         let one = Task { budget, ..*task };
         for wait in [None, Some(window)].into_iter().take(if may_wait { 2 } else { 1 }) {
@@ -376,7 +377,7 @@ fn with_thrust(sky: &Sky, task: &Task, limit: f64, guess: f64, may_wait: bool, s
             high *= grow;
             grow = (grow * grow).min(1.5);
             // past some point the acceleration, not the budget, decides
-            if low > C.min(30.0 * guess) || stop.asked() {
+            if low > task.c.min(30.0 * guess) || stop.asked() {
                 return None;
             }
             if fits(high) {
@@ -402,7 +403,7 @@ fn thrust_cost(on: &Search, task: &Task, direct: &Direct) -> f64 {
 /// Reports trips that arrive within `limit` of the task's date, each cheaper than the last.  The task's budget is ignored.
 /// Unless it `may_wait`, the ship leaves at once: see `at_once` and `flybys_at_once`, which `patience` and `trim` are for.
 /// Each comes with the task it solves, which names a place on the Sun's orbit instead of SUN.
-pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool, patience: f64, trim: f64, orbits: Option<[(usize, f64); 2]>, stop: &Stop, report: &mut dyn FnMut(&Task, Found)) {
+pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool, patience: f64, trim: f64, orbits: Option<[Berth; 2]>, stop: &Stop, report: &mut dyn FnMut(&Task, Found)) {
     let on = Search { sky, stop, budget: 0.0, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits, trim: f64::INFINITY, moorings: None, passes: task.passes() };
     let sun = task.origin == SUN || task.destination == SUN;
     let at = |spot: usize| {
@@ -413,13 +414,13 @@ pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool
             one.destination = sun_spot(task.origin, spot);
         }
         // rounding must not put the orbit itself out of bounds
-        one.sun_min = if sun { task.sun_min.min(0.99 * SUN_ORBIT) } else { task.sun_min };
+        one.sun_min = if sun { task.sun_min.min(0.99 * sky.near) } else { task.sun_min };
         one
     };
     // Speeding up, and slowing down again unless the ship only passes, for a straight line that takes the whole time
     let straight = |one: &Task| {
         let apart = (sky.place(one.destination, one.t0) - sky.place(one.origin, one.t0)).norm();
-        (if task.stops { 2.0 } else { 1.0 }) * C * (apart / limit / C).min(0.999).atanh()
+        (if task.stops { 2.0 } else { 1.0 }) * task.c * (apart / limit / task.c).min(0.999).atanh()
     };
     if task.interstellar() {
         let tries = if sun { 12 } else { 1 };
@@ -466,10 +467,10 @@ pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool
         return;
     }
     // A ship in a hurry flies nearly straight, past the Sun on either side.  Instant burns only look at one.
-    let size = |body: usize| if body > SUN { SUN_ORBIT * AU } else { sky.place(body, task.t0).norm() };
+    let size = |body: usize| if body > SUN { sky.near * AU } else { sky.place(body, task.t0).norm() };
     let hurry = limit < 0.6 * half_ellipse(size(one.origin), size(one.destination));
     let slow = found.as_ref().is_none_or(|(cost, plan)| {
-        burn_up(cost / C, task.accel, task.exhaust).0 > SLOW * (plan.arrive() - plan.dates[0])
+        burn_up(cost / task.c, task.accel, task.exhaust, task.c).0 > SLOW * (plan.arrive() - plan.dates[0])
     });
     if hurry || slow {
         let guess = found.as_ref().map_or(f64::INFINITY, |f| f.0).min(straight(&one) + 1e4);

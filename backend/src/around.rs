@@ -10,7 +10,7 @@
 //!
 //! A ship that doesn't stop has no last burn.  Its phase keeps next to no length, and q ends at 0 instead of the speed
 //! matching.
-use crate::bodies::{C, MU_SUN};
+use crate::bodies::MU_SUN;
 use crate::lambert::{lambert, POLE};
 use crate::thrust::{burn_down, burn_up, coast_grid, costates, largest, Answer, Flight, Full, Phase, Shooting, FLIP, NOTHING};
 use crate::vector::{solve_linear, vec3, Vec3};
@@ -487,13 +487,13 @@ impl Shooting<'_> {
                 let (w1, x1) = lambert(r1, place, arcs[0], MU_SUN, backward)?;
                 let (x2, w2) = lambert(place, r2, arcs[1], MU_SUN, backward)?;
                 let kicks = [w1 - v1, x2 - x1, if task.stops { v2 - w2 } else { Vec3::ZERO }];
-                if kicks.iter().any(|k| !(k.norm() < 0.99 * C)) {
+                if kicks.iter().any(|k| !(k.norm() < 0.99 * task.c)) {
                     return None;
                 }
-                let dv = kicks.map(|k| C * (k.norm() / C).atanh());
+                let dv = kicks.map(|k| task.c * (k.norm() / task.c).atanh());
                 let lighter = |used: f64| task.accel * (used / task.exhaust).min(60.0).exp();
-                let (b1, d1) = burn_up(dv[0] / C, task.accel, task.exhaust);
-                let (b2, d2) = burn_down(dv[2] / C, lighter(dv[0] + dv[1]), task.exhaust);
+                let (b1, d1) = burn_up(dv[0] / task.c, task.accel, task.exhaust, task.c);
+                let (b2, d2) = burn_down(dv[2] / task.c, lighter(dv[0] + dv[1]), task.exhaust, task.c);
                 lag1 = b1 - d1 / kicks[0].norm().max(1e-9);
                 lag2 = b2 - d2 / kicks[2].norm().max(1e-9);
                 let burns = [b1, dv[1] / lighter(dv[0]), b2];
@@ -572,7 +572,7 @@ impl Shooting<'_> {
         // W = m = 1 at every burn
         let toward = kicks.map(|k| k / k.norm().max(1e-9));
         let coast = |r: Vec3, w: Vec3| {
-            let gamma = 1.0 / (1.0 - w.dot(w) / (C * C)).sqrt();
+            let gamma = 1.0 / (1.0 - w.dot(w) / (task.c * task.c)).sqrt();
             (Flight::coasting(r / self.length, w * (gamma / self.speed)), gamma)
         };
         let ((x, g1), (y, g2)) = (coast(r1, w[0]), coast(place, w[1]));

@@ -14,8 +14,8 @@ pub enum Found {
 }
 
 /// Time between repeats of the two bodies' relative position, s.
-pub fn synodic(a: usize, b: usize) -> f64 {
-    let rate = (facts(a).axis.powf(-1.5) - facts(b).axis.powf(-1.5)).abs();
+pub fn synodic(sky: &Sky, a: usize, b: usize) -> f64 {
+    let rate = (sky.facts(a).axis.powf(-1.5) - sky.facts(b).axis.powf(-1.5)).abs();
     YEAR / rate.max(1e-3)
 }
 
@@ -44,10 +44,10 @@ pub fn plan(
 /// The direct trip, on the date or on the best one after it.
 fn direct(sky: &Sky, task: &Task, wait: bool, stop: &Stop) -> Option<Direct> {
     let Task { origin, destination, accel, exhaust, budget, sun_min, .. } = *task;
-    let burning = burn_up(budget / C, accel, exhaust).0; // time to spend the whole budget
+    let burning = burn_up(budget / task.c, accel, exhaust, task.c).0; // time to spend the whole budget
     // about how long good departure dates take to come round again: 2 years or less between inner
     // planets, but up to decades between two asteroids
-    let again = synodic(origin, destination).min(15.0 * YEAR);
+    let again = synodic(sky, origin, destination).min(15.0 * YEAR);
     let mut found = None;
     if wait {
         // The date search further down treats burns as instant.  When they take a real share of the
@@ -98,9 +98,9 @@ fn others(
     let moorings = moorings.as_ref();
     // time to get out of the orbit first
     let t0 = task.t0 + moorings.map_or(0.0, |m| m.longest_start());
-    let axis = |b: usize| facts(b).axis;
-    let burning = burn_up(budget / C, accel, exhaust).0;
-    let again = synodic(origin, destination).min(15.0 * YEAR);
+    let axis = |b: usize| sky.facts(b).axis;
+    let burning = burn_up(budget / task.c, accel, exhaust, task.c).0;
+    let again = synodic(sky, origin, destination).min(15.0 * YEAR);
     // an economical trip to the edge of the system takes far longer than 15 years
     let size = 0.5 * (sky.place(origin, t0).norm() + sky.place(destination, t0).norm()) / AU;
     let mut horizon = (15.0 * YEAR).max(1.3 * 0.5 * size.powf(1.5) * YEAR).min(task.longest()).min(1.02 * latest);

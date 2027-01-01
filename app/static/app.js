@@ -1,14 +1,14 @@
 import { findLowest, safeArrival } from "./arrive.js";
-import { GROUPS_OF_PLACES, abilities, add, distance, duration, getJSON, lines, list, num, placesOf, skyFor } from "./common.js";
+import { AU_KM, abilities, add, budgetsFor, capital, centerOf, distance, duration, getJSON, kilometers, lines, list, moonsOf, namesOf, num, offerPlaces, orbitsFor, skyFor } from "./common.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
-import { SkyMap, bodyAt, locate } from "./map.js";
-import { OnboardPanel } from "./onboard.js";
+import { SkyMap, around, bodyAt, locate } from "./map.js";
+import { OnboardPanel, fromSun } from "./onboard.js";
 import { momentsOf, player } from "./playback.js";
 import { Orbits, arrivalSpeed, orbitParams, passes } from "./orbits.js";
 import { fitSlider } from "./sliders.js";
 
 const $ = id => document.getElementById(id);
-const DAY_MS = 86400000, C_KM_S = 299792.458, AU_KM = 149597870.7;
+const DAY_MS = 86400000, C_KM_S = 299792.458;
 const map = new SkyMap($("map")), crew = new OnboardPanel($("onboard"));
 let catalog, orbiting, names, major, orbits, eph;
 let query, trips = [], shown = null, picked = false, day = 0, request = null;
@@ -27,10 +27,12 @@ const short = t => {
   const days = t.arrive_day - t.depart_day;
   return days < 0.1 ? "seconds" : days < 30;
 };
+/** What the trip goes around */
+const hub = t => t?.center ? names[t.center] : "the Sun";
 function how(t) {
   if (t.kind === "flyby") return `Flyby of ${list(t.via.map(b => names[b]))}`;
   if (t.kind === "midcourse") return "Extra burn on the way";
-  const round = t.sun_turns >= 1 ? `, circling the Sun ${num(t.sun_turns, 2)} times` : "";
+  const round = t.sun_turns >= 1 ? `, circling ${hub(t)} ${num(t.sun_turns, 2)} times` : "";
   if (t.kind === "window") return (t.depart_day < 1 ? "Direct" : "Wait, then go direct") + round;
   return "Direct, leaving on the date" + round;
 }
@@ -61,6 +63,15 @@ const exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 });
 
 const isDistant = id => !!catalog.distant?.some(b => b.id === id);
 
+const moon = id => moonsOf(catalog).find(m => m.id === id);
+/** The planet that a trip with these ends stays with, if it does */
+const center = q => centerOf(catalog, q.origin, q.destination);
+const budgets = (q = { origin: $("origin").value, destination: $("destination").value }) => budgetsFor(catalog, q.origin, q.destination);
+function fitBudget() {
+  fitSlider($("dv-slide"), budgets());
+  if (typed("dv") > 0) $("dv-slide").value = Math.log10(typed("dv"));
+}
+
 const budget = q => q.ship ? abilities(q.ship).dv : q.dv_km_s;
 
 /** The request with one input set to x. */
@@ -69,9 +80,9 @@ const withValue = (q, goal, x) => goal === "ratio" ? { ...q, ship: { ...q.ship, 
 
 /** The values of the input being looked for that the planner accepts. */
 function searchRange(q, goal) {
-  if (goal !== "ratio") return catalog.limits[NUMBERS[goal][0]];
+  if (goal !== "ratio") return goal === "dv" ? budgets(q) : catalog.limits[NUMBERS[goal][0]];
   const { ve, end } = abilities(q.ship), { propellant_ratio: [lo, hi], start_g: [weak, strong] } = catalog.limits.ship;
-  const [slow, fast] = catalog.limits.dv_km_s;
+  const [slow, fast] = budgets(q);
   return [Math.max(lo, 1.001 * Math.expm1(slow / ve), 1.001 * (end / strong - 1)),
     Math.min(hi, 0.999 * Math.expm1(fast / ve), 0.999 * (end / weak - 1))];
 }
@@ -96,11 +107,11 @@ function readForm() {
     origin: $("origin").value, destination: $("destination").value, date: $("date").value,
     may_wait: $("may-wait").checked,
   };
-  const ship = byShip(), { out, problem } = ship ? readBoxes(SHIP, catalog.limits.ship) : readBoxes(NUMBERS, catalog.limits);
+  const ship = byShip(), { out, problem } = ship ? readBoxes(SHIP, catalog.limits.ship) : readBoxes(NUMBERS, { ...catalog.limits, dv_km_s: budgets() });
   if (problem) return { problem };
   const goal = $("goal").value;
   if (ship && !goal) {
-    const can = abilities(out), [slow, fast] = catalog.limits.dv_km_s, [weak, strong] = catalog.limits.ship.start_g;
+    const can = abilities(out), [slow, fast] = budgets(), [weak, strong] = catalog.limits.ship.start_g;
     if (can.dv < slow || can.dv > fast) return { problem: `This ship has ${num(can.dv)} km/s of delta-v. The planner covers ${num(slow)} to ${num(fast)}.` };
     if (can.start < weak) return { problem: `This ship starts at only ${num(can.start, 2)} g, too weak for the planner. Give it more thrust, less payload or less propellant.` };
     if (can.start > strong) return { problem: `This ship starts at ${num(can.start)} g. The planner stops at ${num(strong)}.` };
@@ -134,6 +145,7 @@ function fillForm({ q, ship, count, drive, mode, goal, arriveBy }) {
   $("drive").value = drive;
   $("mode").value = mode;
   $("arrive-by").value = arriveBy;
+  fitBudget();
   showGoals(goal);
   showShip();
 }
@@ -180,6 +192,7 @@ function pickDrive() {
 
 let timer;
 function changed(delay = 0) {
+  fitBudget();
   clearTimeout(timer);
   timer = setTimeout(() => {
     const { q, problem } = readForm();
@@ -224,8 +237,8 @@ async function search(q) {
       showShip(true);
       return solve({ ...withValue(q, q.goal, found.lowest), found: { ...found, tried } });
     }
-    const [rings, sky] = await Promise.all([getJSON(`/api/orbits?date=${q.date}`, signal), getJSON(`/api/ephemeris?date=${q.date}&days=1`, signal)]);
-    orbits = rings.orbits; eph = sky; eph.days = 1;
+    const [rings, sky] = await Promise.all([orbitsFor(catalog, q.date, [q.origin, q.destination], signal, center(q)), skyFor(catalog, q.date, [1], signal, center(q))]);
+    orbits = rings; eph = sky; eph.days = 1;
     query = { ...q, found }; trips = []; picked = false;
     $("results").classList.remove("stale");
     show(null);
@@ -264,7 +277,8 @@ async function solve(q) {
   $("to-race").href = "race.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, may_wait, ...ends });
   $("to-launch").href = "launch.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, ...(accel_g && { accel_g }), ...ends });
   $("to-reach").href = "reach.html" + location.hash;
-  $("to-launch").hidden = [q.origin, q.destination].some(id => isDistant(id) || id === "sun");     // that chart knows only the Solar System
+  $("to-launch").hidden = [q.origin, q.destination].some(id => isDistant(id) || id === "sun" || moon(id));     // that chart knows only what circles the Sun
+  $("to-reach").hidden = !!moon(q.origin);
   $("results").classList.add("stale");
   let first = true, searching = q.ship && abilities(q.ship).start < 0.01 ? "Solving. Weak engines can take a few minutes…" : "Solving…";
   const clock = setInterval(() => {
@@ -279,13 +293,13 @@ async function solve(q) {
     stop();
   };
   try {
-    const rings = (await getJSON(`/api/orbits?date=${q.date}`, signal)).orbits;
+    const rings = await orbitsFor(catalog, q.date, [q.origin, q.destination], signal, center(q));
     const r = await fetch("/api/trips", { method: "POST", body: requestBody(q), signal });
     if (!r.ok) throw new Error((await r.json()).error);
     for await (const msg of lines(r.body)) {
       if (msg.error) throw new Error(msg.error);
       const days = Math.max(1, msg.trip?.arrive_day ?? 1);
-      const sky = first || days > eph.days ? await skyFor(q.date, [...trips.map(t => t.arrive_day), days], signal) : eph;
+      const sky = first || days > eph.days ? await skyFor(catalog, q.date, [...trips.map(t => t.arrive_day), days], signal, center(q)) : eph;
       if (first) await reset();
       orbits = rings; eph = sky; eph.days = Math.max(days, eph.days ?? 0);
       $("results").classList.remove("stale");
@@ -334,8 +348,10 @@ function show(trip) {
   shown = trip;
   day = trip ? trip.depart_day : 0;
   stop();
-  map.scene = { orbits, eph, trip, day, names, major, origin: query.origin, destination: query.destination };
-  crew.load(trip, eph, query.origin, query.destination);
+  const close = around(catalog, eph, orbits);
+  map.scene = { orbits, eph, trip, day, names, major, origin: query.origin, destination: query.destination, ...close };
+  crew.load(trip && close ? fromSun(trip, eph.home) : trip, eph.home ?? eph, query.origin, query.destination);
+  $("speed-title").textContent = `Speed relative to ${close?.center.name ?? "the Sun"}, km/s`;
   map.fit();
   $("timebox").hidden = !trip;
   $("pull-back").hidden = !trip || !isDistant(query.origin) && !isDistant(query.destination);
@@ -348,7 +364,7 @@ function show(trip) {
 
 function results() {
   for (const id of ["answer", "scale", "others", "log", "notes"]) $(id).replaceChildren();
-  const t = shown, route = `${names[query.origin]} to ${names[query.destination]}`;
+  const t = shown, route = capital(`${names[query.origin]} to ${names[query.destination]}`);
   const goal = GOALS[query.goal], by = goal && date(query.arrive_by);
   if (!t && goal) {
     const { soonest } = query.found, [, hi] = searchRange(query, query.goal);
@@ -367,6 +383,8 @@ function results() {
     const stars = [query.origin, query.destination].filter(id => isDistant(id) && id !== "lens-focus");
     for (const id of stars) if (id === query.origin || !passes(query)) note(`${names[id]} moves at ${num(Math.hypot(...eph.distant[id].vel) * AU_KM / 86400)} km/s past the Sun. A ship has to match that ${id === query.destination ? "to stay there" : "when it leaves"}, so most of a small budget goes on that alone.`);
     if (stars.length) return note("Trips of over 100,000 years are not looked for.");
+    if (center(query)) return note(query.ship || query.accel_g < 0.05 ? "Engines that are weak next to the planet's pull wind their way between orbits, which takes more delta-v than a strong engine needs."
+      : `Searches look ahead for about 15 turns of ${names[center(query)]}'s inmost moon. They cover direct trips, one extra burn and flybys of other moons.`);
     note("Searches look 15 years ahead, or longer for distant bodies. They cover direct trips, one extra burn and up to two flybys.");
     return;
   }
@@ -422,16 +440,18 @@ function results() {
     b.onclick = () => { stop(); setDay(e.day); };
   }
 
+  const others = t.center ? "moons" : "planets";
   const burning = t.events.reduce((s, e) => s + e.burn_days, 0) / (t.arrive_day - t.depart_day);
   if (goal) note(query.found.atFloor ? "This is the lowest value the planner tries. Less might do."
     : "Slow trips are not always solved to the best answer, so a slightly lower value may exist.");
-  if (t.inside_sun_limit) note(`This path passes ${num(t.sun_min_au, 2)} AU from the Sun, inside the ${catalog.sun_min_au} AU limit. The solver could not bend it further out.`, true);
+  if (t.inside_sun_limit && t.center) note(`This path passes too close to ${hub(t)}. The solver could not bend it further out.`, true);
+  else if (t.inside_sun_limit) note(`This path passes ${num(t.sun_min_au, 2)} AU from the Sun, inside the ${catalog.sun_min_au} AU limit. The solver could not bend it further out.`, true);
   if (t.model === "estimate") note("The precise solve failed here. This is the fast model's estimate, and the path shown is approximate.", true);
   if (t.model === "impulsive" && burning > 0.02) note(`Burns take ${num(100 * burning, 2)}% of this trip, but this search treats them as instant. The real trip would be slower${goal ? ", and the search allows for that" : ""}.`, true);
-  if (query.goal === LEAST) note((query.within_days ? `The ship has to arrive within ${num(query.within_days / 365.25)} years of the date.` : "The search looks 300 years ahead, or 100,000 for stars.")
-    + ` The ship may wait${query.flybys === false ? ", but not fly by planets." : " and fly by planets."}`);
-  if (query.goal === LEAST_NOW) note("The ship leaves on the date itself and goes less than once around the Sun between stops. Otherwise it could loiter until the planets line up."
-    + (query.flybys === false ? " It may not fly by planets." : ` It may fly by planets if the trip takes at most ${num(query.flyby_patience ?? 2)} times as long as a simple one`
+  if (query.goal === LEAST) note((t.center ? `The search looks ahead for up to 300 turns of ${hub(t)}'s inmost moon.` : query.within_days ? `The ship has to arrive within ${num(query.within_days / 365.25)} years of the date.` : "The search looks 300 years ahead, or 100,000 for stars.")
+    + ` The ship may wait${query.flybys === false ? `, but not fly by ${others}.` : ` and fly by ${others}.`}`);
+  if (query.goal === LEAST_NOW) note(`The ship leaves on the date itself and goes less than once around ${hub(t)} between stops. Otherwise it could loiter until the ${others} line up.`
+    + (query.flybys === false ? ` It may not fly by ${others}.` : ` It may fly by ${others} if the trip takes at most ${num(query.flyby_patience ?? 2)} times as long as a simple one`
       + `${query.flyby_burn_km_s >= 1000 ? "" : `, with burns of ${num(query.flyby_burn_km_s ?? 1)} km/s at most there`}.`)
     + (query.within_days ? ` It has to arrive within ${num(query.within_days / 365.25)} years.` : ""));
   if (t.limited_by === "acceleration" && !goal && !least(query)) note(query.ship ? "Thrust is the limit here, and the unused propellant is dead weight. Carrying less would make this trip faster."
@@ -449,6 +469,12 @@ function results() {
     note("Trips to and from stars are direct, without flybys. Speeds, distances and dates are as seen from the Sun.");
   }
   if (ends.some(id => isDistant(id) && id !== "lens-focus") && !map.tilted) note("The map looks straight down on the planets' orbits, so places far above or below look nearer than they are. Labels give the real distance.");
+  const away = t.center ? [] : ends.map(moon).filter(Boolean);
+  for (const m of away) {
+    const first = m.id === query.origin, planet = names[m.planet];
+    note(`${first ? "Leaving" : "Reaching"} ${names[m.id]} includes ${first ? "the climb out of" : "slowing down in"} ${planet}'s gravity${first || !passes(query) ? "" : ", or here speeding up in it"}, from ${num(m.from_planet_km)} km out. Where the moon is on its orbit that day isn't counted, and the map shows it at ${planet}.`);
+  }
+  if (t.center) note(`Dates and distances are around ${hub(t)}, with the pull of ${hub(t)} only. The Sun's pull is left out, and a moon's counts only for flybys of it and orbits around it. Moons are within about a degree of where they really are.`);
   for (const [text, warn] of orbiting.notes(query, ends)) note(text, warn);
 }
 
@@ -565,7 +591,7 @@ function setDay(d) {
     const p = t.path, [i, f] = locate(p.day, d);
     const v = p.speed_km_s[i] + f * (p.speed_km_s[i + 1] - p.speed_km_s[i]);
     const on = p.thrust[i] && t.model !== "impulsive";
-    add(box, "span", `${num(v)} km/s, ${distance(r)} from the Sun${on ? ", engine on" : ""}`);
+    add(box, "span", `${num(v)} km/s, ${t.center ? `${kilometers(r)} from ${hub(t)}'s center` : `${distance(r)} from the Sun`}${on ? ", engine on" : ""}`);
   }
 }
 
@@ -675,14 +701,8 @@ function fromAddress() {
 if (window.frameElement?.id === "route-page") document.body.classList.add("inset");
 try {
   catalog = await getJSON("/api/catalog");
-  const places = [...(catalog.sun_orbit_au ? [{ id: "sun", name: "Sun", group: "sun" }] : []), ...placesOf(catalog)];
-  names = Object.fromEntries(places.map(b => [b.id, b.name]));
-  for (const id of ["origin", "destination"]) for (const [g, label] of Object.entries({ sun: "Sun", ...GROUPS_OF_PLACES })) {
-    if (!places.some(b => b.group === g)) continue;
-    const box = add($(id), "optgroup");
-    box.label = label;
-    for (const b of places) if (b.group === g) box.append(new Option(b.name, b.id));
-  }
+  names = namesOf(catalog);
+  for (const id of ["origin", "destination"]) offerPlaces($(id), catalog, catalog.sun_orbit_au);
   major = new Set(catalog.bodies.filter(b => b.major).map(b => b.id));
   [$("date").min, $("date").max] = catalog.limits.date;
   for (const [g, label] of Object.entries(GROUPS)) {
