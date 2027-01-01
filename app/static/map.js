@@ -1,7 +1,9 @@
 // Canvas map: orbits, bodies at a moment, and the selected trip. Positions are ecliptic AU.
 import { AU_KM, LIGHT_YEAR, distance, num } from "./common.js";
+import { MoonSky } from "./moons.js";
 
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const MOONS_FROM = 14;                           // px from its planet at which a moon appears
 const TILT = 62 * Math.PI / 180;
 
 /** The samples that hold a day, or the last ones before it, and the day counted from their start. */
@@ -47,6 +49,7 @@ export class SkyMap {
     this.tilted = false;
     this.touched = false;      // the person has moved the view since the last fit
     this.scene = null;
+    this.moons = null;         // a MoonSky, on pages whose map can show moons
     new ResizeObserver(() => { if (this.touched) this.draw(); else this.fit(); }).observe(canvas);
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.draw());
     this.listen();
@@ -107,7 +110,7 @@ export class SkyMap {
 
   zoom(factor, cx = this.w / 2, cy = this.h / 2) {
     cancelAnimationFrame(this.pulling);
-    const v = this.view, close = this.scene?.center, least = close ? 1e3 : this.distant(this.scene).length ? 1e-4 : 2, scale = Math.min(close ? 1e9 : 1e6, Math.max(least, v.scale * factor));
+    const v = this.view, close = this.scene?.center, least = close ? 1e3 : this.distant(this.scene).length ? 1e-4 : 2, scale = Math.min(close ? 1e9 : this.moons ? 3e7 : 1e6, Math.max(least, v.scale * factor));
     const ax = (cx - this.w / 2), ay = -(cy - this.h / 2);
     v.x += ax / v.scale - ax / scale;
     v.y += ay / v.scale - ay / scale;
@@ -116,12 +119,80 @@ export class SkyMap {
     this.draw();
   }
 
+  /** Lets the map show moons, if the backend has any, for scenes whose days count from this date. */
+  showMoons(catalog, date) {
+    if (!catalog.moons || this.moons?.date === date) return;
+    this.moons = new MoonSky(catalog, date, () => this.draw());
+    this.canvas.title = "Zoom in on a planet, or double-click it, to see its moons";
+  }
+
+  /** Zooms in on the planet at a point until its moons fill the map, or on the point itself. */
+  visit(x, y) {
+    const s = this.scene;
+    if (!s) return;
+    const near = this.moons && !s.center && s.eph ? [...this.moons.planets.keys()].map(id => ({ id, at: this.px(bodyAt(s.eph, id, s.day)) }))
+      .map(p => ({ ...p, off: Math.hypot(p.at[0] - x, p.at[1] - y) })).filter(p => p.off < 24).sort((a, b) => a.off - b.off)[0] : null;
+    if (!near) return this.zoom(2.5, x, y);
+    cancelAnimationFrame(this.pulling);
+    const wide = Math.max(...this.moons.of(near.id).map(m => m.from_planet_km)) / AU_KM, [cx, cy] = this.flat(bodyAt(s.eph, near.id, s.day));
+    this.view = { x: cx, y: cy, scale: 0.42 * Math.min(this.w, this.h) / wide };
+    this.touched = true;
+    this.draw();
+  }
+
+  /** The planets that the map is zoomed in on far enough to tell them from their moons. */
+  close(s) {
+    if (!this.moons || s.center || !s.eph) return [];
+    return [...this.moons.planets.keys()].filter(id => {
+      const wide = Math.max(...this.moons.of(id).map(m => m.from_planet_km)) / AU_KM * this.view.scale;
+      if (wide < MOONS_FROM || !known(s.eph, id, s.day)) return false;
+      const [x, y] = this.px(bodyAt(s.eph, id, s.day));
+      return x > -wide && x < this.w + wide && y > -wide && y < this.h + wide;
+    });
+  }
+
+  /** Keeps a planet in place on the map as time goes on, while its moons are in view. */
+  follow(s) {
+    const day = s.day ?? 0, was = this.followed;
+    if (was?.eph === s.eph && was.day !== day && this.touched) {
+      const a = this.flat(bodyAt(s.eph, was.id, was.day)), b = this.flat(bodyAt(s.eph, was.id, day));
+      this.view.x += b[0] - a[0]; this.view.y += b[1] - a[1];
+    }
+    const off = id => { const [x, y] = this.px(bodyAt(s.eph, id, day)); return Math.hypot(x - this.w / 2, y - this.h / 2); };
+    const id = this.close(s).sort((a, b) => off(a) - off(b))[0];
+    this.followed = id && { id, day, eph: s.eph };
+  }
+
+  /** The moons of a planet, to scale. */
+  drawMoons(g, s, planet, ink, soft, orbit, bg) {
+    const { scale } = this.view, home = bodyAt(s.eph, planet, s.day), now = this.moons.at(planet, s.day), ends = s.stops ?? [s.origin, s.destination];
+    if (!now) return;
+    const add = p => p.map((x, k) => x + home[k]), shown = this.moons.of(planet).filter(m => m.from_planet_km / AU_KM * scale >= MOONS_FROM);
+    for (const m of shown) {
+      const ring = Array.from({ length: 121 }, (_, i) => add(bodyAt(now, m.id, m.period_days * i / 120)));
+      this.line(g, ring, ends.includes(m.id) ? soft : orbit, 1);
+    }
+    for (const m of shown) {
+      const at = this.px(add(bodyAt(now, m.id, now.day))), main = ends.includes(m.id);
+      this.dot(g, at, Math.max(main ? 4.5 : 3, m.radius_km / AU_KM * scale), main ? ink : soft);
+      this.label(g, at, m.name, main ? ink : soft, bg, Math.max(8, m.radius_km / AU_KM * scale + 4));
+    }
+  }
+
+  /** The stretch of its orbit that a planet near the middle of the map is on, which is too coarse as part of the whole. */
+  stretch(s, id) {
+    const a = bodyAt(s.eph, id, s.day), b = bodyAt(s.eph, id, s.day + 0.5), pace = 2 * Math.hypot(...a.map((x, k) => b[k] - x));
+    const days = 1.5 * Math.hypot(this.w, this.h) / this.view.scale / pace;
+    return Array.from({ length: 41 }, (_, i) => bodyAt(s.eph, id, s.day + days * (i / 20 - 1)));
+  }
+
   listen() {
     const c = this.canvas, held = new Map();
     c.addEventListener("wheel", e => {
       e.preventDefault();
       this.zoom(Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0016)), e.offsetX, e.offsetY);
     }, { passive: false });
+    c.addEventListener("dblclick", e => this.visit(e.offsetX, e.offsetY));
     c.addEventListener("pointerdown", e => { c.setPointerCapture(e.pointerId); held.set(e.pointerId, [e.offsetX, e.offsetY]); });
     for (const n of ["pointerup", "pointercancel"]) c.addEventListener(n, e => held.delete(e.pointerId));
     c.addEventListener("pointermove", e => {
@@ -157,11 +228,13 @@ export class SkyMap {
     const ends = s.stops ?? [s.origin, s.destination];
     s.sizes ??= Object.fromEntries(Object.entries(s.orbits).map(([id, ring]) => [id, Math.max(...ring.map(p => Math.hypot(...p)))]));
     const wide = id => !(s.sizes[id] * this.view.scale < 9);       // not lost in the Sun's dot
+    this.follow(s);
+    const close = this.close(s);
     const drawn = Object.keys(s.orbits).filter(id => (s.major.has(id) || ends.includes(id)) && wide(id));   // others would clutter
     this.labels = [];
 
     for (const id of drawn) {
-      this.line(g, s.orbits[id], ends.includes(id) ? soft : orbit, ends.includes(id) ? 1.3 : 1);
+      this.line(g, close.includes(id) ? this.stretch(s, id) : s.orbits[id], ends.includes(id) ? soft : orbit, ends.includes(id) ? 1.3 : 1);
     }
     const sun = this.px([0, 0, 0]);
     this.dot(g, sun, Math.max(6, (s.center?.radius ?? 0) * this.view.scale), css(s.center ? "--soft" : "--sun"));
@@ -192,14 +265,16 @@ export class SkyMap {
       this.label(g, at, `${s.names[id]}, ${distance(Math.hypot(...p))}`, main ? ink : soft, bg, 9);
     }
     for (const id of drawn) {
-      if (s.orbits[id] === s.orbits[ends.find(e => e !== id && !s.major.has(e))]) continue;      // its moon takes its place
+      if (s.orbits[id] === s.orbits[ends.find(e => e !== id && !s.major.has(e))] && !close.includes(id)) continue;      // its moon takes its place
+      if (close.some(p => p !== id && s.orbits[p] === s.orbits[id])) continue;      // a moon, which comes later
       if (s.eph && !known(s.eph, id, s.day)) continue;
       const at = this.px(s.eph ? bodyAt(s.eph, id, s.day) : s.orbits[id][0]);
-      const main = ends.includes(id);
-      this.dot(g, at, main ? 5.5 : 4, main ? ink : soft);
+      const main = ends.includes(id), size = close.includes(id) ? this.moons.radius.get(id) / AU_KM * this.view.scale : 0;
+      this.dot(g, at, Math.max(main ? 5.5 : 4, size), main ? ink : soft);
       const planet = drawn.find(p => p !== id && s.orbits[p] === s.orbits[id]), name = s.names[id].replace("the ", "");
-      this.label(g, at, planet ? `${name} at ${s.names[planet]}` : name, main ? ink : soft, bg, 9);
+      this.label(g, at, planet ? `${name} at ${s.names[planet]}` : name, main ? ink : soft, bg, Math.max(9, size + 4));
     }
+    for (const id of close) this.drawMoons(g, s, id, ink, soft, orbit, bg);
     this.label(g, sun, s.center?.name ?? (wide("neptune") ? "Sun" : "Solar System"), ends.includes(s.center?.id) ? ink : soft, bg, Math.max(10, (s.center?.radius ?? 0) * this.view.scale + 4));
     if (s.trip) {
       const at = this.px(this.shipAt(s.day));
@@ -219,7 +294,17 @@ export class SkyMap {
 
   line(g, pts, color, width) {
     g.beginPath();
-    pts.forEach((p, i) => { const q = this.px(p); if (i) g.lineTo(...q); else g.moveTo(...q); });
+    let last = null;
+    for (const p of pts) {
+      const q = this.px(p);
+      if (!last) g.moveTo(...q);
+      else if (this.view.scale < 2e4) g.lineTo(...q);
+      else {                                       // the canvas loses precision far outside the view
+        const part = clipped(last, q, -50, -50, this.w + 50, this.h + 50);
+        if (part) { g.moveTo(...part[0]); g.lineTo(...part[1]); }
+      }
+      last = q;
+    }
     g.strokeStyle = color; g.lineWidth = width; g.stroke();
   }
   dot(g, at, r, color) { g.beginPath(); g.arc(...at, r, 0, 7); g.fillStyle = color; g.fill(); }
@@ -248,6 +333,17 @@ export class SkyMap {
     const km = au * 149.6;
     g.fillText(unit > 1 ? distance(au) : au >= 0.05 ? `${(+au.toPrecision(1)).toLocaleString("en")} AU` : km >= 1 ? `${+km.toPrecision(2)} million km` : `${num(+(km * 1e6).toPrecision(2))} km`, 14, y - 9);
   }
+}
+
+/** The part of a line from a to b inside a box, if any. */
+function clipped(a, b, left, top, right, bottom) {
+  let from = 0, to = 1;
+  for (const [p, d, lo, hi] of [[a[0], b[0] - a[0], left, right], [a[1], b[1] - a[1], top, bottom]]) {
+    if (!d) { if (p < lo || p > hi) return null; continue; }
+    const t = [(lo - p) / d, (hi - p) / d].sort((x, y) => x - y);
+    from = Math.max(from, t[0]); to = Math.min(to, t[1]);
+  }
+  return from < to ? [from, to].map(t => [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]) : null;
 }
 
 /** What a scene needs besides when its sky is around a planet. */
