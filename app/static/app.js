@@ -12,6 +12,7 @@ const DAY_MS = 86400000, C_KM_S = 299792.458, AU_KM = 149597870.7;
 const map = new SkyMap($("map")), crew = new OnboardPanel($("onboard"));
 let catalog, orbiting, names, major, orbits, eph;
 let query, trips = [], shown = null, picked = false, day = 0, request = null;
+let unfinished = false;               // whether the trips shown may still be beaten by one the solver is looking for
 
 // ---- text ----
 
@@ -274,6 +275,7 @@ async function solve(q) {
   const reset = async () => {                    // swap in the new query once it has something to show
     first = false;
     query = q; trips = []; shown = null; picked = false; eph = null;
+    unfinished = true;
     stop();
   };
   try {
@@ -296,19 +298,37 @@ async function solve(q) {
       } else {
         if (!trips.length) show(null);
         clearInterval(clock);
+        finish();
         compare(q, signal).catch(() => {});      // only an extra
         status(q.found ? `Found after solving ${q.found.tried} trips.` : trips.length ? `Solved in ${num(msg.seconds, 2)} s.` : "");
       }
     }
   } catch (e) {
-    if (!signal.aborted) solveFailed(e);
+    if (!signal.aborted) { finish(); solveFailed(e); }
   } finally {
     clearInterval(clock);
     if (request === mine) request = null;
   }
 }
 
+/** The solver has nothing more to send for the trips shown. */
+function finish() {
+  unfinished = false;
+  if (!shown) return;
+  results();
+  setDay(day);
+}
+
 // ---- results ----
+
+/** Whether the solver also tries flybys for the least delta-v of q.  It doesn't for stars. */
+const triesFlybys = q => least(q) && q.flybys !== false && !isDistant(q.origin) && !isDistant(q.destination);
+/** What may still change about the trip shown, or nothing. */
+function pending() {
+  if (!unfinished || !shown) return "";
+  return !triesFlybys(query) ? `Still looking for a ${least(query) ? "cheaper" : "faster"} trip…`
+    : trips.some(t => t.via.length) ? "Still looking for a cheaper route…" : "No flybys yet. Still looking for a cheaper route with them…";
+}
 
 function show(trip) {
   shown = trip;
@@ -355,6 +375,8 @@ function results() {
     : least(query) ? `${num(t.dv_used_km_s)} km/s` : duration(t.arrive_day - t.depart_day), "big");
   add($("answer"), "p", goal ? `${goal.lowest[0].toUpperCase() + goal.lowest.slice(1)} found that reaches ${names[query.destination]} by ${by}. ${how(t)}.`
     : `${least(query) ? `Lowest delta-v found for ${route}` : route}. ${how(t)}.`, "how");
+  if (pending()) add($("answer"), "p", pending(), "pending");
+  else if (triesFlybys(query) && !trips.some(o => o.via.length)) add($("answer"), "p", "No cheaper route with flybys was found.", "how");
   const dl = add($("answer"), "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
   if (goal || least(query)) row("Trip length", duration(t.arrive_day - t.depart_day));
   row("Leave", when(t.depart_day, fine));
@@ -531,6 +553,7 @@ function setDay(d) {
   if (!shown) return;
   const fine = short(shown), t = shown;
   add(box, "b", when(d, fine));
+  if (pending()) add(box, "div", pending(), "pending");
   $("time").setAttribute("aria-valuetext", when(d, fine));
   const r = Math.hypot(...map.shipAt(d));
   if (d < t.depart_day) add(box, "span", `Waiting at ${names[query.origin]}`);
