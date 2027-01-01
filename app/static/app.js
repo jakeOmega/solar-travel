@@ -445,7 +445,7 @@ function results() {
     else add(b, "small", e.type === "arrive" && t.path.thrust.at(-1) ? "The burn ends here" : "No burn needed");
     const swings = moonPasses(e, names);
     if (swings) add(b, "small", swings);
-    if (e.moon_dates) add(b, "small", e.moon_dates.map((day, i) => `${i + 1}. ${names[e.moons[i]]}, ${when(day)}`).join("; "));
+    if (e.moon_dates?.length) add(b, "small", e.moon_dates.map((day, i) => `${i + 1}. ${names[e.moons[i]]}, ${when(day)}`).join("; "));
     b.onclick = () => { stop(); setDay(e.day); };
   }
 
@@ -481,7 +481,9 @@ function results() {
   const away = t.center ? [] : ends.map(moon).filter(Boolean);
   for (const m of away) {
     const first = m.id === query.origin, planet = names[m.planet], dated = t.events.at(first ? 0 : -1).moon_dates;
-    note(`${first ? "Leaving" : "Reaching"} ${names[m.id]} includes ${first ? "the climb out of" : "slowing down in"} ${planet}'s gravity${first || !passes(query) ? "" : ", or here speeding up in it"}, from ${num(m.from_planet_km)} km out.${dated ? "" : ` Where the moon is on its orbit that day isn't counted, and the map shows it at ${planet}.`}`);
+    note(`${first ? "Leaving" : "Reaching"} ${names[m.id]} includes ${first ? "the climb out of" : "slowing down in"} ${planet}'s gravity${first || !passes(query) ? "" : ", or here speeding up in it"}, from ${num(m.from_planet_km)} km out. ${!dated ? `Where the moon is on its orbit that day isn't counted, and the map shows it at ${planet}.`
+      : `The trip ${first ? "starts" : "ends"} where the moon is on the day, and the time counts any wait for ${first ? "it to head the right way" : "a better place to meet it"}. If the path dips towards ${planet}, most of the burn happens there.`}`);
+    if (first && dated && !query.may_wait && t.depart_day > 0.01) note(`Without waiting, the ship still stays with ${names[m.id]} for up to one turn around ${planet}, until it heads the right way.`);
   }
   for (const dated of [true, false]) {
     const swings = t.events.filter(e => e.moons?.length && !!e.moon_dates === dated).map(e => names[moon(e.body).planet]);

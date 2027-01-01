@@ -357,6 +357,14 @@ def test_moons():
         assert (np.diff(day) >= 0).all() and best["dv_used_km_s"] < 16.02
     free, bound = (least(origin="io", destination="earth", date="2027-01-01", accel_g=1, within_days=36525, flybys=f)[0] for f in (True, False))
     assert free["dv_used_km_s"] < bound["dv_used_km_s"] and free["events"][0]["moons"] and "moons" not in bound["events"][0]
+    # Without flybys too, a trip starts or ends where the moon is, and the wait for that counts
+    for origin, destination, i, moon, planet in (("moon", "mars", 0, "moon", "earth"), ("venus", "titan", -1, "titan", "saturn")):
+        t = solve(dict(Q, origin=origin, destination=destination, date="2027-01-01", dv_km_s=40, accel_g=1))[0]
+        e, when, at = t["events"][i], t["path"]["day"][i], t["path"]["pos"][i]
+        assert t["moon_guess"] is False and abs(e["day"] - when) < 1e-3 and t["dv_used_km_s"] < 40.05
+        home = body_at(get(f"/api/ephemeris?date=2027-01-01&days=1&from={when}"), planet, 0)
+        around = body_at(get(f"/api/ephemeris?date=2027-01-01&days=1&from={when}&center={planet}"), moon, 0)
+        assert np.linalg.norm(at - home - around) * 1.496e8 < 3000
     # no cheaper than going from Io to Europa at all
     assert free["events"][0]["dv_km_s"] > 1.88
     for bad in (dict(origin="io", destination="io"), dict(origin="io", destination="vulcan")):

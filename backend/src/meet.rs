@@ -1,4 +1,6 @@
-//! Real dates for the flybys of moons on the way out of a planet's gravity, or into it.
+//! Real dates for the way from a moon out of its planet's gravity, or into it, with flybys of other moons or without.
+//!
+//! Without them only the time to leave is open, and how near the planet to pass on the way out, so a scan finds the best.
 //!
 //! hops.rs takes the moons to be wherever they are needed.  This finds flybys that work with the moons where they are, and
 //! that leave the planet in the direction the rest of the trip needs.
@@ -17,7 +19,7 @@ use crate::lambert::{closest, lambert_turns, Turns};
 use crate::moons::World;
 use crate::polish::{descend, soft_bend};
 use crate::stop::Stop;
-use crate::vector::Vec3;
+use crate::vector::{vec3, Vec3};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
@@ -50,8 +52,13 @@ pub struct Ask<'a> {
     pub back: bool,
     /// When the clock of this search starts.  It runs backward for a ship that comes in.
     pub zero: f64,
-    /// The latest start from the moon on that clock
+    /// The latest start from the moon on that clock, and the first and last without flybys
     pub life: f64,
+    pub span: (f64, f64),
+    /// Whether to look for flybys of moons
+    pub flybys: bool,
+    /// The ship gets to its moon at any speed
+    pub free: bool,
     /// When the ship should pass the planet for the last time, on that clock
     pub aim: f64,
     /// What time is worth, m/s per s: from the moon to that pass, and from there to `aim` if it is before or after that
@@ -101,7 +108,7 @@ struct Node {
     hope: f64,
 }
 
-/// Flybys found, with their dates
+/// A way found between a moon and open space, with the flybys on it and their dates
 #[derive(Clone)]
 pub struct Found {
     chain: Chain,
@@ -188,7 +195,9 @@ impl Ask<'_> {
 
     /// Delta-v from the orbit around the first moon to this speed
     fn leave(&self, speed: f64) -> f64 {
-        if self.radius > 0.0 {
+        if self.free {
+            0.0
+        } else if self.radius > 0.0 {
             let w = self.world;
             let deep = w.moons[self.home].mu * w.length * w.speed() * w.speed() / self.radius;
             (speed * speed + 2.0 * deep).sqrt() - deep.sqrt()
@@ -457,11 +466,17 @@ impl Ask<'_> {
 
     /// The best way out from a flyby
     fn exit(&self, node: &Node) -> Option<(f64, Exit)> {
-        let (r, v) = self.state(node.moon, node.t);
+        let best = self.best_exit(node.moon, node.t, node.start, |go| self.pass(node.moon, node.into, go, 0.0))?;
+        Some((best.0 + node.dv, best.1))
+    }
+
+    /// The best way out from a moon, if a change to some speed relative to it costs `turn`
+    fn best_exit(&self, moon: usize, t: f64, start: f64, turn: impl Fn(Vec3) -> f64) -> Option<(f64, Exit)> {
+        let (r, v) = self.state(moon, t);
         let cost = |exit: Exit| {
             let (out, burn, time) = self.leaves(r, exit)?;
-            let end = node.t + time;
-            Some(self.pass(node.moon, node.into, out - v, 0.0) + self.deep_burn(burn.abs(), exit) + self.length * (end - node.start) + self.missed(end))
+            let end = t + time;
+            Some(turn(out - v) + self.deep_burn(burn.abs(), exit) + self.length * (end - start) + self.missed(end))
         };
         let mut best: Option<(f64, Exit)> = None;
         let mut keep = |exit: Exit| {
@@ -497,7 +512,7 @@ impl Ask<'_> {
                 }
             }
         }
-        best.map(|(x, exit)| (x + node.dv, exit))
+        best
     }
 
     /// Prices a chain with its corners rounded off by `soft`.  `keep` sees each stop: the moon, the time, the ship's
@@ -617,8 +632,31 @@ impl Ask<'_> {
         best
     }
 
-    /// The best flybys found, or None
+    /// The best way found between the moon and open space, or None
     pub fn search(&self) -> Option<Found> {
+        let straight = self.straight();
+        let passing = if self.flybys { self.passing() } else { None };
+        let (_, chain) = [straight, passing].into_iter().flatten().filter(|b| b.0 < NEVER).min_by(|a, b| a.0.total_cmp(&b.0))?;
+        Some(self.told(&chain))
+    }
+
+    /// The best one without flybys: only when to leave is open, and how near to pass the planet
+    fn straight(&self) -> Option<(f64, Chain)> {
+        let step = self.month(self.home) / 72.0;
+        let count = ((self.span.1 - self.span.0) / step).clamp(0.0, 2000.0) as usize;
+        let ways: Vec<Option<(f64, f64, Exit)>> = (0..=count).map(|i| {
+            let t = self.span.0 + i as f64 * step;
+            self.best_exit(self.home, t, t, |go| self.leave(go.norm())).map(|(cost, exit)| (cost, t, exit))
+        }).collect();
+        let cost = |i: usize| ways.get(i).copied().flatten().map_or(f64::INFINITY, |w| w.0);
+        // the valleys, deepest first
+        let mut low: Vec<(f64, f64, Exit)> = (0..ways.len()).filter(|&i| cost(i) <= cost(i + 1) && (i == 0 || cost(i) <= cost(i - 1))).filter_map(|i| ways[i]).collect();
+        low.sort_by(|a, b| a.0.total_cmp(&b.0));
+        low.into_iter().take(4).map(|(_, start, exit)| self.refine(&Chain { start, legs: Vec::new(), exit })).min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    /// The best one with flybys
+    fn passing(&self) -> Option<(f64, Chain)> {
         let world = self.world;
         let home = world.moons[self.home];
         let moons: Vec<usize> = (0..world.moons.len()).filter(|&m| world.facts[m].pull.mu > 0.0 && world.moons[m].joins(home)).collect();
@@ -725,14 +763,23 @@ impl Ask<'_> {
                 break;
             }
         }
-        let (_, chain) = best.filter(|b| b.0 < NEVER)?;
-        Some(self.told(&chain))
+        best
     }
 
     /// The same flybys for a slightly different speed far away
     pub fn again(&self, found: &Found) -> Option<Found> {
         let (cost, chain) = self.refine(&found.chain);
         (cost < NEVER).then(|| self.told(&chain))
+    }
+
+    /// How the cost changes with the velocity far away
+    pub fn lean(&self, found: &Found) -> Vec3 {
+        let h = 20.0;
+        let slope = |way: Vec3| {
+            let at = |far: Vec3| Ask { far, ..*self }.price(&found.chain, 0.0, |_, _, _, _, _| {});
+            (at(self.far + way * h) - at(self.far - way * h)) / (2.0 * h)
+        };
+        vec3(slope(vec3(1.0, 0.0, 0.0)), slope(vec3(0.0, 1.0, 0.0)), slope(vec3(0.0, 0.0, 1.0)))
     }
 
     /// The least a ship needs from here with so many more flybys after this one

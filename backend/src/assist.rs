@@ -206,6 +206,26 @@ pub struct Search<'a> {
     pub passes: Option<usize>,
     /// Dates to leave and to arrive, if the moons at that end have set them
     pub pins: [Option<f64>; 2],
+    /// How what the moons at an end take depends on the direction
+    pub slants: [Option<Slant>; 2],
+}
+
+/// What it takes to leave or reach a moon in one direction rather than another, about a velocity that is known
+#[derive(Clone, Copy)]
+pub struct Slant {
+    /// Velocity relative to the planet, far away
+    pub far: Vec3,
+    /// How the delta-v changes with it, apart from what the speed does
+    pub pull: Vec3,
+    /// And with the square of the distance from it, 1/(m/s)
+    pub bend: f64,
+}
+
+impl Slant {
+    fn more(&self, far: Vec3) -> f64 {
+        let off = far - self.far;
+        self.pull.dot(off) + self.bend * off.dot(off)
+    }
 }
 
 /// A flyby whose size of burn and turn beyond the planet's reach are still apart.
@@ -316,7 +336,7 @@ pub fn price(on: &Search, route: &[usize], plan: &Plan, mut cost: impl FnMut(Par
     loop {
         let mut part = Part { t, body, place: r, speed: v, dv: 0.0, periapsis: None, turns: Turns::default() };
         if at == last && body.is_some() {
-            total += cost(part, arriving, v, None);
+            total += cost(part, arriving, v, None) + on.slants[1].map_or(0.0, |s| s.more(arriving - v));
             break;
         }
         // the next stop: a burn on this leg, or the next body
@@ -337,7 +357,7 @@ pub fn price(on: &Search, route: &[usize], plan: &Plan, mut cost: impl FnMut(Par
             total += 1e6 * (on.sun_min - sun);
         }
         total += match body {
-            Some(_) if at == 0 => cost(part, v, out, None),
+            Some(_) if at == 0 => cost(part, v, out, None) + on.slants[0].map_or(0.0, |s| s.more(out - v)),
             Some(body) => {
                 let (a, b) = (arriving - v, out - v);
                 home &= body == route[0];

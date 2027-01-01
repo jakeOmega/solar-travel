@@ -404,7 +404,7 @@ fn thrust_cost(on: &Search, task: &Task, direct: &Direct) -> f64 {
 /// Unless it `may_wait`, the ship leaves at once: see `at_once` and `flybys_at_once`, which `patience` and `trim` are for.
 /// Each comes with the task it solves, which names a place on the Sun's orbit instead of SUN.
 pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool, patience: f64, trim: f64, orbits: Option<[Berth; 2]>, detours: Option<&Detours>, stop: &Stop, report: &mut dyn FnMut(&Task, Found)) {
-    let on = Search { sky, stop, budget: 0.0, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits, detours, trim: f64::INFINITY, moorings: None, passes: task.passes(), pins: [None; 2] };
+    let on = Search { sky, stop, budget: 0.0, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits, detours, trim: f64::INFINITY, moorings: None, passes: task.passes(), pins: [None; 2], slants: [None; 2] };
     let sun = task.origin == SUN || task.destination == SUN;
     let at = |spot: usize| {
         let mut one = *task;

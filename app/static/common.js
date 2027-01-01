@@ -135,7 +135,7 @@ export function moonPasses(e, names) {
 }
 
 /**
- * The trips of a reply that count.  The solver first sends some that take it that moons are wherever a flyby needs them,
+ * The trips of a reply that count.  The solver first sends some that take it that moons are wherever the trip needs them,
  * and then, if it can, ones that go by where the moons are.
  */
 export const standing = trips => trips.some(t => t.moon_guess === false) ? trips.filter(t => !t.moon_guess) : trips;

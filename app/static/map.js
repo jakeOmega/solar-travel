@@ -181,7 +181,7 @@ export class SkyMap {
 
   /**
    * A planet that the map is zoomed in on and a trip starts or ends at a moon of, if the trip goes by where the moons are.
-   * Then the way past them is drawn around the planet, like the orbits, and not along the planet's own way around the Sun.
+   * Then the way from there, or past other moons, is drawn around the planet, like the orbits, and not along the planet's own way around the Sun.
    * Gives its points from `from` to `to`, where the ship is off the map, moved to where the planet is now.
    */
   passing(s, close) {
@@ -196,7 +196,7 @@ export class SkyMap {
       for (; i >= 0 && i <= last; i += step) {
         const r = at(i);
         pts.push(r.map((x, k) => x + now[k]));
-        if (Math.hypot(...r) > far && (e.moon_dates.at(first ? -1 : 0) - p.day[i]) * step < 0) break;
+        if (Math.hypot(...r) > far && ((e.moon_dates.at(first ? -1 : 0) ?? e.day) - p.day[i]) * step < 0) break;
       }
       const end = Math.min(last, Math.max(0, i));
       out.push({ e, planet, pts: first ? pts : pts.reverse(), from: first ? 0 : end, to: first ? end : last });
