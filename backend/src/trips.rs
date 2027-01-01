@@ -3,6 +3,7 @@
 //! Lengths there are AU and km/s, times are days after the requested date, axes are the J2000 ecliptic.
 use crate::assist::{route_cost, Part, Plan, Search};
 use crate::bodies::*;
+use crate::dated::{self, Dated, Stay};
 use crate::json::{Value, Writer};
 use crate::lambert::lambert_turns;
 use crate::least;
@@ -513,6 +514,8 @@ struct Event {
     altitude: Option<f64>,
     /// Moons passed between this end of the trip and open space, in order, and the days that takes
     moons: Option<(Passes, f64)>,
+    /// When it passes them, if that is known
+    dates: Vec<f64>,
 }
 
 struct Trip {
@@ -527,6 +530,8 @@ struct Trip {
     thrust: Vec<bool>,
     /// If the ship doesn't stop
     pass: Option<Pass>,
+    /// It replaces trips that guess where moons are
+    sure: bool,
 }
 
 /// What a reply has to know beside the trip
@@ -616,6 +621,9 @@ impl Trip {
         });
         w.raw(",\"model\":").text(self.model);
         w.raw(",\"limited_by\":").text(if self.by_acceleration { "acceleration" } else { "budget" });
+        if self.sure || self.events.iter().any(|e| e.moons.is_some() && e.dates.is_empty()) {
+            w.raw(",\"moon_guess\":").flag(!self.sure);
+        }
         w.raw(",\"depart_day\":").number(first.0.max(0.0)).raw(",\"arrive_day\":").number(last.0);
         w.raw(",\"ship_days\":").number(self.ship_days);
         w.raw(",\"dv_used_km_s\":").number(self.events.iter().map(|e| e.dv / 1e3).sum());
@@ -646,6 +654,12 @@ impl Trip {
                     w.text(MOONS[m].name);
                 });
                 w.raw(",\"moon_days\":").number(rounded(*days, 3));
+                if !e.dates.is_empty() {
+                    w.raw(",\"moon_dates\":");
+                    w.list(&e.dates, |w, &day| {
+                        w.number(rounded(day, 4));
+                    });
+                }
             }
             w.raw("}");
         });
@@ -704,8 +718,25 @@ pub fn trips(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)
     }
 }
 
+/// Where trips go as they are found
+struct Out<'a> {
+    emit: &'a mut dyn FnMut(String),
+    failed: bool,
+    /// The best so far: its length or delta-v, and the rest if it has to guess where moons are
+    guess: Option<(f64, Option<(Task, Found, [End; 2])>)>,
+}
+
+impl Out<'_> {
+    fn keep(&mut self, size: f64, task: &Task, found: Found, ends: Option<[End; 2]>) {
+        if self.guess.as_ref().is_none_or(|g| size < g.0) {
+            let passing = |ends: &[End; 2]| ends.iter().any(|e| !e.passes.list().is_empty());
+            self.guess = Some((size, ends.filter(passing).map(|ends| (*task, found, ends))));
+        }
+    }
+}
+
 fn solve(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)) -> Result<(), String> {
-    let mut failed = false;
+    let mut out = Out { emit, failed: false, guess: None };
     let teller = Teller { sky, sun_min: query.task.sun_min, moons: query.moons };
     let last_moon = query.moons[1];
     let (task, orbits) = (&query.task, query.orbits);
@@ -717,7 +748,7 @@ fn solve(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)) ->
         let detours = detours.as_ref().filter(|_| times[0] + times[1] < 0.3 * within);
         let (before, after) = if detours.is_some() { (times[0], times[1]) } else { (0.0, 0.0) };
         let later = Task { t0: task.t0 + before, ..*task };
-        least::plan(sky, &later, within - before - after, query.may_wait, flybys, patience, trim, orbits, detours, stop, &mut |task, found| {
+        let report = |out: &mut Out, sure: bool, detours: Option<&Detours>, whole: &Task, task: &Task, found: Found| {
             if stop.asked() {
                 return;
             }
@@ -741,16 +772,33 @@ fn solve(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)) ->
                         d.end(body, on.end_speed(body, dv), dv)
                     };
                     let ends = [end(task.origin, trip.events.first()), end(task.destination, trip.events.last())];
+                    let dv: f64 = trip.events.iter().map(|e| e.dv).sum();
+                    out.keep(dv, task, found, Some(ends));
                     moored(sky, whole, task, trip, Some(ends))
                 }
                 None => trip,
-            });
+            }).map(|trip| Trip { sure, ..trip });
             match trip.and_then(|t| t.passing(sky, task, last_moon).line(&teller)) {
-                Some(line) => emit(line),
-                None => failed = true,
+                Some(line) => (out.emit)(line),
+                None => out.failed = true,
             }
-        });
-        return if failed { Err(NOT_NUMBERS.into()) } else { Ok(()) };
+        };
+        least::plan(sky, &later, within - before - after, query.may_wait, flybys, patience, trim, orbits, detours, stop, &mut |task, found| report(&mut out, false, detours, whole, task, found));
+        if let (Some((_, Some((one, found, ends)))), Some(berths)) = (out.guess.take(), orbits) {
+            let moorings = Moorings::new(sky, berths, whole);
+            let dated = dated::fit(sky, whole, &moorings, &berths, &one, found, ends, Some(within), stop).ok();
+            let trip = dated.as_ref().and_then(|dated| on_dates(sky, whole, dated, last_moon, stop));
+            let plain = dated.as_ref().is_none_or(|d| (0..2).any(|i| d.stays[i].is_some() && moorings.plain(i, d.far[i]) < 1.05 * d.ends[i].dv));
+            match trip.map(|t| t.line(&teller)) {
+                Some(Some(line)) => (out.emit)(line),
+                Some(None) => out.failed = true,
+                None => {}
+            }
+            if plain && !stop.asked() {
+                least::plan(sky, whole, within, query.may_wait, flybys, patience, trim, orbits, None, stop, &mut |task, found| report(&mut out, true, None, whole, task, found));
+            }
+        }
+        return if out.failed { Err(NOT_NUMBERS.into()) } else { Ok(()) };
     }
     let moorings = orbits.map(|ends| Moorings::new(sky, ends, task));
     let moorings = moorings.as_ref();
@@ -775,20 +823,20 @@ fn solve(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)) ->
     };
     if let Some((one, spiral, ends)) = spiral {
         match moored(sky, whole, &one, spiral_trip(sky, &one, &spiral).passing(sky, &one, last_moon), ends).line(&teller) {
-            Some(line) => emit(line),
-            None => failed = true,
+            Some(line) => (out.emit)(line),
+            None => out.failed = true,
         }
         // nothing else gets more out of an engine that never stops
-        if spiral.limited && task.stops && !failed {
+        if spiral.limited && task.stops && !out.failed {
             return Ok(());
         }
         soonest = one.t0 - whole.t0 + spiral.arrival() + ends.map_or(0.0, |e| e[1].time);
     }
     if wind::alone(sky, task) {
-        return if failed { Err(NOT_NUMBERS.into()) } else { Ok(()) };
+        return if out.failed { Err(NOT_NUMBERS.into()) } else { Ok(()) };
     }
     let burning = burn_up(task.budget / task.c, task.accel, task.exhaust, task.c).0;
-    let mut report = |task: &Task, found: Found, ends: Option<[End; 2]>| {
+    let report = |out: &mut Out, sure: bool, task: &Task, found: Found, ends: Option<[End; 2]>| {
         let after = ends.map_or(0.0, |e| e[1].time) - whole.t0;
         let worth_it = soonest.is_infinite() || match &found {
             Found::Direct(Direct { full, .. }) => {
@@ -805,17 +853,103 @@ fn solve(sky: &Sky, query: &Query, stop: &Stop, emit: &mut dyn FnMut(String)) ->
             Found::Direct(Direct { seed, .. }) => Some(estimate(sky, task, seed)),
             Found::Patched { route, plan } => patched(&Search { moorings, ..search(sky, task, stop) }, task, route, plan),
         };
-        match trip.and_then(|t| moored(sky, whole, task, t.passing(sky, task, last_moon), ends).line(&teller)) {
-            Some(line) => emit(line),
-            None => failed = true,
+        let trip = trip.map(|t| Trip { sure, ..moored(sky, whole, task, t.passing(sky, task, last_moon), ends) });
+        let arrive = trip.as_ref().and_then(|t| t.path.last()).map_or(f64::INFINITY, |p| p.0);
+        out.keep(arrive, task, found, ends);
+        match trip.and_then(|t| t.line(&teller)) {
+            Some(line) => (out.emit)(line),
+            None => out.failed = true,
         }
     };
-    if task.origin == SUN || task.destination == SUN {
-        sun::plan(sky, task, moorings, query.may_wait, stop, &mut report);
-    } else {
-        plan(sky, task, moorings, query.may_wait, true, soonest, stop, &mut report);
+    let search_all = |moorings: Option<&Moorings>, report: &mut dyn FnMut(&Task, Found, Option<[End; 2]>)| {
+        if task.origin == SUN || task.destination == SUN {
+            sun::plan(sky, task, moorings, query.may_wait, stop, report);
+        } else {
+            plan(sky, task, moorings, query.may_wait, true, soonest, stop, report);
+        }
+    };
+    search_all(moorings, &mut |task, found, ends| report(&mut out, false, task, found, ends));
+    if let (Some((_, Some((one, found, ends)))), Some(moorings), Some(berths)) = (out.guess.take(), moorings, orbits) {
+        let dated = dated::fit(sky, task, moorings, &berths, &one, found, ends, None, stop).or_else(|known| {
+            // the whole search again with what flybys really take
+            let mut best = Out { emit: &mut |_| (), failed: false, guess: None };
+            if known.iter().any(|k| k.is_some()) {
+                search_all(Some(&moorings.with(known)), &mut |task, found, ends| {
+                    let length = match &found {
+                        Found::Direct(Direct { full, .. }) => full.as_ref().map_or(f64::INFINITY, |f| task.t0 + f.delay + f.tof),
+                        Found::Patched { plan, .. } => plan.arrive(),
+                    };
+                    best.keep(length, task, found, ends);
+                });
+            }
+            let (one, found, ends) = best.guess.and_then(|g| g.1).ok_or(())?;
+            dated::fit(sky, task, moorings, &berths, &one, found, ends, None, stop).map_err(|_| ())
+        }).ok();
+        let trip = dated.as_ref().and_then(|dated| on_dates(sky, task, dated, last_moon, stop));
+        // might it be as good without those flybys?
+        let plain = match (&dated, &trip) {
+            (Some(dated), Some(trip)) => {
+                let length = trip.path.last().map_or(0.0, |p| p.0) * DAY;
+                let gained: f64 = (0..2).map(|i| {
+                    let (end, known) = (dated.ends[i], dated.stays[i].is_some());
+                    if known { (moorings.plain(i, dated.far[i]) - end.dv) / task.budget * length - end.time } else { 0.0 }
+                }).sum();
+                let spent: f64 = trip.events.iter().map(|e| e.dv).sum();
+                gained < 0.05 * length || spent < 0.97 * task.budget
+            }
+            _ => true,
+        };
+        match trip.map(|t| t.line(&teller)) {
+            Some(Some(line)) => (out.emit)(line),
+            Some(None) => out.failed = true,
+            None => {}
+        }
+        if plain && !stop.asked() {
+            search_all(Some(&moorings.with([None; 2])), &mut |task, found, ends| report(&mut out, true, task, found, ends));
+        }
     }
-    if failed { Err(NOT_NUMBERS.into()) } else { Ok(()) }
+    if out.failed { Err(NOT_NUMBERS.into()) } else { Ok(()) }
+}
+
+/// A trip whose flybys of moons have dates, with the path past them
+fn on_dates(sky: &Sky, whole: &Task, dated: &Dated, moon: Option<&Moon>, stop: &Stop) -> Option<Trip> {
+    let task = &dated.task;
+    let trip = match &dated.found {
+        Found::Direct(Direct { full, .. }) => full_thrust(sky, task, full.as_ref()?),
+        Found::Patched { route, plan } => patched(&Search { moorings: Some(&dated.moorings), ..search(sky, task, stop) }, task, route, plan)?,
+    };
+    let mut trip = moored(sky, whole, task, trip.passing(sky, task, moon), Some(dated.ends));
+    trip.sure = true;
+    let last = trip.events.len() - 1;
+    for (i, stay) in dated.stays.iter().enumerate() {
+        let Some(Stay { passes, path }) = stay else { continue };
+        let day = |t: f64| (t - whole.t0) / DAY;
+        trip.events[if i == 0 { 0 } else { last }].dates = passes.iter().map(|p| day(p.1)).collect();
+        let body = if i == 0 { task.origin } else { task.destination };
+        let middle = 0.5 * (trip.path.first()?.0 + trip.path.last()?.0);
+        let near: Vec<Point> = path.iter().map(|&(t, r, v)| {
+            let (r0, v0) = sky.state(body, t);
+            (day(t), r0 + r, v0 + v)
+        }).filter(|p| (p.0 < middle) == (i == 0)).collect();
+        let (begin, end) = (near.first()?.0, near.last()?.0);
+        let count = near.len();
+        // it takes the place of what was drawn as if the ship stayed with the planet
+        // The two don't quite meet, so this leaves a stretch between them.
+        let seam = 0.2 * (end - begin).min(20.0);
+        if i == 0 {
+            let cut = trip.path.partition_point(|p| p.0 <= end + seam);
+            trip.path.splice(..cut, near);
+            trip.thrust.splice(..cut.min(trip.thrust.len()), (0..count).map(|k| k == 0));
+        } else {
+            let cut = trip.path.partition_point(|p| p.0 < begin - seam);
+            trip.path.truncate(cut);
+            trip.path.extend(near);
+            trip.thrust.truncate(cut);
+            trip.thrust.extend((1..count).map(|k| k + 1 == count));
+        }
+        trip.thrust.resize(trip.path.len() - 1, false);
+    }
+    Some(trip)
 }
 
 /// Adds the way out of the first orbit and into the last to a trip that solves `one`.
@@ -872,8 +1006,8 @@ fn moored(sky: &Sky, task: &Task, one: &Task, mut trip: Trip, ends: Option<[End;
 
 fn ends(task: &Task, days: (f64, f64), dv: (f64, f64), burn: (f64, f64)) -> Vec<Event> {
     vec![
-        Event { kind: "depart", body: Some(task.origin), day: days.0, dv: dv.0, burn: burn.0, altitude: None, moons: None },
-        Event { kind: "arrive", body: Some(task.destination), day: days.1, dv: dv.1, burn: burn.1, altitude: None, moons: None },
+        Event { kind: "depart", body: Some(task.origin), day: days.0, dv: dv.0, burn: burn.0, altitude: None, moons: None, dates: Vec::new() },
+        Event { kind: "arrive", body: Some(task.destination), day: days.1, dv: dv.1, burn: burn.1, altitude: None, moons: None, dates: Vec::new() },
     ]
 }
 
@@ -895,7 +1029,7 @@ fn full_thrust(sky: &Sky, task: &Task, full: &Full) -> Trip {
                     event.dv += dv;
                     event.burn += length;
                 }
-                None => events.push(Event { kind: "burn", body: None, day: start / DAY, dv, burn: length, altitude: None, moons: None }),
+                None => events.push(Event { kind: "burn", body: None, day: start / DAY, dv, burn: length, altitude: None, moons: None, dates: Vec::new() }),
             }
         }
         burning = powered;
@@ -917,7 +1051,7 @@ fn full_thrust(sky: &Sky, task: &Task, full: &Full) -> Trip {
         start += length;
     }
     if !task.stops {
-        events.push(Event { kind: "arrive", body: None, day: start / DAY, dv: 0.0, burn: 0.0, altitude: None, moons: None });
+        events.push(Event { kind: "arrive", body: None, day: start / DAY, dv: 0.0, burn: 0.0, altitude: None, moons: None, dates: Vec::new() });
     }
     if let [first, .., last] = &mut events[..] {
         (first.kind, first.body) = ("depart", Some(task.origin));
@@ -933,6 +1067,7 @@ fn full_thrust(sky: &Sky, task: &Task, full: &Full) -> Trip {
         path,
         thrust,
         pass: None,
+        sure: false,
     }
 }
 
@@ -954,7 +1089,7 @@ fn spiral_trip(sky: &Sky, task: &Task, spiral: &Spiral) -> Trip {
             } else if i + 1 == spiral.phases.len() {
                 (events[end].dv, events[end].burn) = (phase.dv, phase.time);
             } else {
-                let burn = Event { kind: "burn", body: None, day: now / DAY, dv: phase.dv, burn: phase.time, altitude: None, moons: None };
+                let burn = Event { kind: "burn", body: None, day: now / DAY, dv: phase.dv, burn: phase.time, altitude: None, moons: None, dates: Vec::new() };
                 events.insert(end, burn);
             }
         }
@@ -970,6 +1105,7 @@ fn spiral_trip(sky: &Sky, task: &Task, spiral: &Spiral) -> Trip {
         path,
         thrust,
         pass: None,
+        sure: false,
     }
 }
 
@@ -992,6 +1128,7 @@ fn estimate(sky: &Sky, task: &Task, seed: &Seed) -> Trip {
         thrust: (0..=last).map(|i| i == 0 || i == last && task.stops).collect(),
         path,
         pass: None,
+        sure: false,
     }
 }
 
@@ -1016,7 +1153,7 @@ fn coast(r: Vec3, v: Vec3, time: f64) -> Vec<Point> {
 fn search<'a>(sky: &'a Sky, task: &Task, stop: &'a Stop) -> Search<'a> {
     Search {
         sky, stop, budget: task.budget, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits: None, detours: None, trim: f64::INFINITY,
-        moorings: None, passes: task.passes(),
+        moorings: None, passes: task.passes(), pins: [None; 2],
     }
 }
 
@@ -1047,6 +1184,7 @@ fn patched(on: &Search, task: &Task, route: &[usize], plan: &Plan) -> Option<Tri
             burn,
             altitude: part.body.and_then(|b| part.periapsis.map(|p| p - on.sky.facts(b).radius)),
             moons: None,
+            dates: Vec::new(),
         });
         if let Some(next) = parts.get(i + 1) {
             let time = next.t - part.t;
@@ -1072,5 +1210,6 @@ fn patched(on: &Search, task: &Task, route: &[usize], plan: &Plan) -> Option<Tri
         path,
         thrust,
         pass: None,
+        sure: false,
     })
 }

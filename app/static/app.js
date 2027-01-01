@@ -1,5 +1,5 @@
 import { findLowest, safeArrival } from "./arrive.js";
-import { AU_KM, abilities, add, budgetsFor, capital, centerOf, distance, duration, getJSON, kilometers, lines, list, moonPasses, moonPassesNote, moonsOf, namesOf, num, offerPlaces, orbitsFor, skyFor } from "./common.js";
+import { AU_KM, abilities, add, budgetsFor, capital, centerOf, distance, duration, getJSON, kilometers, lines, list, moonPasses, moonPassesNote, moonsOf, namesOf, num, offerPlaces, orbitsFor, skyFor, standing } from "./common.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap, around, bodyAt, locate } from "./map.js";
 import { OnboardPanel, fromSun } from "./onboard.js";
@@ -224,14 +224,14 @@ async function search(q) {
       solve: async x => {
         const r = await fetch("/api/trips", { method: "POST", body: requestBody(withValue(q, q.goal, x)), signal });
         if (!r.ok) throw new Error((await r.json()).error);
-        let soonest = null;
+        const all = [];
         for await (const { trip, error } of lines(r.body)) {
-          const day = trip ? safeArrival(trip) : null;
-          if (day !== null) soonest = Math.min(soonest ?? Infinity, day);
+          if (trip) all.push(trip);
           if (error) failed++;                   // one failed solve is not the end of the search
         }
         tried++;
-        return soonest;
+        const days = standing(all).map(safeArrival).filter(day => day !== null);
+        return days.length ? Math.min(...days) : null;
       },
     });
     clearInterval(clock);
@@ -309,9 +309,10 @@ async function solve(q) {
       $("results").classList.remove("stale");
       if (msg.trip && q.found && !(safeArrival(msg.trip) !== null && safeArrival(msg.trip) <= deadline(q))) continue;
       if (msg.trip) {
-        trips.push(msg.trip);
+        trips = standing([...trips, msg.trip]);
+        picked &&= trips.includes(shown);
         trips.sort((a, b) => least(q) ? a.dv_used_km_s - b.dv_used_km_s : a.arrive_day - b.arrive_day);
-        searching = `Found a trip. Looking for a ${least(q) ? "cheaper" : "faster"} one…`;
+        searching = trips[0].moon_guess ? "Found a trip. Working out where the moons will be…" : `Found a trip. Looking for a ${least(q) ? "cheaper" : "faster"} one…`;
         if (picked) results(); else show(trips[0]);
       } else {
         if (!trips.length) show(null);
@@ -444,6 +445,7 @@ function results() {
     else add(b, "small", e.type === "arrive" && t.path.thrust.at(-1) ? "The burn ends here" : "No burn needed");
     const swings = moonPasses(e, names);
     if (swings) add(b, "small", swings);
+    if (e.moon_dates) add(b, "small", e.moon_dates.map((day, i) => `${i + 1}. ${names[e.moons[i]]}, ${when(day)}`).join("; "));
     b.onclick = () => { stop(); setDay(e.day); };
   }
 
@@ -478,11 +480,13 @@ function results() {
   if (ends.some(id => isDistant(id) && id !== "lens-focus") && !map.tilted) note("The map looks straight down on the planets' orbits, so places far above or below look nearer than they are. Labels give the real distance.");
   const away = t.center ? [] : ends.map(moon).filter(Boolean);
   for (const m of away) {
-    const first = m.id === query.origin, planet = names[m.planet];
-    note(`${first ? "Leaving" : "Reaching"} ${names[m.id]} includes ${first ? "the climb out of" : "slowing down in"} ${planet}'s gravity${first || !passes(query) ? "" : ", or here speeding up in it"}, from ${num(m.from_planet_km)} km out. Where the moon is on its orbit that day isn't counted, and the map shows it at ${planet}.`);
+    const first = m.id === query.origin, planet = names[m.planet], dated = t.events.at(first ? 0 : -1).moon_dates;
+    note(`${first ? "Leaving" : "Reaching"} ${names[m.id]} includes ${first ? "the climb out of" : "slowing down in"} ${planet}'s gravity${first || !passes(query) ? "" : ", or here speeding up in it"}, from ${num(m.from_planet_km)} km out.${dated ? "" : ` Where the moon is on its orbit that day isn't counted, and the map shows it at ${planet}.`}`);
   }
-  const swings = t.events.filter(e => e.moons?.length).map(e => names[moon(e.body).planet]);
-  if (swings.length) note(moonPassesNote(swings));
+  for (const dated of [true, false]) {
+    const swings = t.events.filter(e => e.moons?.length && !!e.moon_dates === dated).map(e => names[moon(e.body).planet]);
+    if (swings.length) note(moonPassesNote(swings, dated) + (dated || unfinished ? "" : " The solver found no such trip that works with where the moons are on these dates."), !dated && !unfinished);
+  }
   if (t.center) note(`Dates and distances are around ${hub(t)}, with the pull of ${hub(t)} only. The Sun's pull is left out, and a moon's counts only for flybys of it and orbits around it. Moons are within about a degree of where they really are.`);
   for (const [text, warn] of orbiting.notes(query, ends)) note(text, warn);
 }

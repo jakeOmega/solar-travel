@@ -179,6 +179,31 @@ export class SkyMap {
     }
   }
 
+  /**
+   * A planet that the map is zoomed in on and a trip starts or ends at a moon of, if the trip goes by where the moons are.
+   * Then the way past them is drawn around the planet, like the orbits, and not along the planet's own way around the Sun.
+   * Gives its points from `from` to `to`, where the ship is off the map, moved to where the planet is now.
+   */
+  passing(s, close) {
+    const p = s.trip?.path, out = [];
+    for (const e of s.trip?.events ?? []) {
+      const planet = close.find(id => this.moons.of(id).some(m => m.id === e.body));
+      if (!planet || !e.moon_dates) continue;
+      const now = bodyAt(s.eph, planet, s.day), first = e.type === "depart", far = 1.2 * Math.hypot(this.w, this.h) / this.view.scale, last = p.day.length - 1;
+      const at = i => { const home = bodyAt(s.eph, planet, p.day[i]); return p.pos[i].map((x, k) => x - home[k]); };
+      const pts = [], step = first ? 1 : -1;
+      let i = first ? 0 : last;
+      for (; i >= 0 && i <= last; i += step) {
+        const r = at(i);
+        pts.push(r.map((x, k) => x + now[k]));
+        if (Math.hypot(...r) > far && (e.moon_dates.at(first ? -1 : 0) - p.day[i]) * step < 0) break;
+      }
+      const end = Math.min(last, Math.max(0, i));
+      out.push({ e, planet, pts: first ? pts : pts.reverse(), from: first ? 0 : end, to: first ? end : last });
+    }
+    return out;
+  }
+
   /** The stretch of its orbit that a planet near the middle of the map is on, which is too coarse as part of the whole. */
   stretch(s, id) {
     const a = bodyAt(s.eph, id, s.day), b = bodyAt(s.eph, id, s.day + 0.5), pace = 2 * Math.hypot(...a.map((x, k) => b[k] - x));
@@ -233,23 +258,33 @@ export class SkyMap {
     const drawn = Object.keys(s.orbits).filter(id => (s.major.has(id) || ends.includes(id)) && wide(id));   // others would clutter
     this.labels = [];
 
-    for (const id of drawn) {
+    const shared = id => close.some(p => p !== id && s.orbits[p] === s.orbits[id]);      // a moon that has its own orbit to show here
+    for (const id of drawn.filter(id => !shared(id))) {
       this.line(g, close.includes(id) ? this.stretch(s, id) : s.orbits[id], ends.includes(id) ? soft : orbit, ends.includes(id) ? 1.3 : 1);
     }
     const sun = this.px([0, 0, 0]);
     this.dot(g, sun, Math.max(6, (s.center?.radius ?? 0) * this.view.scale), css(s.center ? "--soft" : "--sun"));
 
+    const passing = this.passing(s, close);
     if (s.trip) {
-      const p = s.trip.path;
+      const p = s.trip.path, held = i => passing.some(w => i >= w.from && i < w.to);
+      for (const w of passing) this.line(g, w.pts, css("--coast"), 2);
       for (let i = 0; i < p.thrust.length;) {        // one stroke per run of burning or coasting
+        if (held(i)) { i++; continue; }
         let j = i;
-        while (j < p.thrust.length && p.thrust[j] === p.thrust[i]) j++;
+        while (j < p.thrust.length && p.thrust[j] === p.thrust[i] && !held(j)) j++;
         // null marks time spent at a body, which has its orbit drawn already
         if (p.thrust[i] !== null) this.line(g, p.pos.slice(i, j + 1), css(p.thrust[i] ? "--burn" : "--coast"), p.thrust[i] ? 5 : 2);
         i = j;
       }
+      for (const w of passing) w.e.moon_dates.forEach((day, k) => {
+        const i = Math.round(locate(p.day, day).reduce((a, b) => a + b)) - w.from, at = this.px(w.pts[i] ?? w.pts[0]);
+        g.beginPath(); g.arc(...at, 4, 0, 7);
+        g.fillStyle = bg; g.fill(); g.strokeStyle = css("--coast"); g.lineWidth = 2; g.stroke();
+        this.label(g, at, `${k + 1}`, soft, bg, 8);
+      });
       for (const e of s.trip.events) {               // where each event happens
-        const at = this.px(this.shipAt(e.day)), name = e.body ? s.names[e.body] : "";
+        const way = passing.find(w => w.e === e), at = this.px(way ? way.pts.at(e.type === "depart" ? 0 : -1) : this.shipAt(e.day)), name = e.body ? s.names[e.body] : "";
         g.beginPath(); g.arc(...at, 7, 0, 7);
         g.fillStyle = bg; g.fill();
         g.strokeStyle = e.type === "flyby" ? css("--coast") : css("--burn"); g.lineWidth = 2; g.stroke();
@@ -266,12 +301,12 @@ export class SkyMap {
     }
     for (const id of drawn) {
       if (s.orbits[id] === s.orbits[ends.find(e => e !== id && !s.major.has(e))] && !close.includes(id)) continue;      // its moon takes its place
-      if (close.some(p => p !== id && s.orbits[p] === s.orbits[id])) continue;      // a moon, which comes later
+      if (shared(id)) continue;
       if (s.eph && !known(s.eph, id, s.day)) continue;
       const at = this.px(s.eph ? bodyAt(s.eph, id, s.day) : s.orbits[id][0]);
       const main = ends.includes(id), size = close.includes(id) ? this.moons.radius.get(id) / AU_KM * this.view.scale : 0;
       this.dot(g, at, Math.max(main ? 5.5 : 4, size), main ? ink : soft);
-      const planet = drawn.find(p => p !== id && s.orbits[p] === s.orbits[id]), name = s.names[id].replace("the ", "");
+      const planet = !close.includes(id) && drawn.find(p => p !== id && s.orbits[p] === s.orbits[id]), name = s.names[id].replace("the ", "");
       this.label(g, at, planet ? `${name} at ${s.names[planet]}` : name, main ? ink : soft, bg, Math.max(9, size + 4));
     }
     for (const id of close) this.drawMoons(g, s, id, ink, soft, orbit, bg);
@@ -286,7 +321,11 @@ export class SkyMap {
   }
 
   shipAt(day) {
-    const { trip, eph, origin } = this.scene, p = trip.path;
+    const { trip, eph, origin } = this.scene, p = trip.path, end = trip.events.at(day <= p.day[0] ? 0 : -1);
+    if ((day <= p.day[0] || day >= p.day.at(-1)) && end.moon_dates && this.moons) {      // it stays with a moon
+      const planet = [...this.moons.planets.keys()].find(id => this.moons.of(id).some(m => m.id === end.body)), now = this.moons.at(planet, day);
+      if (now) { const home = bodyAt(eph, planet, day); return bodyAt(now, end.body, now.day).map((x, k) => x + home[k]); }
+    }
     if (day <= p.day[0]) return origin === "sun" || origin === eph.center ? p.pos[0] : bodyAt(eph, origin, day);     // trips to and from the Sun end on an orbit around it
     const [i, f] = locate(p.day, day);
     return p.pos[i].map((v, k) => v + f * (p.pos[i + 1][k] - v));

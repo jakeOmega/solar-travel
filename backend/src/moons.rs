@@ -242,10 +242,11 @@ impl Moon {
         self.radius + self.low
     }
 
-    /// About the angle between its orbit and another's, rad
-    pub fn apart(&self, other: &Moon) -> f64 {
+    /// Whether its orbit lies about in the plane of another's, so that a ship can use both
+    pub fn joins(&self, other: &Moon) -> bool {
+        const TILTED: f64 = 0.1; // rad
         let (a, b) = (self.pole, other.pole);
-        (a.0 * b.0 + a.1 * b.1 + a.2 * b.2).clamp(-1.0, 1.0).acos()
+        (a.0 * b.0 + a.1 * b.1 + a.2 * b.2).clamp(-1.0, 1.0).acos() < TILTED
     }
 
     /// GM of its planet, m^3/s^2
@@ -320,8 +321,12 @@ impl World {
     /// Position and velocity in there at a time in there
     pub fn state(&self, moon: usize, t: f64) -> (Vec3, Vec3) {
         let (r, v) = self.moons[moon].state(t / self.time / DAY);
-        let inside = |x: Vec3| self.axes.iter().fold(Vec3::ZERO, |sum, (a, b)| sum + *a * x.dot(*b));
-        (inside(r) * self.length, inside(v) * (self.length / self.time))
+        (self.inside(r) * self.length, self.inside(v) * self.speed())
+    }
+
+    /// A direction in there
+    pub fn inside(&self, x: Vec3) -> Vec3 {
+        self.axes.iter().fold(Vec3::ZERO, |sum, (a, b)| sum + *a * x.dot(*b))
     }
 
     /// The real position and velocity

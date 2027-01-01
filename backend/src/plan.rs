@@ -42,7 +42,7 @@ pub fn plan(
 }
 
 /// The direct trip, on the date or on the best one after it.
-fn direct(sky: &Sky, task: &Task, wait: bool, stop: &Stop) -> Option<Direct> {
+pub fn direct(sky: &Sky, task: &Task, wait: bool, stop: &Stop) -> Option<Direct> {
     let Task { origin, destination, accel, exhaust, budget, sun_min, .. } = *task;
     let burning = burn_up(budget / task.c, accel, exhaust, task.c).0; // time to spend the whole budget
     // about how long good departure dates take to come round again: 2 years or less between inner
@@ -117,7 +117,7 @@ fn others(
         horizon = horizon.min(1.02 * length);
         report(&one, Found::Direct(direct), ends);
     }
-    let on = Search { sky, stop, budget, accel, earliest: t0, sun_min, orbits: None, detours: None, trim: f64::INFINITY, moorings, passes: task.passes() };
+    let on = Search { sky, stop, budget, accel, earliest: t0, sun_min, orbits: None, detours: None, trim: f64::INFINITY, moorings, passes: task.passes(), pins: [None; 2] };
     let ends = |route: &[usize], plan: &Plan| moorings.map(|m| m.of_plan(&on, route, plan));
     // Instant burns flatter a trip by up to its burn time, so a smaller lead over a fully solved
     // trip means nothing.  Nor does one under 0.1%, or under 5% for the same trip again: direct, and

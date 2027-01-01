@@ -1,6 +1,6 @@
 // Sends several drives on the same trip and plays them side by side.
 
-import { abilities, add, budgetsFor, capital, centerOf, duration, getJSON, lines, list, moonPasses, moonPassesNote, moonsOf, namesOf, num, offerPlaces, orbitsFor, skyFor } from "./common.js";
+import { abilities, add, budgetsFor, capital, centerOf, duration, getJSON, lines, list, moonPasses, moonPassesNote, moonsOf, namesOf, num, offerPlaces, orbitsFor, skyFor, standing } from "./common.js";
 import { Course, finishers, ignoredBurn, pace } from "./course.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap, around } from "./map.js";
@@ -173,11 +173,13 @@ function readForm() {
 async function solveShip(body, signal) {
   const r = await fetch("/api/trips", { method: "POST", body, signal });
   if (!r.ok) return { problem: (await r.json()).error };
-  let best = null, problem;
+  const all = [];
+  let problem;
   for await (const { trip, error } of lines(r.body)) {
-    if (trip && !(trip.arrive_day >= best?.arrive_day)) best = trip;
+    if (trip) all.push(trip);
     if (error) problem = `The solve failed: ${error}`;
   }
+  const best = standing(all).sort((a, b) => a.arrive_day - b.arrive_day)[0];
   return best ? { trip: best } : { problem: problem ?? "No trip found with this much delta-v." };
 }
 
@@ -303,9 +305,9 @@ function results() {
   if (ships.some(s => driveOf(s).note.includes("Solar powered"))) note("Solar-powered drives lose thrust far from the Sun. The planner keeps it constant.");
   const planet = centerOf(catalog, query.origin, query.destination), away = moonsOf(catalog).filter(m => [query.origin, query.destination].includes(m.id));
   if (planet) note(`Only ${names[planet]}'s gravity pulls on the ships on the way, not the Sun's.`);
-  else for (const m of away) note(`At ${names[m.id]}, the trip includes ${names[m.planet]}'s gravity from ${num(m.from_planet_km)} km out, but not where the moon is on its orbit.`);
+  else for (const m of away) note(`At ${names[m.id]}, the trip includes ${names[m.planet]}'s gravity from ${num(m.from_planet_km)} km out, but where the moon is on its orbit only counts for flybys of other moons.`);
   const swings = away.filter(m => ships.some(s => s.trip?.events.some(e => e.body === m.id && e.moons?.length)));
-  if (!planet && swings.length) note(moonPassesNote(swings.map(m => names[m.planet])));
+  if (!planet && swings.length) note(moonPassesNote(swings.map(m => names[m.planet]), !ships.some(s => s.trip?.moon_guess)));
   for (const [text] of orbiting.notes(query, [query.origin, query.destination])) note(text);
 }
 

@@ -60,10 +60,12 @@ Pluto. They need the Rattle backend or the web version.
   around it, with waiting, extra burns and flybys of its other moons. Only the planet pulls on the ship on the way. The Sun's pull is left out, and a moon's counts only for a flyby or an orbit around it.
 - **Between a planet and its moon**, the trip starts or ends in an orbit around the planet, at the altitude you set.
 - **To or from anywhere else**, such as Io to Earth, the trip includes the climb out of the planet's gravity from the moon's distance, or the slowing down
-  there. It takes it that the moon is at the best place on its orbit, and the map shows the moon at its planet.
+  there. Without flybys of other moons, it takes it that the moon is at the best place on its orbit, and the map shows the moon at its planet.
 - **Flybys on the way out**: on such trips from or to a moon of Jupiter, Saturn or Uranus, the ship may pass other moons, and come back
-  to its own, to get out of the planet's gravity or into it for less. Io to Earth on 20 km/s takes 533 days that way, not 923. The trip log
-  names the moons and says how long it takes. This takes it that each moon is in the right place in time (`backend/src/hops.rs`).
+  to its own, to get out of the planet's gravity or into it for less. Io to Earth on 20 km/s takes 538 days that way in 2027, not 923. The trip log
+  names the moons and the dates. Zoom in on the planet on the map to see the path past them. A first answer takes it that each moon is
+  in the right place in time (`backend/src/hops.rs`). Then the solver finds flybys with the moons where they are, leaving in the direction the
+  trip needs (`backend/src/meet.rs`), and fits the trip to them (`backend/src/dated.rs`), usually within 3 seconds. If it finds none, the page says so.
 - Trips end matched to the moon's motion, outside its own gravity. **Count leaving and entering orbits** adds an orbit around the moon.
 - Moons are within about a degree of where they really are, from 1950 to 2135. Their orbits are ellipses that turn and swing,
   fitted to published theories by `prototype/moons.py`.
