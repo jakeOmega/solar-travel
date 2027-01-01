@@ -109,12 +109,13 @@ Moons work at either end. If both ends belong to one planet, that is two of its 
 Each trip then has `center`, the planet's id, and positions, speeds, `sun_min_au` and `sun_turns` are around that planet. Only it pulls
 on the ship, and `via` holds moons. A planet at one end means a circular orbit around it, at its `_orbit_km` even without `low_orbits`, in the plane
 of the moon's orbit and anywhere along it. With `low_orbits` the moons have orbits too. Otherwise a moon stands for its planet, with
-the climb from the moon's distance, or the way down to it, in the first or last event. Where the moon is on its orbit is then left open, and the path ends at the
-planet. On such trips a ship may also fly by other moons, or the same one again, between its moon and open space, if `flybys` and `may_wait` don't forbid it with
+the climb from the moon's distance, or the way down to it, in the first or last event. On such trips a ship may also fly by other moons, or the same one again, between its moon and open space, if `flybys` and `may_wait` don't forbid it with
 `within_days`. The first or last event then has `moons`, their ids in the order passed, and `moon_days`, the time that takes, which is part of the trip. These flybys
-are not in `via`. Trips that take it that each moon is where it is needed have `moon_guess` true, and their path doesn't show these flybys. They come first. Trips that
-go by where the moons are have `moon_guess` false and, if there are flybys, `moon_dates`, the day of each, with their path past the moons. Once a trip with `moon_guess` false has
-come, leave out those where it is true. Trips without the field stand either way. With `stop` false the speed at such a moon takes it that the ship crosses its orbit at a right angle.
+are not in `via`. Trips that take it that each moon is where it is needed, the ones at the ends too, have `moon_guess` true. Their path starts or ends at the planet and doesn't show these flybys.
+They come first. Trips that go by where the moons are have `moon_guess` false. Their path starts or ends at the moon and goes past the others, and the event there has
+`moon_dates`, the day of each flyby, which is empty without any. Once a trip with `moon_guess` false has come, leave out those where it is true. Without `may_wait` the ship
+may still stay with its moon for up to one turn around the planet, which counts. Engines that take many turns around the planet to leave the moon give trips without
+`moon_guess`. Those leave open where the moon is, and with `stop` false their speed at the moon takes it that the ship crosses its orbit at a right angle.
 
 `stop` (default true) set to false lets the ship arrive at any speed, for an impact or a flyby probe. It starts matched to
 its origin, or in orbit there, as usual. Nothing is spent at the end, so the `arrive` event has a `dv_km_s` of 0, and

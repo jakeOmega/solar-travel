@@ -371,6 +371,7 @@ pub fn coast_grid(r: Vec3, v: Vec3, time: f64, n: usize, mu: f64) -> Vec<f64> {
 }
 
 /// A trip with one burn at each end.
+#[derive(Clone)]
 pub struct Direct {
     /// It leaves at once.
     pub seed: Seed,
@@ -379,6 +380,7 @@ pub struct Direct {
 }
 
 /// A burn or a coast.
+#[derive(Clone)]
 pub struct Phase {
     pub time: f64,
     pub dv: f64,
@@ -388,6 +390,7 @@ pub struct Phase {
 }
 
 /// The refined optimum, in SI units.
+#[derive(Clone)]
 pub struct Full {
     /// Departure after t0
     pub delay: f64,

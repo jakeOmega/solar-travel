@@ -305,7 +305,11 @@ function results() {
   if (ships.some(s => driveOf(s).note.includes("Solar powered"))) note("Solar-powered drives lose thrust far from the Sun. The planner keeps it constant.");
   const planet = centerOf(catalog, query.origin, query.destination), away = moonsOf(catalog).filter(m => [query.origin, query.destination].includes(m.id));
   if (planet) note(`Only ${names[planet]}'s gravity pulls on the ships on the way, not the Sun's.`);
-  else for (const m of away) note(`At ${names[m.id]}, the trip includes ${names[m.planet]}'s gravity from ${num(m.from_planet_km)} km out, but where the moon is on its orbit only counts for flybys of other moons.`);
+  else for (const m of away) {
+    const dated = ships.map(s => s.trip?.events.find(e => e.body === m.id)).filter(Boolean).map(e => !!e.moon_dates);
+    note(`At ${names[m.id]}, the trip includes ${names[m.planet]}'s gravity from ${num(m.from_planet_km)} km out. ${!dated.includes(true) ? "Where the moon is on its orbit that day isn't counted."
+      : `It goes by where the moon is on the day${dated.includes(false) ? ", except for ships with very weak engines" : ""}.`}`);
+  }
   const swings = away.filter(m => ships.some(s => s.trip?.events.some(e => e.body === m.id && e.moons?.length)));
   if (!planet && swings.length) note(moonPassesNote(swings.map(m => names[m.planet]), !ships.some(s => s.trip?.moon_guess)));
   for (const [text] of orbiting.notes(query, [query.origin, query.destination])) note(text);

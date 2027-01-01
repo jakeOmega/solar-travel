@@ -340,11 +340,6 @@ impl Moorings {
         self.0[end].accel
     }
 
-    /// The delta-v at an end without flybys of moons
-    pub fn plain(&self, end: usize, speed: f64) -> f64 {
-        self.0[end].ways.iter().filter(|way| way.hops.is_empty()).map(|way| way.cost(speed)).fold(f64::INFINITY, f64::min)
-    }
-
     pub fn at(&self, body: usize) -> Option<&Mooring> {
         self.0.iter().find(|m| m.body == body)
     }
