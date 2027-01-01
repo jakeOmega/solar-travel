@@ -245,6 +245,7 @@ async function refresh(signal) {
     s.trip = s.result?.trip;
     s.course = s.trip && new Course(s.trip, query.origin, query.destination);
   }
+  map.showMoons(catalog, query.date);
   map.scene = { orbits: sky.orbits, eph: sky.eph, day: 0, names, major, origin: query.origin, destination: query.destination,
     racers: ships.filter(s => s.course), ...around(catalog, sky.eph, sky.orbits) };
   if (map.touched) map.draw(); else map.fit();

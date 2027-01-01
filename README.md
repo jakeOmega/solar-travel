@@ -69,7 +69,9 @@ Pluto. They need the Rattle backend or the web version.
   fitted to published theories by `prototype/moons.py`.
 - Engines that are weak next to the planet's pull wind from one orbit to the other over many turns. Turning into the plane
   of a tilted orbit is counted between moons, but not for a planet's own orbit.
-- The maps, launch windows and the grand tour don't have moons.
+- **On any trip's map**, zoom in on a planet or double-click it to see its moons where they are on the date, with orbits and sizes to scale.
+  The map then stays with the planet as time goes on. This works in the planner, the race, the grand tour and the launch windows.
+- Trips in the travel-time maps, launch windows and the grand tour don't go to moons.
 
 ## To the stars
 

@@ -143,6 +143,7 @@ async function present(q, tour, signal) {
   stop();
   shown = tour && { ...tour, legs: tour.legs.map((l, i) => ({ ...l, trip: trips[i] })) };
   const places = [q.start, ...q.stops];
+  map.showMoons(catalog, q.date);
   map.scene = { orbits, eph, trip: shown && join(shown, eph), day: 0, names, major, origin: q.start, destination: tour?.legs.at(-1).to ?? q.stops[0], stops: places };
   map.fit();
   $("timebox").hidden = !tour;

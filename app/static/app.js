@@ -353,6 +353,7 @@ function show(trip) {
   day = trip ? trip.depart_day : 0;
   stop();
   const close = around(catalog, eph, orbits);
+  map.showMoons(catalog, query.date);
   map.scene = { orbits, eph, trip, day, names, major, origin: query.origin, destination: query.destination, ...close };
   crew.load(trip && close ? fromSun(trip, eph.home) : trip, eph.home ?? eph, query.origin, query.destination);
   $("speed-title").textContent = `Speed relative to ${close?.center.name ?? "the Sun"}, km/s`;

@@ -245,6 +245,7 @@ async function load() {
     const length = trip ? Math.min(120000, Math.max(1, trip.arrive_day)) : 1;
     const [{ orbits }, eph] = await Promise.all([getJSON(`/api/orbits?date=${dates[i]}`, signal), getJSON(`/api/ephemeris?date=${dates[i]}&days=${length}`, signal)]);
     details(trip, q, dates[i], dvs[j], dv);
+    map.showMoons(catalog, dates[i]);
     map.scene = { orbits, eph, trip, day: 0, names, major, origin: q.origin, destination: q.destination };
     map.fit();
     $("results").classList.remove("stale");
