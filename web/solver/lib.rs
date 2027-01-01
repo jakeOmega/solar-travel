@@ -8,6 +8,8 @@ mod assist;
 #[path = "../../backend/src/bodies.rs"]
 #[allow(dead_code)] // reading files
 mod bodies;
+#[path = "../../backend/src/dated.rs"]
+mod dated;
 #[path = "../../backend/src/far.rs"]
 mod far;
 #[path = "../../backend/src/flybys.rs"]
@@ -20,6 +22,8 @@ mod json;
 mod lambert;
 #[path = "../../backend/src/least.rs"]
 mod least;
+#[path = "../../backend/src/meet.rs"]
+mod meet;
 #[path = "../../backend/src/moons.rs"]
 mod moons;
 #[path = "../../backend/src/moor.rs"]

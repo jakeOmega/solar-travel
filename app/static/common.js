@@ -134,8 +134,16 @@ export function moonPasses(e, names) {
   return `Passes ${list(runs.map(({ id, n }) => names[id] + (n > 2 ? ` ${n} times` : n > 1 ? " twice" : "")))} ${e.type === "depart" ? "on the way out" : "on the way in"}, ${duration(e.moon_days)}`;
 }
 
-/** What to know about those flybys.  `planets`: where they are. */
-export const moonPassesNote = planets => `The flybys of moons at ${list(planets)} take it that each moon is in the right place when the ship gets there, with one turn around the planet for each leg. A real trip may have to wait longer or steer more.`;
+/**
+ * The trips of a reply that count.  The solver first sends some that take it that moons are wherever a flyby needs them,
+ * and then, if it can, ones that go by where the moons are.
+ */
+export const standing = trips => trips.some(t => t.moon_guess === false) ? trips.filter(t => !t.moon_guess) : trips;
+
+/** What to know about those flybys.  `planets`: where they are.  `dated`: whether they go by where the moons are on the day. */
+export const moonPassesNote = (planets, dated) => dated
+  ? `The flybys of moons at ${list(planets)} go by where the moons are on those days, and the delta-v includes the steering between them. Zoom in on the planet on the map to see them.`
+  : `The flybys of moons at ${list(planets)} take it that each moon is in the right place when the ship gets there, with one turn around the planet for each leg. A real trip may have to wait longer or steer more.`;
 
 /** What a ship can do: exhaust speed and delta-v in km/s, acceleration at start and end in g. */
 export function abilities(s) {

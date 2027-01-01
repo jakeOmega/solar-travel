@@ -204,6 +204,8 @@ pub struct Search<'a> {
     pub moorings: Option<&'a Moorings>,
     /// The destination, if the ship may arrive there at any speed
     pub passes: Option<usize>,
+    /// Dates to leave and to arrive, if the moons at that end have set them
+    pub pins: [Option<f64>; 2],
 }
 
 /// A flyby whose size of burn and turn beyond the planet's reach are still apart.

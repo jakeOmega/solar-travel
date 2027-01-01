@@ -65,7 +65,10 @@ def solve(q):
     with urllib.request.urlopen(req) as r:
         lines = [json.loads(x) for x in r]
     assert lines[-1].get("done"), lines[-1]
-    return sorted((x["trip"] for x in lines[:-1]), key=lambda t: t["arrive_day"])
+    trips = [x["trip"] for x in lines[:-1]]
+    if any(t.get("moon_guess") is False for t in trips):      # these replace those that guess where moons are
+        trips = [t for t in trips if not t.get("moon_guess")]
+    return sorted(trips, key=lambda t: t["arrive_day"])
 
 
 def body_at(eph, body, day):
@@ -344,6 +347,13 @@ def test_moons():
         assert 1 <= len(e["moons"]) <= 8 and set(e["moons"]) <= {"io", "europa", "ganymede", "callisto"}
         assert 5 < e["moon_days"] < 400 and abs(sum(e["dv_km_s"] for e in best["events"]) - best["dv_used_km_s"]) < 1e-6
         day = np.array(best["path"]["day"])
+        # the path meets each moon where it is on that day
+        assert best["moon_guess"] is False and len(e["moon_dates"]) == len(e["moons"])
+        for moon, when in zip(e["moons"], e["moon_dates"]):
+            at = np.array(best["path"]["pos"])[np.abs(day - when).argmin()]
+            jupiter = body_at(get(f"/api/ephemeris?date=2027-01-01&days=1&from={when}"), "jupiter", 0)
+            around = body_at(get(f"/api/ephemeris?date=2027-01-01&days=1&from={when}&center=jupiter"), moon, 0)
+            assert np.linalg.norm(at - jupiter - around) * 1.496e8 < 3000
         assert (np.diff(day) >= 0).all() and best["dv_used_km_s"] < 16.02
     free, bound = (least(origin="io", destination="earth", date="2027-01-01", accel_g=1, within_days=36525, flybys=f)[0] for f in (True, False))
     assert free["dv_used_km_s"] < bound["dv_used_km_s"] and free["events"][0]["moons"] and "moons" not in bound["events"][0]

@@ -32,7 +32,7 @@ fn unpack(on: &Search, z: &[f64], arrive: f64, like: &mut Plan) {
     for (date_, &x) in like.dates.iter_mut().zip(&z[..last]) {
         *date_ = date(x);
     }
-    like.dates[0] = like.dates[0].max(on.earliest);
+    like.dates[0] = on.pins[0].unwrap_or(like.dates[0].max(on.earliest));
     like.dates[last] = arrive;
     for (burn, x) in like.burns.iter_mut().zip(z[last..].chunks_exact(4)) {
         burn.t = date(x[0]);
@@ -49,18 +49,23 @@ fn smooth_cost(on: &Search, route: &[usize], plan: &Plan, soft: f64) -> f64 {
             part.body.map_or(change, |body| on.end(body, change))
         }
         Some(bend) => {
-            let (na, nb) = (a.norm(), b.norm());
-            let slow = na.min(nb);
-            let edge = soft / slow.max(1.0);
-            let short = 0.5 * (bend.short + (bend.short * bend.short + edge * edge).sqrt());
-            let apart = round(bend.gain * bend.gain) + 2.0 * slow * (0.5 * short).sin();
-            on.trimmed(if bend.short > 0.0 { apart.min(round(na * na + nb * nb - 2.0 * na * nb * bend.short.cos())) } else { apart })
+            on.trimmed(soft_bend(bend, a.norm(), b.norm(), soft))
         }
     })
 }
 
+/// The burn at a flyby between two speeds, with its corners rounded off by `soft` m/s.
+pub fn soft_bend(bend: &Bend, na: f64, nb: f64, soft: f64) -> f64 {
+    let round = |x2: f64| (x2 + soft * soft).sqrt() - soft;
+    let slow = na.min(nb);
+    let edge = soft / slow.max(1.0);
+    let short = 0.5 * (bend.short + (bend.short * bend.short + edge * edge).sqrt());
+    let apart = round(bend.gain * bend.gain) + 2.0 * slow * (0.5 * short).sin();
+    if bend.short > 0.0 { apart.min(round(na * na + nb * nb - 2.0 * na * nb * bend.short.cos())) } else { apart }
+}
+
 /// BFGS with slopes by differences, until three steps in a row gain less than `enough`.  Returns the least f found.
-fn descend(f: &mut impl FnMut(&[f64]) -> f64, x: &mut Vec<f64>, steps: usize, enough: f64) -> f64 {
+pub fn descend(f: &mut impl FnMut(&[f64]) -> f64, x: &mut Vec<f64>, steps: usize, enough: f64) -> f64 {
     let n = x.len();
     let mut here = f(x);
     if n == 0 || here >= NEVER {
@@ -291,8 +296,8 @@ pub fn settle(on: &Search, route: &[usize], start: &Plan, latest: f64, held: boo
         for (i, date) in plan.dates.iter_mut().enumerate() {
             *date = start.dates[i] + z[i] * paces[i];
         }
-        plan.dates[0] = if held { start.dates[0] } else { plan.dates[0].max(on.earliest) };
-        plan.dates[last] = plan.dates[last].min(latest);
+        plan.dates[0] = on.pins[0].unwrap_or(if held { start.dates[0] } else { plan.dates[0].max(on.earliest) });
+        plan.dates[last] = on.pins[1].unwrap_or(plan.dates[last].min(latest));
         for (i, burn) in plan.burns.iter_mut().enumerate() {
             let x = &z[last + 1 + 4 * i..];
             burn.t = start.burns[i].t + x[0] * pace(sizes[i]);

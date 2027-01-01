@@ -22,8 +22,6 @@ const ANGLES: usize = 45;
 const ROWS: usize = 60;
 /// The fastest pass of a moon looked at, over the moon's own speed
 const FASTEST: f64 = 1.5;
-/// Moons whose orbits are tilted by more than this to the first one's don't take part, rad
-const TILTED: f64 = 0.1;
 
 /// Moons passed on the way, in order, as indices in MOONS
 #[derive(Clone, Copy, Default)]
@@ -35,6 +33,16 @@ pub struct Passes {
 impl Passes {
     pub fn list(&self) -> &[usize] {
         &self.list[..self.count]
+    }
+
+    /// From indices in MOONS
+    pub fn of(moons: impl Iterator<Item = usize>) -> Passes {
+        let mut out = Passes::default();
+        for moon in moons.take(MOST) {
+            out.list[out.count] = moon;
+            out.count += 1;
+        }
+        out
     }
 
     pub fn reversed(mut self) -> Passes {
@@ -75,16 +83,16 @@ impl Label {
 }
 
 /// An orbit around the planet: energy, angular momentum, and the time for one turn or to get away
-struct Path {
-    energy: f64,
-    spin: f64,
+pub struct Path {
+    pub energy: f64,
+    pub spin: f64,
     /// Nearest and farthest from the planet
-    low: f64,
-    high: f64,
-    time: f64,
+    pub low: f64,
+    pub high: f64,
+    pub time: f64,
 }
 
-fn path(mu: f64, r: f64, speed: f64, angle: f64) -> Path {
+pub fn path(mu: f64, r: f64, speed: f64, angle: f64) -> Path {
     let round = (mu / r).sqrt();
     let (ahead, out) = (round + speed * angle.cos(), speed * angle.sin());
     let energy = 0.5 * (ahead * ahead + out * out) - mu / r;
@@ -106,7 +114,7 @@ pub fn ways(home: &Moon, radius: f64, accel: f64) -> Vec<Vec<Hop>> {
     let planet = &BODIES[home.planet];
     let (mu, Some(close)) = (home.pull(), orbits(home.planet)) else { return Vec::new() };
     let inside = 0.2 * planet.axis * AU * (mu / (3.0 * MU_SUN)).cbrt(); // beyond this the Sun pulls too hard
-    let moons: Vec<(usize, &Moon)> = MOONS.iter().enumerate().filter(|(_, m)| m.planet == home.planet && m.flyable() && m.apart(home) < TILTED).collect();
+    let moons: Vec<(usize, &Moon)> = MOONS.iter().enumerate().filter(|(_, m)| m.planet == home.planet && m.flyable() && m.joins(home)).collect();
     let Some(start) = MOONS.iter().position(|m| m.name == home.name) else { return Vec::new() };
     if moons.iter().all(|(i, _)| *i == start) || home.speed() * 0.2 / accel > 0.05 * home.month() * DAY {
         return Vec::new();

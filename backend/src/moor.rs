@@ -57,6 +57,8 @@ struct Way {
     fall: f64,
     /// For a way past other moons, one for each row of the table
     hops: Vec<Hop>,
+    /// It is flown on dates already known, so that its time is all there is.
+    dated: bool,
 }
 
 /// Follows a burn along the path from a circular orbit, or from the lowest point of a fall, in units where the body's
@@ -105,7 +107,7 @@ impl Way {
     fn straight(mu: f64, radius: f64, accel: f64) -> Way {
         let speed = (mu / radius).sqrt();
         let table = burn_out(accel * radius * radius / mu, 1.0);
-        Way { table: table.into_iter().map(|(v, dv)| (v * speed, dv * speed)).collect(), fall: 0.0, hops: Vec::new() }
+        Way { table: table.into_iter().map(|(v, dv)| (v * speed, dv * speed)).collect(), fall: 0.0, hops: Vec::new(), dated: false }
     }
 
     /// Down to `low` first, if the engine is strong enough to brake for that in a small part of the fall.
@@ -120,7 +122,7 @@ impl Way {
         }
         let speed = (mu / low).sqrt();
         let table = burn_out(accel * low * low / mu, slow * radius / low / speed);
-        Some((Way { table: table.into_iter().map(|(v, dv)| (v * speed, brake + dv * speed)).collect(), fall, hops: Vec::new() }, brake))
+        Some((Way { table: table.into_iter().map(|(v, dv)| (v * speed, brake + dv * speed)).collect(), fall, hops: Vec::new(), dated: false }, brake))
     }
 
     /// The same from an orbit around a moon.  Each speed up to now relative to the moon is now what the ship has once
@@ -135,7 +137,13 @@ impl Way {
 
     /// Past other moons
     fn hopping(hops: Vec<Hop>) -> Way {
-        Way { table: hops.iter().map(|h| (h.speed, h.dv)).collect(), fall: 0.0, hops }
+        Way { table: hops.iter().map(|h| (h.speed, h.dv)).collect(), fall: 0.0, hops, dated: false }
+    }
+
+    /// Past other moons on known dates, for about this speed far away
+    fn dated(&Known { speed, dv, slope, time, passes }: &Known) -> Way {
+        let hop = |share: f64| Hop { speed: speed * (1.0 + share), dv: dv + slope * share * speed, time, passes };
+        Way { dated: true, ..Way::hopping(vec![hop(-0.3), hop(0.3)]) }
     }
 
     /// The time without a burn on the way to some speed, s, and the moons passed
@@ -213,7 +221,7 @@ impl Mooring {
             if way.hops.is_empty() { time <= 0.02 * length } else { time < (cost - way.cost(speed)) / budget * length }
         };
         // if the straight way is too dear, any other will do
-        let keep = |way: &&Way| (cost > 0.9 * budget && !way.hops.is_empty()) || worth(way);
+        let keep = |way: &&Way| way.dated || (cost > 0.9 * budget && !way.hops.is_empty()) || worth(way);
         Mooring { ways: self.ways.iter().filter(keep).cloned().collect(), ..self.clone() }
     }
 
@@ -250,7 +258,7 @@ impl Mooring {
     /// How much longer it takes than the same change of speed away from the body
     fn time(&self, way: &Way, speed: f64) -> f64 {
         let burn = |dv: f64| burn_up(dv / self.c, self.accel, self.exhaust, self.c).0;
-        way.coast(speed).0 + (burn(way.cost(speed)) - burn(speed)).max(0.0)
+        way.coast(speed).0 + if way.dated { 0.0 } else { (burn(way.cost(speed)) - burn(speed)).max(0.0) }
     }
 
     fn end(&self, way: Option<usize>, speed: f64) -> End {
@@ -281,6 +289,18 @@ pub struct End {
     pub passes: Passes,
 }
 
+/// A way past other moons whose dates are known
+#[derive(Clone, Copy)]
+pub struct Known {
+    /// Far away, m/s
+    pub speed: f64,
+    pub dv: f64,
+    /// How much more a little more speed costs
+    pub slope: f64,
+    pub time: f64,
+    pub passes: Passes,
+}
+
 /// The orbits at both ends
 pub struct Moorings([Mooring; 2]);
 
@@ -301,6 +321,28 @@ impl Moorings {
     /// take years, so only falls that are short next to the trip are worth their time.
     pub fn for_length(&self, length: f64, budget: f64) -> Moorings {
         Moorings([0, 1].map(|i| self.0[i].quick(length, budget)))
+    }
+
+    /// Without flybys of moons, or with just these at the ends that have some
+    pub fn with(&self, known: [Option<Known>; 2]) -> Moorings {
+        Moorings([0, 1].map(|i| {
+            let m = &self.0[i];
+            let ways = match &known[i] {
+                Some(known) => vec![Way::dated(known)],
+                None => m.ways.iter().filter(|way| way.hops.is_empty()).cloned().collect(),
+            };
+            Mooring { ways, ..m.clone() }
+        }))
+    }
+
+    /// Acceleration at one end
+    pub fn accel(&self, end: usize) -> f64 {
+        self.0[end].accel
+    }
+
+    /// The delta-v at an end without flybys of moons
+    pub fn plain(&self, end: usize, speed: f64) -> f64 {
+        self.0[end].ways.iter().filter(|way| way.hops.is_empty()).map(|way| way.cost(speed)).fold(f64::INFINITY, f64::min)
     }
 
     pub fn at(&self, body: usize) -> Option<&Mooring> {
