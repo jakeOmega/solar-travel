@@ -7,9 +7,12 @@
 //!
 //! The path that ignores the limit solves the problem for a limit equal to its own closest approach.
 //! From there the limit grows step by step to the real one, and phases come and go as needed.
+//!
+//! A ship that doesn't stop has no last burn.  Its phase keeps next to no length, and q ends at 0 instead of the speed
+//! matching.
 use crate::bodies::{C, MU_SUN};
 use crate::lambert::{lambert, POLE};
-use crate::thrust::{burn_down, burn_up, coast_grid, costates, largest, Answer, Flight, Full, Phase, Shooting, FLIP};
+use crate::thrust::{burn_down, burn_up, coast_grid, costates, largest, Answer, Flight, Full, Phase, Shooting, FLIP, NOTHING};
 use crate::vector::{solve_linear, vec3, Vec3};
 
 const PHASES: usize = 6;
@@ -129,7 +132,8 @@ impl Bend<'_, '_> {
         let (dr, du) = on.gap(&x, total);
         let size: f64 = self.unit.iter().zip(z).map(|(a, b)| a * b).sum();
         let mut f = [0.0; UNKNOWNS];
-        f[..6].copy_from_slice(&[dr.x, dr.y, dr.z, du.x, du.y, du.z]);
+        let end = if on.task.stops { du } else { x.q };
+        f[..6].copy_from_slice(&[dr.x, dr.y, dr.z, end.x, end.y, end.z]);
         f[6] = size - 1.0;
         f[15] = touch.r.norm() - self.radius;
         f[7] = touch.r.dot(touch.u) / touch.r.norm();
@@ -141,9 +145,12 @@ impl Bend<'_, '_> {
             for (k, phase) in switches.into_iter().enumerate() {
                 f[9 + k] = over(phase);
             }
+            if !on.task.stops {
+                f[12] = z[TIMES.end - 1] - NOTHING;
+            }
         } else {
             let (from, to) = if self.shape == Shape::LastBurn { (0, 1) } else if self.shape == Shape::Coast { (0, 4) } else { (3, 4) };
-            f[9] = w(to) - w(from);
+            f[9] = if on.task.stops { w(to) - w(from) } else { z[TIMES.end - 1] - NOTHING };
             f[10] = if self.limited { z[8] + z[11] - FLIP * total } else { over(from) };
             // the phases left out have no length
             for (k, phase) in (0..PHASES).filter(|&phase| !self.shape.has(phase)).enumerate() {
@@ -275,6 +282,10 @@ impl Bend<'_, '_> {
         let none = 1e-9 * total;
         let mut shape = got.shape;
         let t = &mut z[TIMES];
+        // without a last burn the ship coasts to the end
+        if !self.on.task.stops && t[4] < -none {
+            return Err(());
+        }
         match got.shape {
             Shape::Coast if t[1] < -none => {
                 shape = Shape::FirstBurn;
@@ -475,7 +486,7 @@ impl Shooting<'_> {
                 let (r2, v2) = self.sky.state(task.destination, leave + total - lag2);
                 let (w1, x1) = lambert(r1, place, arcs[0], MU_SUN, backward)?;
                 let (x2, w2) = lambert(place, r2, arcs[1], MU_SUN, backward)?;
-                let kicks = [w1 - v1, x2 - x1, v2 - w2];
+                let kicks = [w1 - v1, x2 - x1, if task.stops { v2 - w2 } else { Vec3::ZERO }];
                 if kicks.iter().any(|k| !(k.norm() < 0.99 * C)) {
                     return None;
                 }
@@ -584,7 +595,7 @@ impl Shooting<'_> {
         }
         Some((high, [
             p.x, p.y, p.z, q.x, q.y, q.z, 1.0 / size,
-            t[0], coasts.0, part * t[1], (1.0 - part) * t[1], coasts.1, t[2],
+            t[0], coasts.0, part * t[1], (1.0 - part) * t[1], coasts.1, t[2].max(NOTHING),
             after.x, after.y, after.z,
         ]))
     }
@@ -695,7 +706,7 @@ impl Bend<'_, '_> {
         let mut switch = 1.0_f64;
         let total: f64 = got.z[TIMES].iter().sum();
         // a phase may have shrunk to nothing
-        let lasts = |phase: usize| self.shape.has(phase) && got.z[TIMES.start + phase] > 1e-9 * total;
+        let lasts = |phase: usize| self.shape.has(phase) && (phase + 1 < PHASES || on.task.stops) && got.z[TIMES.start + phase] > 1e-9 * total;
         self.miss(&got.z, |phase, x| {
             if !lasts(phase) {
                 return;

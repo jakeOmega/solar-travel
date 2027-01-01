@@ -116,6 +116,8 @@ pub struct Mooring {
     ways: Vec<Way>,
     /// Longest fall that instant burns may choose, s
     patience: f64,
+    /// The ship arrives here at any speed, and doesn't stay.
+    passed: bool,
 }
 
 impl Mooring {
@@ -125,7 +127,7 @@ impl Mooring {
             ways.push(Way::straight(mu, radius, accel));
             ways.extend(Way::dive(mu, radius, usual, accel));
         }
-        Mooring { body, accel, exhaust, ways, patience: f64::INFINITY }
+        Mooring { body, accel, exhaust, ways, patience: f64::INFINITY, passed: false }
     }
 
     fn quick(&self) -> impl Iterator<Item = &Way> {
@@ -138,6 +140,9 @@ impl Mooring {
 
     /// Delta-v to leave at `speed`, or to stop from it
     pub fn cost(&self, speed: f64) -> f64 {
+        if self.passed {
+            return 0.0;
+        }
         self.cheapest(speed).map_or(speed, |way| way.cost(speed))
     }
 
@@ -153,6 +158,9 @@ impl Mooring {
     }
 
     fn end(&self, way: Option<usize>, speed: f64) -> End {
+        if self.passed {
+            return End { dv: speed, time: 0.0, fall: 0.0 };
+        }
         let way = match way {
             Some(i) => self.ways.get(i).or(self.ways.first()),
             None => self.cheapest(speed),
@@ -178,6 +186,10 @@ pub struct Moorings([Mooring; 2]);
 impl Moorings {
     pub fn new(ends: [(usize, f64); 2], task: &Task) -> Moorings {
         let first = Mooring::new(ends[0], task.accel, task.exhaust);
+        if !task.stops {
+            let last = Mooring { body: ends[1].0, accel: task.accel, exhaust: task.exhaust, ways: Vec::new(), patience: f64::INFINITY, passed: true };
+            return Moorings([first, last]);
+        }
         // The ship is lighter at the end.  This takes it that the last burn is half over.
         let least = Mooring::new(ends[1], task.accel, task.exhaust).cost(0.0);
         let light = ((task.budget - 0.5 * least).max(0.0) / task.exhaust).min(600.0).exp();
@@ -226,7 +238,7 @@ impl Moorings {
 
     /// Roughly the same
     pub fn rough(&self, task: &Task) -> Option<Task> {
-        self.rest(task, [Some(0); 2], 0.5)
+        self.rest(task, [Some(0); 2], if task.stops { 0.5 } else { 1.0 })
     }
 
     /// Solves a trip so that it and its orbits fit the budget together.  `solve` returns a trip with the delta-v of its
@@ -236,7 +248,7 @@ impl Moorings {
         let mut best: Option<(f64, (Task, T, [End; 2]))> = None;
         let mut ways = straight;
         for turn in 0..2 {
-            let mut share = 0.5;
+            let mut share = if task.stops { 0.5 } else { 1.0 };
             let mut aim = task.budget;
             let mut fitted = None;
             for step in 0..5 {
@@ -245,7 +257,9 @@ impl Moorings {
                 let ends = [self.0[0].end(ways[0], burns.first), self.0[1].end(ways[1], burns.last)];
                 let total = burns.all - burns.first - burns.last + ends[0].dv + ends[1].dv;
                 let idle = burns.all < 0.99 * one.budget; // the engine is the limit
-                share = (burns.first / (burns.first + burns.last).max(1e-9)).clamp(0.01, 0.99);
+                if task.stops {
+                    share = (burns.first / (burns.first + burns.last).max(1e-9)).clamp(0.01, 0.99);
+                }
                 let fits = total <= 1.001 * task.budget && (idle || total >= 0.997 * task.budget);
                 // at first it is mostly the share that is off
                 if step > 0 && (total > task.budget || !idle) {

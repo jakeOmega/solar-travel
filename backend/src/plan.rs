@@ -117,7 +117,7 @@ fn others(
         horizon = horizon.min(1.02 * length);
         report(&one, Found::Direct(direct), ends);
     }
-    let on = Search { sky, stop, budget, accel, earliest: t0, sun_min, orbits: None, trim: f64::INFINITY, moorings };
+    let on = Search { sky, stop, budget, accel, earliest: t0, sun_min, orbits: None, trim: f64::INFINITY, moorings, passes: task.passes() };
     let ends = |route: &[usize], plan: &Plan| moorings.map(|m| m.of_plan(&on, route, plan));
     // Instant burns flatter a trip by up to its burn time, so a smaller lead over a fully solved
     // trip means nothing.  Nor does one under 0.1%, or under 5% for the same trip again: direct, and

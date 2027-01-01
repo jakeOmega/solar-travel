@@ -3,6 +3,7 @@
 //! A ship can't stop at the Sun, so such a trip starts or ends on a circular orbit SUN_ORBIT from it,
 //! moving with that orbit, as other trips match the motion of a body.  The orbit lies in the plane of
 //! the other body's own.  Any place on it will do, so this tries places all round and keeps the soonest.
+//! A ship that doesn't stop only has to get that near.
 use crate::bodies::*;
 use crate::moor::{End, Moorings};
 use crate::plan::{plan as plan_one, Found};
@@ -49,7 +50,8 @@ pub fn plan(
     let other = if task.origin == SUN { task.destination } else { task.origin };
     let from = 0.75 * facts(other).axis.min(facts(VENUS).axis);
     let round = (MU_SUN / (SUN_ORBIT * AU)).sqrt();
-    if task.budget < round * ((2.0 * from / (from + SUN_ORBIT)).sqrt() - 1.0) {
+    let joins = task.stops || task.origin == SUN;
+    if joins && task.budget < round * ((2.0 * from / (from + SUN_ORBIT)).sqrt() - 1.0) {
         return;
     }
     let mut best: Option<(f64, usize)> = None;

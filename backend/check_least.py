@@ -1,5 +1,7 @@
 """Checks trips of the least delta-v against the earliest-arrival search, which finds its trips in another way:
-python3 backend/check_least.py [http://localhost:8000] [TRIPS]
+python3 backend/check_least.py [http://localhost:8000] [TRIPS] [pass]
+
+With "pass", the ships don't stop at their destination.
 
 A budget a little under the least one must not arrive in time.  If it does, the least one wasn't the least.
 """
@@ -12,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8000"
 COUNT = int(sys.argv[2]) if len(sys.argv) > 2 else 60
 LESS = 0.97
+STOP = "pass" not in sys.argv
 
 
 def trips(**ask):
@@ -23,7 +26,7 @@ def one(seed):
     pick = random.Random(seed)
     a, b = pick.sample(BODIES, 2)
     trip = {"origin": a, "destination": b, "date": f"{pick.randint(1960, 2100)}-{pick.randint(1, 12):02}-15",
-            "accel_g": pick.choice([0.05, 1, 3])}
+            "accel_g": pick.choice([0.05, 1, 3]), "stop": STOP}
     days = 365.25 * 10 ** pick.uniform(-0.5, 1.4)
     flybys = pick.random() < 0.3
     found = trips(**trip, within_days=days, flybys=flybys)

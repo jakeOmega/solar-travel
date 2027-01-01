@@ -9,6 +9,9 @@
 //! burn, coast, burn.  When the budget is not used up, the engine runs except for the shortest
 //! allowed coast: then W is equal at both switches and m ends at 0.  The costates and m share an
 //! arbitrary scale, fixed by their starting size, which keeps Newton's method well scaled.
+//!
+//! A ship that doesn't stop has no use for a change of speed at the end, so q ends at 0 there and the second burn
+//! is gone.  Its phase stays, with next to no length, so that the unknowns are the same.
 use crate::bodies::{is_star, Sky, AU, C, DAY, MU_SUN, YEAR};
 use crate::far;
 use crate::lambert::{lambert, min_sun_distance};
@@ -167,6 +170,8 @@ pub struct Seed {
     e1: Vec3,
     e2: Vec3,
     pub w1: Vec3,
+    /// Velocity at the end of the arc
+    pub w2: Vec3,
     pub r1: Vec3,
     pub sun: f64,
 }
@@ -184,12 +189,19 @@ pub struct Task {
     pub budget: f64,
     /// Keep-out distance from the Sun, AU
     pub sun_min: f64,
+    /// It matches the destination's motion on arrival.  Otherwise it only has to get there, at any speed.
+    pub stops: bool,
 }
 
 impl Task {
     /// To or from a star
     pub fn interstellar(&self) -> bool {
         is_star(self.origin) || is_star(self.destination)
+    }
+
+    /// The destination, if the ship doesn't stop there
+    pub fn passes(&self) -> Option<usize> {
+        (!self.stops).then_some(self.destination)
     }
 
     /// Longest trip to look for, s
@@ -223,7 +235,7 @@ fn fast_model(sky: &Sky, task: &Task, start: Option<(Vec3, Vec3)>, eff: f64, way
             Way::Straight => ((r2 - r1) / eff, (r2 - r1) / eff),
             _ => lambert(r1, r2, eff, MU_SUN, way == Way::Backward)?,
         };
-        let (e1, e2) = (w1 - v1, v2 - w2);
+        let (e1, e2) = (w1 - v1, if task.stops { v2 - w2 } else { Vec3::ZERO });
         let (n1, n2) = (e1.norm(), e2.norm());
         let kick = |n: f64| C * (n / C).min(0.9999).atanh();
         let (dv1, dv2) = (kick(n1), kick(n2));
@@ -238,7 +250,7 @@ fn fast_model(sky: &Sky, task: &Task, start: Option<(Vec3, Vec3)>, eff: f64, way
         let lag2 = b2 - x2 / (C * (dv2 / C).tanh()).max(1e-9);
         let tof = eff + lag1 + lag2;
         out = Some(Seed {
-            eff, tof, dv1, dv2, coast: tof - b1 - b2, b1, b2, lag1, e1: e1 / n1, e2: e2 / n2, w1, r1,
+            eff, tof, dv1, dv2, coast: tof - b1 - b2, b1, b2, lag1, e1: e1 / n1, e2: if task.stops { e2 / n2 } else { e2 }, w1, w2, r1,
             sun: min_sun_distance(r1, w1, r2, w2, MU_SUN),
         });
     }
@@ -400,6 +412,8 @@ impl Full {
 /// Costates p and q at departure, lengths of the three phases, budget multiplier m at departure.
 const UNKNOWNS: usize = 10;
 type Unknowns = [f64; UNKNOWNS];
+/// Length of the second burn of a ship that doesn't stop
+pub const NOTHING: f64 = 1e-9;
 /// Largest miss of an accepted answer.
 const CLOSE: f64 = 1e-6;
 
@@ -487,12 +501,12 @@ impl Shooting<'_> {
     /// Unknowns from the fast model: costates that point the primer along each burn, through the
     /// linear coast map.  Also sets the coast's steps and guesses what limits the trip.
     fn guess(&mut self, seed: &Seed) -> Option<Unknowns> {
-        let (b1, b2) = ((seed.b1 / self.time).max(1e-9), (seed.b2 / self.time).max(1e-9));
+        let (b1, b2) = ((seed.b1 / self.time).max(1e-9), (seed.b2 / self.time).max(NOTHING));
         let tc = (seed.tof / self.time - b1 - b2).max(FLIP * seed.tof / self.time);
         let gam = 1.0 / (1.0 - seed.w1.dot(seed.w1) / (C * C)).sqrt();
         let after = Flight::coasting(seed.r1 / self.length, seed.w1 / self.speed * gam);
         self.coast = [COAST_STEPS, COAST_STEPS / 3].map(|n| coast_grid(after.r, after.u, tc, n, self.on.mu));
-        // W = m = 1 at both ends of the coast
+        // W = m = 1 at both ends of the coast, or W = 0 at the second if the ship doesn't stop
         let p = after.primer(seed.e1 / gam, seed.e2 / gam, tc, &self.coast[0], &self.on)?;
         let q = seed.e1 + p * (b1 / (seed.dv1 / C).cosh());
         let size = (p.dot(p) + q.dot(q)).sqrt();
@@ -525,6 +539,8 @@ impl Shooting<'_> {
         let x3 = x2.fly(z[8], burn, self.power, &self.on, &mut keep);
         let total = z[6] + z[7] + z[8];
         let (dr, du) = self.gap(&x3, total);
+        let end = if self.task.stops { du } else { x3.q };
+        let second = if self.task.stops { x2.switch(c) - x1.switch(c) } else { z[8] - NOTHING };
         // spare budget is worth nothing
         let (first, last) = if self.limited {
             (x3.m, z[7] - FLIP * total)
@@ -532,7 +548,7 @@ impl Shooting<'_> {
             (x1.switch(c) - x1.m, (x3.dv - self.budget) / self.budget.min(1.0))
         };
         let size: f64 = self.unit.iter().zip(z).map(|(a, b)| a * b).sum();
-        ([dr.x, dr.y, dr.z, du.x, du.y, du.z, first, x2.switch(c) - x1.switch(c), last, size - 1.0], x3)
+        ([dr.x, dr.y, dr.z, end.x, end.y, end.z, first, second, last, size - 1.0], x3)
     }
 
     fn slopes(&self, z: &Unknowns, here: &Unknowns) -> [Unknowns; UNKNOWNS] {
@@ -1018,10 +1034,16 @@ fn refine(
     let phase = |i: usize, dv: f64, burns: bool| Phase {
         time: z[6 + i] * time, dv, burns, steps: if burns { steps } else { COAST_STEPS },
     };
+    let mut phases = vec![phase(0, dv1, true), phase(1, 0.0, false)];
+    if task.stops {
+        phases.push(phase(2, end.dv * speed - dv1, true));
+    } else {
+        points.truncate(steps + COAST_STEPS);
+    }
     Some(Full {
         delay: shooting.delay,
         tof: (z[6] + z[7] + z[8]) * time,
-        phases: vec![phase(0, dv1, true), phase(1, 0.0, false), phase(2, end.dv * speed - dv1, true)],
+        phases,
         ship_time: end.ship * time,
         accel_limited: shooting.limited,
         searched,

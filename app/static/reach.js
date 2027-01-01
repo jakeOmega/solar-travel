@@ -2,7 +2,7 @@
 import { add, duration, getJSON, lines, list, num } from "./common.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap, bodyAt, locate } from "./map.js";
-import { Orbits, orbitParams } from "./orbits.js";
+import { Orbits, arrivalSpeed, orbitParams, passes } from "./orbits.js";
 import { player } from "./playback.js";
 import { abilities, marks, soonest, squeeze, timeScale } from "./reachable.js";
 import { fitSlider } from "./sliders.js";
@@ -313,6 +313,8 @@ function bodyList() {
     if (!t) { add(more, "p", a ? "The search found no way there for this ship from this date." : "Still being solved."); continue; }
     add(more, "p", `Within reach on ${when(t.arrive_day, fine())}.`);
     add(more, "p", `${how(t)}, ${duration(t.arrive_day - t.depart_day)} under way${t.depart_day >= 1 ? `, after waiting ${duration(t.depart_day)}` : ""}.`);
+    const speeds = arrivalSpeed(t, id, names[id]).slice(0, 2);
+    if (speeds.length) add(more, "p", `${speeds.map(([label, text]) => `${label}: ${text}`).join(". ")}.`);
     if (a.rough) add(more, "p", "Burns take up much of this trip, but the search treats them as instant, so the real trip would be slower.");
     if (t.model === "estimate") add(more, "p", "The precise solve failed here, so this is an estimate.");
     if (t.inside_sun_limit) add(more, "p", `This path passes inside the ${catalog.sun_min_au} AU limit around the Sun.`);
@@ -333,7 +335,7 @@ function notes() {
   if (failed) note(`Solves that stopped with an error: ${failed}. Those bodies may be reachable, or reachable sooner.`, true);
   if (lost) note(`No trip was found to ${lost === 1 ? "one body" : `${lost} bodies`}. The search looks about 15 years ahead, or longer for distant bodies, so a slower way may exist.`, true);
   note("Each body has its own best trip from the start, waiting first if that arrives sooner. They are choices for one ship, not a tour or a fleet.");
-  for (const [text, warn] of orbiting.notes(query, catalog.bodies.map(b => b.id))) note(text, warn);
+  for (const [text, warn] of orbiting.notes(query, passes(query) ? [query.origin] : catalog.bodies.map(b => b.id))) note(text, warn);
 }
 
 /** Every arrival on the time scale, named where there is room. */
@@ -506,7 +508,7 @@ try {
     fill("ship", GROUPS, DRIVES);
     fitSlider($("ratio-slide"), catalog.limits.ship.propellant_ratio);
   } else $("ship").querySelector("[value=own]").remove();      // a backend that only takes delta-v and acceleration
-  orbiting = new Orbits($("orbit-options"), catalog, { shown: () => catalog.bodies.map(b => b.id), changed });
+  orbiting = new Orbits($("orbit-options"), catalog, { shown: pass => pass ? [$("origin").value] : catalog.bodies.map(b => b.id), changed });
   listen();
   fromAddress();
   changed();

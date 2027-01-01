@@ -96,6 +96,13 @@ leaving one orbit and entering the other. A ship may drop low first and burn the
 orbit and ends when it is in the other, with the body's own positions for the time it is still close to it. This has no
 effect at the Sun, stars and the lens focus. The Rattle backend has it and the Python one doesn't.
 
+`stop` (default true) set to false lets the ship arrive at any speed, for an impact or a flyby probe. It starts matched to
+its origin, or in orbit there, as usual. Nothing is spent at the end, so the `arrive` event has a `dv_km_s` of 0, and
+`destination_orbit_km` has no effect. A trip to the Sun ends on coming within `sun_orbit_au` of it. Works with `within_days`
+too. Each trip then also has `arrive_speed_km_s` and, where there is a surface to hit, `impact_speed_km_s`. With a weak engine, the earliest trip found may be one
+that stops anyway; its `arrive` event holds the burn. Trips to a place never fly past that same place on the way. A backend that has this puts `"no_stop": true` in the catalog, and the page hides the
+option without it. The Rattle backend has it and the Python one doesn't.
+
 To ask for the least delta-v instead of the earliest arrival, send `within_days` in place of `dv_km_s`, and `flybys`
 to allow them (default true):
 
@@ -141,6 +148,8 @@ The launch window chart (`launch.html`) sends up to 4,800 of these with `may_wai
 | `depart_day`, `arrive_day` | Days after the requested date |
 | `ship_days` | Trip length on the ship's clock |
 | `dv_used_km_s`, `peak_speed_km_s` | Peak speed is relative to the Sun |
+| `arrive_speed_km_s` | Only with `stop` false: speed relative to the destination on arrival, before its gravity adds to it |
+| `impact_speed_km_s` | Only with `stop` false, and not at the Sun, stars or the lens focus: speed at the surface (the cloud tops of a giant), with its gravity |
 | `sun_min_au`, `inside_sun_limit` | Closest approach to the Sun, and whether it breaks `sun_min_au` |
 | `sun_turns` | Times round the Sun. The Python version doesn't send it |
 | `events` | In time order, see below |

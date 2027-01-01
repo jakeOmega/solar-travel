@@ -385,7 +385,7 @@ try {
   }
   [$("date").min, $("date").max] = catalog.limits.date;
   for (const [id, [key]] of Object.entries(FIELDS)) fitSlider($(id + "-slide"), catalog.limits[key]);
-  orbiting = new Orbits($("orbit-options"), catalog, { shown: () => catalog.bodies.map(b => b.id).filter(id => id === $("start").value || $("visit-" + id).checked), changed });
+  orbiting = new Orbits($("orbit-options"), catalog, { stops: true, shown: () => catalog.bodies.map(b => b.id).filter(id => id === $("start").value || $("visit-" + id).checked), changed });
   listen();
   fromAddress();
   changed();

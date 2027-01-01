@@ -100,7 +100,7 @@ export function filmStrip(page) {
     // a phone that goes to sleep stops the work
     navigator.wakeLock?.request("screen").then(lock => { if (work === mine) awake = lock; else lock.release(); }, () => {});
     const keep = (date, a, b, { trip, error }) => store.trips.set(name(date, a, b), { error, trip: trip && Object.fromEntries(
-      ["depart_day", "arrive_day", "kind", "via", "model", "inside_sun_limit", "dv_used_km_s"].map(k => [k, trip[k]])) });
+      ["depart_day", "arrive_day", "kind", "via", "model", "inside_sun_limit", "dv_used_km_s", "arrive_speed_km_s"].map(k => [k, trip[k]])) });
     const missing = () => p.dates.flatMap(date => pairs.filter(([a, b]) => !store.trips.has(name(date, a, b))).map(([a, b]) => [date, a, b]));
     let jobs = missing();
     const before = await page.recall(jobs.map(([date, a, b]) => [{ ...ship, date }, a, b]));
