@@ -5,7 +5,7 @@
 //! searches the rest and polish.rs refines them.
 use crate::bodies::{Orbits, Pull, Sky, AU, DAY, MU_SUN};
 use crate::lambert::{closest, lambert, lambert_turns, min_sun_distance, Turns, POLE};
-use crate::moor::{Berth, Moorings};
+use crate::moor::{Berth, Detours, Moorings};
 use crate::stop::Stop;
 use crate::vector::{geomspace, linspace, vec3, Vec3};
 
@@ -36,7 +36,8 @@ impl Search<'_> {
             return mooring.cost(speed);
         }
         let ways = self.climbs(body);
-        ways.iter().flatten().map(|way| way.cost(speed)).min_by(f64::total_cmp).unwrap_or(speed)
+        let cost = ways.iter().flatten().map(|way| way.cost(speed)).min_by(f64::total_cmp).unwrap_or(speed);
+        self.detours.map_or(cost, |d| cost.min(d.cost(body, speed)))
     }
 
     /// The highest speed that `end` gives for this cost, or 0 if it is too little to get away.
@@ -48,7 +49,8 @@ impl Search<'_> {
             return mooring.speed(cost);
         }
         let ways = self.climbs(body);
-        ways.iter().flatten().map(|way| way.speed(cost)).max_by(f64::total_cmp).unwrap_or(cost.max(0.0))
+        let speed = ways.iter().flatten().map(|way| way.speed(cost)).max_by(f64::total_cmp).unwrap_or(cost.max(0.0));
+        self.detours.map_or(speed, |d| speed.max(d.speed(body, cost)))
     }
 
     /// About the highest speed past a body, next to it, of a ship that fell toward the Sun from far out, m/s
@@ -194,6 +196,8 @@ pub struct Search<'a> {
     /// The bodies at the ends and the size of the orbit around each, m.  None if trips start and end outside their gravity.
     /// This takes any amount of time to get in and out of them for granted.
     pub orbits: Option<[Berth; 2]>,
+    /// Ways past other moons that go with `orbits`
+    pub detours: Option<&'a Detours>,
     /// The largest burn allowed at a flyby, m/s.  More counts many times over.
     pub trim: f64,
     /// The same as `orbits` where time matters

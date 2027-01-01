@@ -110,7 +110,9 @@ Each trip then has `center`, the planet's id, and positions, speeds, `sun_min_au
 on the ship, and `via` holds moons. A planet at one end means a circular orbit around it, at its `_orbit_km` even without `low_orbits`, in the plane
 of the moon's orbit and anywhere along it. With `low_orbits` the moons have orbits too. Otherwise a moon stands for its planet, with
 the climb from the moon's distance, or the way down to it, in the first or last event. Where the moon is on its orbit is then left open, and the path ends at the
-planet. With `stop` false the speed at such a moon takes it that the ship crosses its orbit at a right angle.
+planet. On such trips a ship may also fly by other moons, or the same one again, between its moon and open space, if `flybys` and `may_wait` don't forbid it with
+`within_days`. The first or last event then has `moons`, their ids in the order passed, and `moon_days`, the time that takes, which is part of the trip. These flybys
+are not in `via` or the path, and take it that each moon is where it is needed. With `stop` false the speed at such a moon takes it that the ship crosses its orbit at a right angle.
 
 `stop` (default true) set to false lets the ship arrive at any speed, for an impact or a flyby probe. It starts matched to
 its origin, or in orbit there, as usual. Nothing is spent at the end, so the `arrive` event has a `dv_km_s` of 0, and

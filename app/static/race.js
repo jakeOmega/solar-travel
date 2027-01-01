@@ -1,6 +1,6 @@
 // Sends several drives on the same trip and plays them side by side.
 
-import { abilities, add, budgetsFor, capital, centerOf, duration, getJSON, lines, list, moonsOf, namesOf, num, offerPlaces, orbitsFor, skyFor } from "./common.js";
+import { abilities, add, budgetsFor, capital, centerOf, duration, getJSON, lines, list, moonPasses, moonPassesNote, moonsOf, namesOf, num, offerPlaces, orbitsFor, skyFor } from "./common.js";
 import { Course, finishers, ignoredBurn, pace } from "./course.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap, around } from "./map.js";
@@ -277,6 +277,7 @@ function results() {
     if (!t) { if (s.result) add(li, "small", s.result.problem); continue; }
     add(li, "small", t.depart_day >= 1 ? `Waits ${duration(t.depart_day)}, then flies ${duration(t.arrive_day - t.depart_day)}` : "Leaves at once");
     if (t.via?.length) add(li, "small", `Flyby of ${list(t.via.map(b => names[b]))}`);
+    for (const e of t.events) if (moonPasses(e, names)) add(li, "small", moonPasses(e, names));
     add(li, "small", `Arrives ${when(t.arrive_day)}`);
     const share = t.peak_speed_km_s / C_KM_S;
     add(li, "small", `Top speed ${num(t.peak_speed_km_s)} km/s${share > 0.01 ? `, ${num(100 * share, 2)}% of light speed` : ""}`);
@@ -302,6 +303,8 @@ function results() {
   const planet = centerOf(catalog, query.origin, query.destination), away = moonsOf(catalog).filter(m => [query.origin, query.destination].includes(m.id));
   if (planet) note(`Only ${names[planet]}'s gravity pulls on the ships on the way, not the Sun's.`);
   else for (const m of away) note(`At ${names[m.id]}, the trip includes ${names[m.planet]}'s gravity from ${num(m.from_planet_km)} km out, but not where the moon is on its orbit.`);
+  const swings = away.filter(m => ships.some(s => s.trip?.events.some(e => e.body === m.id && e.moons?.length)));
+  if (!planet && swings.length) note(moonPassesNote(swings.map(m => names[m.planet])));
   for (const [text] of orbiting.notes(query, [query.origin, query.destination])) note(text);
 }
 
