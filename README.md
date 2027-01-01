@@ -174,7 +174,9 @@ deadlines cost more.
   within 14% if they are on. Flybys make some far places cheaper to reach than near ones, which no flat map can show.
 - Without flybys the map takes a few seconds. With them it takes about a minute and a half on a four-core computer, so
   the page draws the map without them first.
-- Point at a body or a number in the table to see that trip's route and dates.
+- Point at a body or a number in the table to see that trip's route and dates. Pick a number in the table, or the buttons that appear
+  for a body, to open the route in the planner on top of the map, solved with the map's own rules. "Back to the map" returns to the
+  map as it was, also to a paused animation. The list of launch windows has a button for each window's route.
 - The search for flybys tries departures in the first five years for trips away from the Sun, and arrivals in the last five of
   40 years for trips toward it. A cheaper route may exist outside that. The Python version doesn't have this map.
 - **Leave on the date itself** takes away the wait for a better date, so the map changes from day to day. Animated, it shows launch

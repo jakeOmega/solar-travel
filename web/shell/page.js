@@ -2,7 +2,9 @@
 // links, from the shell around them.
 {
   if (parent === window) location.replace("./");       // opened by itself, as in a new tab
-  const { solver, theme, moved, file } = parent.shell;
+  const { solver, theme, moved, file, outer = parent.document } = parent.shell;
+  // for a page shown on top of this one, whose address is not the one to share
+  window.shell = { solver, theme, moved() {}, file, outer };
 
   // ---- requests ----
 
@@ -68,11 +70,11 @@
     } else {
       // claude.ai opens links to other sites from the outer page only, and has already stopped this one
       e.preventDefault();
-      const outer = parent.document.createElement("a");
-      Object.assign(outer, { href: link.href, target: "_blank", rel: "noopener" });
-      parent.document.body.append(outer);
-      outer.click();
-      outer.remove();
+      const away = outer.createElement("a");
+      Object.assign(away, { href: link.href, target: "_blank", rel: "noopener" });
+      outer.body.append(away);
+      away.click();
+      away.remove();
     }
   });
   const replace = history.replaceState.bind(history);

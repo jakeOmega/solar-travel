@@ -41,6 +41,7 @@ export function dateRun(start, span, every, last) {
  *   aim(trips): function (a, b) giving the size the map aims for,
  *   place(id, sky): real position,  solve(q, a, b, signal): { trip, error },
  *   recall([[q, a, b]]): the same for each one solved before the page was loaded, else undefined,
+ *   openWindow(w): show the trip of a launch window, whose date is in view,
  *   begin(), ended(): this is about to solve, or was closed or cancelled,
  *   show(film, t, newDate): draw the film at t (0 is the first date, 1.5 is between the second and third),
  *   close(): go back to the single map,  saved(): settings changed
@@ -248,8 +249,10 @@ export function filmStrip(page) {
     add(box, "h2", title);
     if (!list.length) add(box, "p", none, "hint");
     for (const w of list) {
-      const b = add(box, "button", page.names[w.id]);
-      b.type = "button";
+      const row = add(box, "div", null, "launch"), b = add(row, "button", page.names[w.id]), go = add(row, "button", "Route");
+      b.type = go.type = "button";
+      go.setAttribute("aria-label", `Show the route of ${page.names[w.id]}'s window`);
+      go.onclick = () => { pause(); put(w.k, true); page.openWindow(w); };
       add(b, "small", `${sayDate(film.dates[w.k])}: ${page.say(w.size)}${w.count > 1 ? `, best of ${w.count} windows` : ""}${w.note ? `. ${w.note}` : ""}`);
       b.onclick = () => { pause(); put(w.k); };
     }
@@ -367,7 +370,7 @@ export function filmStrip(page) {
   $("film-close").onclick = () => { reset(); page.ended(); };
 
   return {
-    offer, reset,
+    offer, reset, pause,
     /** The chosen body changed, and launch windows are for that one. */
     recenter() {
       if (!film?.windows) return;

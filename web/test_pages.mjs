@@ -116,6 +116,16 @@ const tests = {
     await v.until("document.querySelector('#film').classList.contains('ready')");
     const list = await v.inner().evaluate(() => document.querySelector("#film-jumps").innerText);
     assert.match(list, /^Launch windows from Earth\n+Mars\n+.*(Nov|Dec) 2028: 6\.?\d* km/);
+    // the route of a window, in the planner on top of the map, costs what the map says
+    const address = await v.page.evaluate(() => location.hash);
+    await v.inner().click(".launch button + button");
+    const trip = v.inner().frameLocator ? v.inner().frameLocator("#route-page") : v.inner().locator("#route").contentFrame();
+    await trip.locator("#status", { hasText: /^Solved/ }).waitFor({ state: "attached" });
+    const said = await v.inner().evaluate(() => document.querySelector(".routebar span").textContent), cost = await trip.locator(".big").innerText();
+    assert(said.startsWith(cost + " on the map"), `${said}, but ${cost}`);
+    assert.equal(await v.page.evaluate(() => location.hash), address);
+    await v.inner().click(".routebar button");
+    await v.until("!document.querySelector('#route') && document.querySelector('#film').classList.contains('ready')");
     await v.inner().selectOption("#ways", "back");
     // which trips get flybys changes with this, so the map is solved again
     await v.until("/All \\d+ trips/.test(" + status + ") && /Only trips to Earth/.test(document.querySelector('#notes').textContent) && !document.querySelector('#animate').disabled");

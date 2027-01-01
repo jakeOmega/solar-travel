@@ -49,8 +49,8 @@ export function onboard(trip, eph, origin, destination) {
     behind.push(behind[i] + (days[i + 1] - days[i]) * (slow / (1 + slow) + PULL / r - EARTH_SLOW));
   }
   const ship = day => {
-    if (day <= days[0]) return { pos: bodyAt(eph, origin, day), speed: speed[0], along: [0, 0, 0], behind: 0 };
-    if (day > days[last]) return { pos: bodyAt(eph, destination, day), speed: speed[last], along: [0, 0, 0], behind: behind[last] };
+    if (day <= days[0]) return { pos: origin === "sun" ? trip.path.pos[0] : bodyAt(eph, origin, day), speed: speed[0], along: [0, 0, 0], behind: 0 };
+    if (day > days[last]) return { pos: destination === "sun" ? trip.path.pos.at(-1) : bodyAt(eph, destination, day), speed: speed[last], along: [0, 0, 0], behind: behind[last] };
     const [i, f] = locate(days, day), step = pos[i].map((x, k) => pos[i + 1][k] - x), long = Math.hypot(...step) || 1;
     return {
       pos: pos[i].map((x, k) => x + f * step[k]), along: step.map(x => x / long),
