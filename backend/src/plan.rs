@@ -94,7 +94,7 @@ fn others(
     }
     let Task { origin, destination, accel, exhaust, budget, sun_min, .. } = *task;
     let length = found.as_ref().map_or(5.0 * YEAR, |(_, d, _)| d.full.as_ref().map_or(d.seed.tof, |f| f.tof));
-    let moorings = moorings.map(|m| m.for_length(length));
+    let moorings = moorings.map(|m| m.for_length(length, budget));
     let moorings = moorings.as_ref();
     // time to get out of the orbit first
     let t0 = task.t0 + moorings.map_or(0.0, |m| m.longest_start());
@@ -117,7 +117,7 @@ fn others(
         horizon = horizon.min(1.02 * length);
         report(&one, Found::Direct(direct), ends);
     }
-    let on = Search { sky, stop, budget, accel, earliest: t0, sun_min, orbits: None, trim: f64::INFINITY, moorings, passes: task.passes() };
+    let on = Search { sky, stop, budget, accel, earliest: t0, sun_min, orbits: None, detours: None, trim: f64::INFINITY, moorings, passes: task.passes() };
     let ends = |route: &[usize], plan: &Plan| moorings.map(|m| m.of_plan(&on, route, plan));
     // Instant burns flatter a trip by up to its burn time, so a smaller lead over a fully solved
     // trip means nothing.  Nor does one under 0.1%, or under 5% for the same trip again: direct, and

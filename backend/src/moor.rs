@@ -6,10 +6,12 @@
 //! A weak one winds its way out over many turns and gains nothing from being low.  Both follow from the same sums, done
 //! once for each engine and orbit: along a single burn, the speed left over far away grows with the delta-v spent.
 //!
-//! A strong ship in a high orbit may instead drop down first, to burn close to the body.
+//! A strong ship in a high orbit may instead drop down first, to burn close to the body.  From a moon, it may also pass
+//! other moons on the way: see hops.rs.
 use crate::assist::{route_cost, Plan, Search};
 use crate::bodies::{Orbits, Sky};
-use crate::moons::Moon;
+use crate::hops::{self, Hop, Passes};
+use crate::moons::{Moon, MOONS};
 use crate::thrust::{burn_up, Direct, Task};
 
 /// Where a ship is at one end of a trip, next to the body that the search knows
@@ -25,6 +27,8 @@ pub struct Berth {
 /// A place at a moon
 #[derive(Clone, Copy, Debug)]
 pub struct Nest {
+    /// Index in MOONS
+    pub id: usize,
     /// GM of the moon, m^3/s^2
     pub mu: f64,
     /// Size of the orbit around it, m.  0 if the ship only matches its motion.
@@ -32,10 +36,10 @@ pub struct Nest {
 }
 
 impl Berth {
-
     /// At a moon, seen from beyond its planet.  `radius`: of an orbit around the moon, or 0
     pub fn moon(moon: &Moon, radius: f64) -> Berth {
-        Berth { body: moon.planet, radius: moon.axis, moon: Some(Nest { mu: moon.mu, radius }) }
+        let id = MOONS.iter().position(|m| m.name == moon.name).unwrap_or(0);
+        Berth { body: moon.planet, radius: moon.axis, moon: Some(Nest { id, mu: moon.mu, radius }) }
     }
 
     /// Whether the ship starts or ends deep in the body's gravity
@@ -51,6 +55,8 @@ struct Way {
     table: Vec<(f64, f64)>,
     /// Time to fall toward the body first, s
     fall: f64,
+    /// For a way past other moons, one for each row of the table
+    hops: Vec<Hop>,
 }
 
 /// Follows a burn along the path from a circular orbit, or from the lowest point of a fall, in units where the body's
@@ -99,7 +105,7 @@ impl Way {
     fn straight(mu: f64, radius: f64, accel: f64) -> Way {
         let speed = (mu / radius).sqrt();
         let table = burn_out(accel * radius * radius / mu, 1.0);
-        Way { table: table.into_iter().map(|(v, dv)| (v * speed, dv * speed)).collect(), fall: 0.0 }
+        Way { table: table.into_iter().map(|(v, dv)| (v * speed, dv * speed)).collect(), fall: 0.0, hops: Vec::new() }
     }
 
     /// Down to `low` first, if the engine is strong enough to brake for that in a small part of the fall.
@@ -114,7 +120,7 @@ impl Way {
         }
         let speed = (mu / low).sqrt();
         let table = burn_out(accel * low * low / mu, slow * radius / low / speed);
-        Some((Way { table: table.into_iter().map(|(v, dv)| (v * speed, brake + dv * speed)).collect(), fall }, brake))
+        Some((Way { table: table.into_iter().map(|(v, dv)| (v * speed, brake + dv * speed)).collect(), fall, hops: Vec::new() }, brake))
     }
 
     /// The same from an orbit around a moon.  Each speed up to now relative to the moon is now what the ship has once
@@ -125,6 +131,17 @@ impl Way {
             *dv += moon.cost(near) - near;
         }
         self
+    }
+
+    /// Past other moons
+    fn hopping(hops: Vec<Hop>) -> Way {
+        Way { table: hops.iter().map(|h| (h.speed, h.dv)).collect(), fall: 0.0, hops }
+    }
+
+    /// The time without a burn on the way to some speed, s, and the moons passed
+    fn coast(&self, speed: f64) -> (f64, Passes) {
+        let at = self.table.partition_point(|p| p.0 < speed);
+        self.hops.get(at).or(self.hops.last()).map_or((self.fall, Passes::default()), |hop| (hop.time, hop.passes))
     }
 
     fn cost(&self, speed: f64) -> f64 {
@@ -158,10 +175,8 @@ pub struct Mooring {
     exhaust: f64,
     /// Light speed
     c: f64,
-    /// Straight out, then by diving if that is possible.  Empty if there is nothing to orbit.
+    /// Straight out, then by diving if that is possible, then past other moons.  Empty if there is nothing to orbit.
     ways: Vec<Way>,
-    /// Longest fall that instant burns may choose, s
-    patience: f64,
     /// The ship arrives here at any speed, and doesn't stay.
     passed: bool,
 }
@@ -180,16 +195,39 @@ impl Mooring {
                 Some(out) => way.from_moon(out, Some(brake)),
                 None => way,
             }));
+            if let Some(nest) = moon {
+                ways.extend(hops::ways(&MOONS[nest.id], nest.radius, accel).into_iter().map(Way::hopping));
+            }
         }
-        Mooring { body, accel, exhaust: task.exhaust, c: task.c, ways, patience: f64::INFINITY, passed: false }
+        Mooring { body, accel, exhaust: task.exhaust, c: task.c, ways, passed: false }
     }
 
-    fn quick(&self) -> impl Iterator<Item = &Way> {
-        self.ways.iter().filter(|way| way.fall <= self.patience)
+    /// Without the ways that take too long for what they save, on a trip of about this length and budget.  With less
+    /// delta-v a trip takes longer by about the same share.
+    fn quick(&self, length: f64, budget: f64) -> Mooring {
+        let plain = self.ways.first();
+        let speed = plain.map_or(0.0, |way| way.speed(0.5 * budget));
+        let cost = plain.map_or(0.0, |way| way.cost(speed));
+        let worth = |way: &Way| {
+            let time = way.coast(speed).0;
+            if way.hops.is_empty() { time <= 0.02 * length } else { time < (cost - way.cost(speed)) / budget * length }
+        };
+        // if the straight way is too dear, any other will do
+        let keep = |way: &&Way| (cost > 0.9 * budget && !way.hops.is_empty()) || worth(way);
+        Mooring { ways: self.ways.iter().filter(keep).cloned().collect(), ..self.clone() }
+    }
+
+    /// The way to start from: straight out, or the cheapest past other moons if the budget doesn't allow that
+    fn first_way(&self, budget: f64) -> usize {
+        let costs = self.ways.iter().enumerate().filter(|(_, way)| !way.hops.is_empty()).map(|(i, way)| (i, way.cost(1.0)));
+        match self.ways.first() {
+            Some(way) if way.cost(1.0) > 0.9 * budget => costs.min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |c| c.0),
+            _ => 0,
+        }
     }
 
     fn cheapest(&self, speed: f64) -> Option<&Way> {
-        self.quick().min_by(|a, b| a.cost(speed).total_cmp(&b.cost(speed)))
+        self.ways.iter().min_by(|a, b| a.cost(speed).total_cmp(&b.cost(speed)))
     }
 
     pub fn deep(&self) -> bool {
@@ -206,24 +244,27 @@ impl Mooring {
 
     /// The highest speed for this cost, or 0
     pub fn speed(&self, cost: f64) -> f64 {
-        self.quick().map(|way| way.speed(cost)).max_by(f64::total_cmp).unwrap_or(cost.max(0.0))
+        self.ways.iter().map(|way| way.speed(cost)).max_by(f64::total_cmp).unwrap_or(cost.max(0.0))
     }
 
     /// How much longer it takes than the same change of speed away from the body
     fn time(&self, way: &Way, speed: f64) -> f64 {
         let burn = |dv: f64| burn_up(dv / self.c, self.accel, self.exhaust, self.c).0;
-        way.fall + (burn(way.cost(speed)) - burn(speed)).max(0.0)
+        way.coast(speed).0 + (burn(way.cost(speed)) - burn(speed)).max(0.0)
     }
 
     fn end(&self, way: Option<usize>, speed: f64) -> End {
         if self.passed {
-            return End { dv: speed, time: 0.0, fall: 0.0 };
+            return End { dv: speed, ..End::default() };
         }
         let way = match way {
             Some(i) => self.ways.get(i).or(self.ways.first()),
             None => self.cheapest(speed),
         };
-        way.map_or(End { dv: speed, time: 0.0, fall: 0.0 }, |way| End { dv: way.cost(speed), time: self.time(way, speed), fall: way.fall })
+        way.map_or(End { dv: speed, ..End::default() }, |way| {
+            let (fall, passes) = way.coast(speed);
+            End { dv: way.cost(speed), time: self.time(way, speed), fall, passes }
+        })
     }
 }
 
@@ -236,6 +277,8 @@ pub struct End {
     pub time: f64,
     /// The part of that without a burn
     pub fall: f64,
+    /// Moons passed in it, from the moon outward
+    pub passes: Passes,
 }
 
 /// The orbits at both ends
@@ -245,7 +288,7 @@ impl Moorings {
     pub fn new(sky: &Sky, ends: [Berth; 2], task: &Task) -> Moorings {
         let first = Mooring::new(sky, ends[0], task.accel, task);
         if !task.stops {
-            let last = Mooring { body: ends[1].body, accel: task.accel, exhaust: task.exhaust, c: task.c, ways: Vec::new(), patience: f64::INFINITY, passed: true };
+            let last = Mooring { body: ends[1].body, accel: task.accel, exhaust: task.exhaust, c: task.c, ways: Vec::new(), passed: true };
             return Moorings([first, last]);
         }
         // The ship is lighter at the end.  This takes it that the last burn is half over.
@@ -256,8 +299,8 @@ impl Moorings {
 
     /// The same for trips that take about `length` with instant burns.  Falling from a high orbit around a light body can
     /// take years, so only falls that are short next to the trip are worth their time.
-    pub fn for_length(&self, length: f64) -> Moorings {
-        Moorings([0, 1].map(|i| Mooring { patience: 0.02 * length, ..self.0[i].clone() }))
+    pub fn for_length(&self, length: f64, budget: f64) -> Moorings {
+        Moorings([0, 1].map(|i| self.0[i].quick(length, budget)))
     }
 
     pub fn at(&self, body: usize) -> Option<&Mooring> {
@@ -267,7 +310,7 @@ impl Moorings {
     /// The longest it may take to get away in `route_cost`'s way
     pub fn longest_start(&self) -> f64 {
         let m = &self.0[0];
-        m.quick().map(|way| m.time(way, 0.0)).fold(0.0, f64::max)
+        m.ways.iter().map(|way| m.time(way, 0.0)).fold(0.0, f64::max)
     }
 
     /// The task left for a solver that knows nothing of orbits, if `share` of its delta-v goes into the first burn.
@@ -294,15 +337,19 @@ impl Moorings {
         Some(Task { t0: task.t0 + first.time, budget: low, accel: task.accel * (spent / task.exhaust).min(600.0).exp(), ..*task })
     }
 
+    fn first_ways(&self, task: &Task) -> [Option<usize>; 2] {
+        [0, 1].map(|i| Some(self.0[i].first_way(task.budget)))
+    }
+
     /// Roughly the same
     pub fn rough(&self, task: &Task) -> Option<Task> {
-        self.rest(task, [Some(0); 2], if task.stops { 0.5 } else { 1.0 })
+        self.rest(task, self.first_ways(task), if task.stops { 0.5 } else { 1.0 })
     }
 
     /// Solves a trip so that it and its orbits fit the budget together.  `solve` returns a trip with the delta-v of its
     /// first and last burns, all it uses, and its length.
     pub fn fit<T>(&self, task: &Task, mut solve: impl FnMut(&Task) -> Option<(T, Burns)>) -> Option<(Task, T, [End; 2])> {
-        let straight = [Some(0); 2];
+        let straight = self.first_ways(task);
         let mut best: Option<(f64, (Task, T, [End; 2]))> = None;
         let mut ways = straight;
         for turn in 0..2 {
@@ -332,12 +379,13 @@ impl Moorings {
             }
             let Some((one, trip, ends, burns, idle)) = fitted else { break };
             let length = one.t0 - task.t0 + burns.arrive + ends[1].time;
-            // Would diving save more time than it takes?  With less delta-v a trip takes longer by about the same share.
+            // Would another way save more time than it takes?  With less delta-v a trip takes longer by about the same share.
             for (i, speed) in [burns.first, burns.last].into_iter().enumerate() {
                 let m = &self.0[i];
-                if let (Some(plain), Some(dive), false) = (m.ways.first(), m.ways.get(1), idle) {
-                    let saved = (plain.cost(speed) - dive.cost(speed)) / task.budget * burns.arrive;
-                    ways[i] = Some(if saved > dive.fall { 1 } else { 0 });
+                if !idle {
+                    let worth = |way: &Way| way.cost(speed) / task.budget * burns.arrive + way.coast(speed).0;
+                    let all = m.ways.iter().map(worth).enumerate();
+                    ways[i] = Some(all.min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |w| w.0));
                 }
             }
             if best.as_ref().is_none_or(|b| length < b.0) {
@@ -356,6 +404,49 @@ impl Moorings {
         route_cost(on, route, plan, |part| costs.push(part.dv));
         let end = |m: &Mooring, cost: Option<&f64>| m.end(None, m.speed(cost.copied().unwrap_or(0.0)));
         [end(&self.0[0], costs.first()), end(&self.0[1], costs.last())]
+    }
+}
+
+/// The cheapest ways past other moons at the ends of a trip, for a search that has all the time in the world
+pub struct Detours([(usize, Option<Way>); 2]);
+
+impl Detours {
+    /// None if there are none
+    pub fn new(ends: [Berth; 2], task: &Task) -> Option<Detours> {
+        let way = |end: Berth, stays: bool| {
+            let nest = end.moon.filter(|_| stays)?;
+            hops::ways(&MOONS[nest.id], nest.radius, task.accel).pop().map(Way::hopping)
+        };
+        let both = [(ends[0].body, way(ends[0], true)), (ends[1].body, way(ends[1], task.stops))];
+        both.iter().any(|b| b.1.is_some()).then_some(Detours(both))
+    }
+
+    fn at(&self, body: usize) -> Option<&Way> {
+        self.0.iter().find(|end| end.0 == body).and_then(|end| end.1.as_ref())
+    }
+
+    pub fn cost(&self, body: usize, speed: f64) -> f64 {
+        self.at(body).map_or(f64::INFINITY, |way| way.cost(speed))
+    }
+
+    pub fn speed(&self, body: usize, cost: f64) -> f64 {
+        self.at(body).map_or(0.0, |way| way.speed(cost))
+    }
+
+    /// The most time they take at each end, s
+    pub fn longest(&self) -> [f64; 2] {
+        [0, 1].map(|i| self.0[i].1.iter().flat_map(|way| &way.hops).map(|hop| hop.time).fold(0.0, f64::max))
+    }
+
+    /// What an end takes that costs `dv` and has this speed far away
+    pub fn end(&self, body: usize, speed: f64, dv: f64) -> End {
+        match self.at(body) {
+            Some(way) if way.cost(speed) < 1.0001 * dv => {
+                let (fall, passes) = way.coast(speed);
+                End { dv, time: fall, fall, passes }
+            }
+            _ => End { dv, ..End::default() },
+        }
     }
 }
 

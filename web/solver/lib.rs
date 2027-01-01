@@ -12,6 +12,8 @@ mod bodies;
 mod far;
 #[path = "../../backend/src/flybys.rs"]
 mod flybys;
+#[path = "../../backend/src/hops.rs"]
+mod hops;
 #[path = "../../backend/src/json.rs"]
 mod json;
 #[path = "../../backend/src/lambert.rs"]

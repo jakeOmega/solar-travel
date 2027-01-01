@@ -232,6 +232,22 @@ impl Moon {
         (highest > usual).then_some(Orbits { mu: self.mu, usual, lowest, highest })
     }
 
+    /// Whether ships fly by it
+    pub fn flyable(&self) -> bool {
+        self.flybys
+    }
+
+    /// The lowest safe flyby, m from its centre
+    pub fn lowest(&self) -> f64 {
+        self.radius + self.low
+    }
+
+    /// About the angle between its orbit and another's, rad
+    pub fn apart(&self, other: &Moon) -> f64 {
+        let (a, b) = (self.pole, other.pole);
+        (a.0 * b.0 + a.1 * b.1 + a.2 * b.2).clamp(-1.0, 1.0).acos()
+    }
+
     /// GM of its planet, m^3/s^2
     pub fn pull(&self) -> f64 {
         BODIES[self.planet].pull.mu

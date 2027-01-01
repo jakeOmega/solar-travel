@@ -126,6 +126,17 @@ export async function* lines(body) {
 /** "Venus, Earth and Jupiter" */
 export const list = a => a.length < 3 ? a.join(" and ") : `${a.slice(0, -1).join(", ")} and ${a.at(-1)}`;
 
+/** Flybys of moons on the way out of a planet's gravity, or into it, if the event at that end of a trip has some. */
+export function moonPasses(e, names) {
+  if (!e.moons?.length) return "";
+  const runs = [];
+  for (const id of e.moons) if (runs.at(-1)?.id === id) runs.at(-1).n++; else runs.push({ id, n: 1 });
+  return `Passes ${list(runs.map(({ id, n }) => names[id] + (n > 2 ? ` ${n} times` : n > 1 ? " twice" : "")))} ${e.type === "depart" ? "on the way out" : "on the way in"}, ${duration(e.moon_days)}`;
+}
+
+/** What to know about those flybys.  `planets`: where they are. */
+export const moonPassesNote = planets => `The flybys of moons at ${list(planets)} take it that each moon is in the right place when the ship gets there, with one turn around the planet for each leg. A real trip may have to wait longer or steer more.`;
+
 /** What a ship can do: exhaust speed and delta-v in km/s, acceleration at start and end in g. */
 export function abilities(s) {
   const G0 = 9.80665, ve = s.isp_s * G0 / 1000, end = s.thrust_n / (s.dry_t * 1000 * G0);

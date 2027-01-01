@@ -1,5 +1,5 @@
 import { findLowest, safeArrival } from "./arrive.js";
-import { AU_KM, abilities, add, budgetsFor, capital, centerOf, distance, duration, getJSON, kilometers, lines, list, moonsOf, namesOf, num, offerPlaces, orbitsFor, skyFor } from "./common.js";
+import { AU_KM, abilities, add, budgetsFor, capital, centerOf, distance, duration, getJSON, kilometers, lines, list, moonPasses, moonPassesNote, moonsOf, namesOf, num, offerPlaces, orbitsFor, skyFor } from "./common.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap, around, bodyAt, locate } from "./map.js";
 import { OnboardPanel, fromSun } from "./onboard.js";
@@ -30,6 +30,10 @@ const short = t => {
 /** What the trip goes around */
 const hub = t => t?.center ? names[t.center] : "the Sun";
 function how(t) {
+  const swings = t.events.filter(e => e.moons?.length).map(e => names[moon(e.body).planet]);
+  return wayOf(t) + (swings.length ? `, with flybys of moons at ${list(swings)}` : "");
+}
+function wayOf(t) {
   if (t.kind === "flyby") return `Flyby of ${list(t.via.map(b => names[b]))}`;
   if (t.kind === "midcourse") return "Extra burn on the way";
   const round = t.sun_turns >= 1 ? `, circling ${hub(t)} ${num(t.sun_turns, 2)} times` : "";
@@ -437,6 +441,8 @@ function results() {
     if (e.dv_km_s > 0.001) add(b, "small", `${num(e.dv_km_s)} km/s burn, ${duration(e.burn_days)}`);
     else if (e.type === "arrive" && passes(query)) add(b, "small", "Doesn't slow down");
     else add(b, "small", e.type === "arrive" && t.path.thrust.at(-1) ? "The burn ends here" : "No burn needed");
+    const swings = moonPasses(e, names);
+    if (swings) add(b, "small", swings);
     b.onclick = () => { stop(); setDay(e.day); };
   }
 
@@ -474,6 +480,8 @@ function results() {
     const first = m.id === query.origin, planet = names[m.planet];
     note(`${first ? "Leaving" : "Reaching"} ${names[m.id]} includes ${first ? "the climb out of" : "slowing down in"} ${planet}'s gravity${first || !passes(query) ? "" : ", or here speeding up in it"}, from ${num(m.from_planet_km)} km out. Where the moon is on its orbit that day isn't counted, and the map shows it at ${planet}.`);
   }
+  const swings = t.events.filter(e => e.moons?.length).map(e => names[moon(e.body).planet]);
+  if (swings.length) note(moonPassesNote(swings));
   if (t.center) note(`Dates and distances are around ${hub(t)}, with the pull of ${hub(t)} only. The Sun's pull is left out, and a moon's counts only for flybys of it and orbits around it. Moons are within about a degree of where they really are.`);
   for (const [text, warn] of orbiting.notes(query, ends)) note(text, warn);
 }

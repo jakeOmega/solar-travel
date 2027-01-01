@@ -336,6 +336,19 @@ def test_moons():
     # Elsewhere a trip starts on the moon's orbit, which helps a big burn: Io already has 17.3 km/s of the 24.5 to get away
     near, far = (solve(dict(Q, origin=o, destination="earth", dv_km_s=60))[0] for o in ("io", "jupiter"))
     assert near["arrive_day"] < far["arrive_day"] and near["events"][0]["body"] == "io" and "center" not in near
+    # Flybys of other moons get a ship out of Jupiter's gravity, or into it, for less, and the time they take counts
+    for origin, destination, i in (("io", "earth", 0), ("earth", "europa", -1)):
+        q = dict(Q, origin=origin, destination=destination, date="2027-01-01", dv_km_s=16, accel_g=1)
+        best = solve(q)[0]
+        e = best["events"][i]
+        assert 1 <= len(e["moons"]) <= 8 and set(e["moons"]) <= {"io", "europa", "ganymede", "callisto"}
+        assert 5 < e["moon_days"] < 400 and abs(sum(e["dv_km_s"] for e in best["events"]) - best["dv_used_km_s"]) < 1e-6
+        day = np.array(best["path"]["day"])
+        assert (np.diff(day) >= 0).all() and best["dv_used_km_s"] < 16.02
+    free, bound = (least(origin="io", destination="earth", date="2027-01-01", accel_g=1, within_days=36525, flybys=f)[0] for f in (True, False))
+    assert free["dv_used_km_s"] < bound["dv_used_km_s"] and free["events"][0]["moons"] and "moons" not in bound["events"][0]
+    # no cheaper than going from Io to Europa at all
+    assert free["events"][0]["dv_km_s"] > 1.88
     for bad in (dict(origin="io", destination="io"), dict(origin="io", destination="vulcan")):
         try:
             solve(dict(Q, **bad))

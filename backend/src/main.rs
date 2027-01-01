@@ -6,6 +6,7 @@ mod assist;
 mod bodies;
 mod far;
 mod flybys;
+mod hops;
 mod json;
 mod lambert;
 mod least;

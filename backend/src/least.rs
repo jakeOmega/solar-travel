@@ -8,7 +8,7 @@ use crate::bodies::*;
 use crate::flybys::{sweep, Way};
 use crate::lambert::{lambert, min_sun_distance, POLE};
 use crate::plan::{synodic, Found};
-use crate::moor::Berth;
+use crate::moor::{Berth, Detours};
 use crate::polish::{cheapen, settle};
 use crate::stop::Stop;
 use crate::thrust::{burn_up, solve, Direct, Effort, Task};
@@ -403,8 +403,8 @@ fn thrust_cost(on: &Search, task: &Task, direct: &Direct) -> f64 {
 /// Reports trips that arrive within `limit` of the task's date, each cheaper than the last.  The task's budget is ignored.
 /// Unless it `may_wait`, the ship leaves at once: see `at_once` and `flybys_at_once`, which `patience` and `trim` are for.
 /// Each comes with the task it solves, which names a place on the Sun's orbit instead of SUN.
-pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool, patience: f64, trim: f64, orbits: Option<[Berth; 2]>, stop: &Stop, report: &mut dyn FnMut(&Task, Found)) {
-    let on = Search { sky, stop, budget: 0.0, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits, trim: f64::INFINITY, moorings: None, passes: task.passes() };
+pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool, patience: f64, trim: f64, orbits: Option<[Berth; 2]>, detours: Option<&Detours>, stop: &Stop, report: &mut dyn FnMut(&Task, Found)) {
+    let on = Search { sky, stop, budget: 0.0, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits, detours, trim: f64::INFINITY, moorings: None, passes: task.passes() };
     let sun = task.origin == SUN || task.destination == SUN;
     let at = |spot: usize| {
         let mut one = *task;
