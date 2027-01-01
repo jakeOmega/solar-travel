@@ -16,6 +16,11 @@ export function duration(days) {
 
 export const LIGHT_YEAR = 63241.077;             // AU
 
+export const AU_KM = 149597870.7;
+
+/** A distance around a planet, given in AU. */
+export const kilometers = au => { const km = au * AU_KM; return km < 1e6 ? `${num(km)} km` : `${num(km / 1e6)} million km`; };
+
 /** A distance in AU, or in light-years once those are handier. */
 export const distance = au => au < 0.1 * LIGHT_YEAR ? `${num(au)} AU` : plural(num(au / LIGHT_YEAR), "light-year");
 
@@ -23,6 +28,45 @@ export const distance = au => au < 0.1 * LIGHT_YEAR ? `${num(au)} AU` : plural(n
 export const GROUPS_OF_PLACES = { planet: "Planets", dwarf: "Dwarf planets and candidates", asteroid: "Asteroids",
   beyond: "Beyond the planets", star: "Stars" };
 export const placesOf = catalog => [...catalog.bodies, ...catalog.distant ?? []];
+
+/** Fills a menu with everywhere a ship can go, moons included.  `sun`: whether the Sun is there too. */
+export function offerPlaces(menu, catalog, sun) {
+  const group = (label, places) => {
+    if (!places.length) return;
+    const box = add(menu, "optgroup");
+    box.label = label;
+    for (const b of places) box.append(new Option(b.name, b.id));
+  };
+  if (sun) group("Sun", [{ id: "sun", name: "Sun" }]);
+  for (const [g, label] of Object.entries(GROUPS_OF_PLACES)) {
+    group(label, placesOf(catalog).filter(b => b.group === g));
+    // the moons come right after the planets, or a dwarf planet's after those
+    for (const b of catalog.bodies) if (b.group === g) group(b.id === "earth" ? "Earth's moon" : `Moons of ${b.name}`, moonsOf(catalog).filter(m => m.planet === b.id));
+  }
+}
+export const moonsOf = catalog => catalog.moons ?? [];
+
+/** What to call each place in a sentence. */
+export const namesOf = catalog => Object.fromEntries([...placesOf(catalog), ...moonsOf(catalog), ...(catalog.sun_orbit_au ? [{ id: "sun", name: "Sun" }] : [])]
+  .map(b => [b.id, b.id === "moon" ? "the Moon" : b.name]));
+export const capital = text => text[0].toUpperCase() + text.slice(1);
+const planetOf = (catalog, id) => moonsOf(catalog).find(m => m.id === id)?.planet;
+
+/** The planet that a trip stays with: between two of its moons, or one of them and itself.  Else nothing. */
+export function centerOf(catalog, a, b) {
+  const planets = [a, b].map(id => planetOf(catalog, id) ?? id);
+  return a !== b && planets[0] === planets[1] ? planets[0] : undefined;
+}
+
+/** The delta-v that the planner takes, km/s: trips around one planet can do with little. */
+export const budgetsFor = (catalog, a, b) => (centerOf(catalog, a, b) && catalog.limits.near || catalog.limits).dv_km_s;
+
+/** The closed curves to draw as orbits for trips with these ends, by body.  See `skyFor` for `center`. */
+export async function orbitsFor(catalog, date, ids, signal, center) {
+  const { orbits } = await getJSON(`/api/orbits?date=${date}${center ? `&center=${center}` : ""}`, signal);
+  if (!center) for (const id of ids) if (planetOf(catalog, id)) orbits[id] = orbits[planetOf(catalog, id)];
+  return orbits;
+}
 
 export function add(parent, tag, text, cls) {
   const e = document.createElement(tag);
@@ -44,9 +88,22 @@ export const startOf = ({ bodies, distant = {} }) => ({ ...bodies, ...Object.fro
 /**
  * Where everything is from `date` until the last of `ends`, in days.  Trips to the stars can take thousands of
  * years, so then the planets are only known for the first years and around each end.
+ *
+ * With `center`, a planet, it is where its moons are around it, and `home` in that is where everything else is around the Sun.
+ * Without, a moon counts as being where its planet is.
  */
-export async function skyFor(date, ends, signal) {
-  const last = Math.max(1, ...ends), get = (days, from) => getJSON(`/api/ephemeris?date=${date}&days=${days}${from ? `&from=${from}` : ""}`, signal);
+export async function skyFor(catalog, date, ends, signal, center) {
+  const last = Math.max(1, ...ends), get = async (days, from) => {
+    const sky = await getJSON(`/api/ephemeris?date=${date}&days=${days}${from ? `&from=${from}` : ""}`, signal);
+    for (const m of moonsOf(catalog)) sky.bodies[m.id] = sky.bodies[m.planet];
+    return sky;
+  };
+  if (center) {
+    const [sky, home] = await Promise.all([getJSON(`/api/ephemeris?date=${date}&days=${last}&center=${center}`, signal), get(last + 1)]);
+    for (const m of moonsOf(catalog)) delete home.bodies[m.id];
+    home.around = { center, bodies: sky.bodies };
+    return Object.assign(sky, { center, home });
+  }
   if (last <= 40000) return get(last);
   const starts = [...new Set(ends)].filter(d => d > 4000).map(d => Math.floor(d - 200)).sort((a, b) => a - b);
   const [sky, ...late] = await Promise.all([get(4000), ...starts.map(from => get(600, from))]);

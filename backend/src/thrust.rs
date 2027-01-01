@@ -12,7 +12,7 @@
 //!
 //! A ship that doesn't stop has no use for a change of speed at the end, so q ends at 0 there and the second burn
 //! is gone.  Its phase stays, with next to no length, so that the unknowns are the same.
-use crate::bodies::{is_star, Sky, AU, C, DAY, MU_SUN, YEAR};
+use crate::bodies::{is_star, Sky, AU, DAY, MU_SUN, YEAR};
 use crate::far;
 use crate::lambert::{lambert, min_sun_distance};
 use crate::stop::Stop;
@@ -138,17 +138,17 @@ fn grow(a: f64, x: f64) -> f64 {
 }
 
 /// Time and distance of a burn from rest to a rapidity, starting at acceleration `a`.
-pub fn burn_up(rapidity: f64, a: f64, exhaust: f64) -> (f64, f64) {
-    let k = C / exhaust;
+pub fn burn_up(rapidity: f64, a: f64, exhaust: f64, c: f64) -> (f64, f64) {
+    let k = c / exhaust;
     let (p, m) = (grow(k - 1.0, rapidity), grow(k + 1.0, rapidity));
-    (C / a * 0.5 * (p + m), C * C / a * 0.5 * (p - m))
+    (c / a * 0.5 * (p + m), c * c / a * 0.5 * (p - m))
 }
 
 /// The same from a rapidity to rest.
-pub fn burn_down(rapidity: f64, a: f64, exhaust: f64) -> (f64, f64) {
-    let k = C / exhaust;
+pub fn burn_down(rapidity: f64, a: f64, exhaust: f64, c: f64) -> (f64, f64) {
+    let k = c / exhaust;
     let (p, m) = (rapidity.exp() * grow(k + 1.0, rapidity), (-rapidity).exp() * grow(k - 1.0, rapidity));
-    (C / a * 0.5 * (p + m), C * C / a * 0.5 * (p - m))
+    (c / a * 0.5 * (p + m), c * c / a * 0.5 * (p - m))
 }
 
 /// The fast model: each burn replaced by an impulse at its effective instant.
@@ -187,6 +187,8 @@ pub struct Task {
     /// Exhaust speed, which makes the acceleration rise as the ship gets lighter.  Infinite if it stays.
     pub exhaust: f64,
     pub budget: f64,
+    /// Light speed: more than the real one in the scaled world of moons.rs
+    pub c: f64,
     /// Keep-out distance from the Sun, AU
     pub sun_min: f64,
     /// It matches the destination's motion on arrival.  Otherwise it only has to get there, at any speed.
@@ -237,17 +239,17 @@ fn fast_model(sky: &Sky, task: &Task, start: Option<(Vec3, Vec3)>, eff: f64, way
         };
         let (e1, e2) = (w1 - v1, if task.stops { v2 - w2 } else { Vec3::ZERO });
         let (n1, n2) = (e1.norm(), e2.norm());
-        let kick = |n: f64| C * (n / C).min(0.9999).atanh();
+        let kick = |n: f64| task.c * (n / task.c).min(0.9999).atanh();
         let (dv1, dv2) = (kick(n1), kick(n2));
-        let (b1, x1) = burn_up(dv1 / C, a, task.exhaust);
-        let (b2, x2) = burn_down(dv2 / C, a * (dv1 / task.exhaust).min(600.0).exp(), task.exhaust);
-        lag1 = (b1 - x1 / (C * (dv1 / C).tanh()).max(1e-9)).min(eff);
-        if !(n1 < 0.9999 * C && n2 < 0.9999 * C) {
+        let (b1, x1) = burn_up(dv1 / task.c, a, task.exhaust, task.c);
+        let (b2, x2) = burn_down(dv2 / task.c, a * (dv1 / task.exhaust).min(600.0).exp(), task.exhaust, task.c);
+        lag1 = (b1 - x1 / (task.c * (dv1 / task.c).tanh()).max(1e-9)).min(eff);
+        if !(n1 < 0.9999 * task.c && n2 < 0.9999 * task.c) {
             // too fast for this lag, though the next pass may find a slower arc
             out = None;
             continue;
         }
-        let lag2 = b2 - x2 / (C * (dv2 / C).tanh()).max(1e-9);
+        let lag2 = b2 - x2 / (task.c * (dv2 / task.c).tanh()).max(1e-9);
         let tof = eff + lag1 + lag2;
         out = Some(Seed {
             eff, tof, dv1, dv2, coast: tof - b1 - b2, b1, b2, lag1, e1: e1 / n1, e2: if task.stops { e2 / n2 } else { e2 }, w1, w2, r1,
@@ -280,7 +282,7 @@ fn seed_among(
 ) -> Option<Seed> {
     let (r1, r2) = (start.map_or_else(|| sky.place(task.origin, task.t0), |s| s.0), sky.place(task.destination, task.t0));
     let d = (r2 - r1).norm();
-    let low = 0.3 * (d / (task.accel * (task.budget / task.exhaust).min(600.0).exp()) + (d / C) * (d / C)).sqrt();
+    let low = 0.3 * (d / (task.accel * (task.budget / task.exhaust).min(600.0).exp()) + (d / task.c) * (d / task.c)).sqrt();
     let mean = 0.5 * (r2.norm() + r1.norm());
     let high = (4.0 * std::f64::consts::PI * (mean * mean * mean / MU_SUN).sqrt()).min(task.longest());
     let mut best: Option<Seed> = None;
@@ -495,7 +497,7 @@ impl Shooting<'_> {
     fn leave(&mut self, delay: f64) {
         let (r, v) = self.sky.state(self.task.origin, self.task.t0 + delay);
         self.delay = delay;
-        self.start = Flight::coasting(r / self.length, v / (self.speed * (1.0 - v.dot(v) / (C * C)).sqrt()));
+        self.start = Flight::coasting(r / self.length, v / (self.speed * (1.0 - v.dot(v) / (self.task.c * self.task.c)).sqrt()));
     }
 
     /// Unknowns from the fast model: costates that point the primer along each burn, through the
@@ -503,12 +505,12 @@ impl Shooting<'_> {
     fn guess(&mut self, seed: &Seed) -> Option<Unknowns> {
         let (b1, b2) = ((seed.b1 / self.time).max(1e-9), (seed.b2 / self.time).max(NOTHING));
         let tc = (seed.tof / self.time - b1 - b2).max(FLIP * seed.tof / self.time);
-        let gam = 1.0 / (1.0 - seed.w1.dot(seed.w1) / (C * C)).sqrt();
+        let gam = 1.0 / (1.0 - seed.w1.dot(seed.w1) / (self.task.c * self.task.c)).sqrt();
         let after = Flight::coasting(seed.r1 / self.length, seed.w1 / self.speed * gam);
         self.coast = [COAST_STEPS, COAST_STEPS / 3].map(|n| coast_grid(after.r, after.u, tc, n, self.on.mu));
         // W = m = 1 at both ends of the coast, or W = 0 at the second if the ship doesn't stop
         let p = after.primer(seed.e1 / gam, seed.e2 / gam, tc, &self.coast[0], &self.on)?;
-        let q = seed.e1 + p * (b1 / (seed.dv1 / C).cosh());
+        let q = seed.e1 + p * (b1 / (seed.dv1 / self.task.c).cosh());
         let size = (p.dot(p) + q.dot(q)).sqrt();
         let (p, q) = (p / size, q / size);
         // when neither the budget nor the Sun binds, the smallest allowed coast does
@@ -520,7 +522,7 @@ impl Shooting<'_> {
     /// Position and velocity relative to the destination, `total` after departure.
     pub fn gap(&self, x: &Flight, total: f64) -> (Vec3, Vec3) {
         let (r, v) = self.sky.state(self.task.destination, self.task.t0 + self.delay + total * self.time);
-        (x.r - r / self.length, x.u - v / (self.speed * (1.0 - v.dot(v) / (C * C)).sqrt()))
+        (x.r - r / self.length, x.u - v / (self.speed * (1.0 - v.dot(v) / (self.task.c * self.task.c)).sqrt()))
     }
 
     /// Position, gamma v and ship time in SI units.
@@ -987,7 +989,7 @@ fn refine(
     let steps = if seed.b1.max(seed.b2) * (MU_SUN / (near * near * near)).sqrt() < 0.3 { 40 } else { 120 };
     let mut shooting = Shooting {
         sky, stop, task, wait, length, speed, time,
-        on: Setting { mu: MU_SUN / (length * speed * speed), c: C / speed, lighter: speed / task.exhaust, sun: Vec3::ZERO },
+        on: Setting { mu: MU_SUN / (length * speed * speed), c: task.c / speed, lighter: speed / task.exhaust, sun: Vec3::ZERO },
         budget: task.budget / speed,
         burn: [even(steps), even(steps / 2)],
         coast: [Vec::new(), Vec::new()],

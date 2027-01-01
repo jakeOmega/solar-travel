@@ -4,7 +4,7 @@
 // A page's settings carry the first as stop, which is there only if it is false, and the second as low_orbits, which is
 // there only if it is on, orbit_km for an altitude at every body, and orbit_each for single ones, such as
 // "mars=400&earth=35786".
-import { add, list, num } from "./common.js";
+import { add, centerOf, list, moonsOf, num } from "./common.js";
 
 const $ = id => document.getElementById(id);
 const say = x => x.toLocaleString("en");
@@ -18,9 +18,10 @@ export class Orbits {
    * ends of a trip, there is no box for all at once.  A page whose trips have to stop says `stops`.
    */
   constructor(box, catalog, { shown, few, stops, changed }) {
-    Object.assign(this, { few });
+    Object.assign(this, { few, catalog });
+    this.ends = () => shown(false);
     this.shown = () => { const ids = shown(this.pass.checked); return few && this.pass.checked ? ids.slice(0, 1) : ids; };
-    this.bodies = new Map(catalog.bodies.filter(b => b.orbit_km).map(b => [b.id, b]));
+    this.bodies = new Map([...catalog.bodies, ...few ? moonsOf(catalog) : []].filter(b => b.orbit_km).map(b => [b.id, b]));
     const through = add(box, "label", null, "check"), pass = this.pass = add(through, "input");
     pass.type = "checkbox"; pass.id = "pass";
     pass.setAttribute("aria-describedby", "pass-hint");
@@ -58,38 +59,55 @@ export class Orbits {
     this.refresh();
   }
 
+  /**
+   * The planet at one end of a trip that goes between it and one of its moons, with the highest orbit it allows, km.
+   * Such a trip has to start or end in an orbit around it.
+   */
+  close(a, b) {
+    const id = centerOf(this.catalog, a, b), moon = moonsOf(this.catalog).find(m => [a, b].includes(m.id));
+    return id && [a, b].includes(id) ? { id, most: moon.planet_orbit_km } : null;
+  }
+
   /** Shows the boxes that matter now. */
   refresh() {
-    this.box.hidden = !this.tick.checked;
+    const close = this.few && this.close(...this.ends());
+    this.box.hidden = !this.tick.checked && !close;
     this.words.textContent = this.pass.checked ? "Count leaving orbit" : "Count leaving and entering orbits";
     const shown = this.shown();
     for (const [id, input] of this.rows) {
       const line = input.closest(".slider");
-      line.hidden = !shown.includes(id);
+      line.hidden = !(this.tick.checked && shown.includes(id)) && close?.id !== id;
       if (this.few) line.style.order = shown.indexOf(id);
     }
   }
 
   /** The altitude at a body with settings q, km: its own, or the one for every body brought within its range. */
   altitude(q, id) {
-    const { usual, range: [lo, hi] } = this.bodies.get(id).orbit_km, mine = own(q).get(id);
+    const { usual, range: [lo, hi] } = this.range(id), mine = own(q).get(id);
     return mine ? +mine : q.orbit_km ? Math.min(hi, Math.max(lo, q.orbit_km)) : usual;
+  }
+
+  /** The altitudes that work at a body, and the usual one. */
+  range(id) {
+    const { usual, range: [lo, hi] } = this.bodies.get(id).orbit_km, close = this.few && this.close(...this.ends());
+    return { usual, range: [lo, close?.id === id ? Math.min(hi, close.most) : hi] };
   }
 
   /** Adds the settings to q.  Returns what is wrong with them, if anything. */
   read(q) {
     this.refresh();
     if (this.pass.checked) q.stop = false;
-    if (!this.tick.checked || !this.bodies.size) return;
-    q.low_orbits = true;
+    const close = this.few && this.close(q.origin, q.destination);
+    if (!this.tick.checked && !close || !this.bodies.size) return;
+    if (this.tick.checked) q.low_orbits = true;
     const typed = input => { const text = input.value.replace(/,/g, "").trim(); return text ? +text : null; };
-    const all = this.all && typed(this.all), bad = all != null && !(all > 0), each = new URLSearchParams(), shown = this.shown();
+    const all = this.all && typed(this.all), bad = all != null && !(all > 0), each = new URLSearchParams(), shown = [...this.tick.checked ? this.shown() : [], ...close ? [close.id] : []];
     this.all?.setAttribute("aria-invalid", bad);
     if (bad) return "Altitude must be a number of kilometers above 0, or empty.";
     if (all) q.orbit_km = all;
     let problem;
     for (const [id, input] of this.rows) {
-      const { name, orbit_km: { range: [lo, hi] } } = this.bodies.get(id);
+      const { name } = this.bodies.get(id), { range: [lo, hi] } = this.range(id);
       input.placeholder = say(this.altitude(q, id));
       const v = shown.includes(id) ? typed(input) : null, wrong = v != null && !(v >= lo && v <= hi);
       input.setAttribute("aria-invalid", wrong);
@@ -118,6 +136,8 @@ export class Orbits {
   /** The request for one trip with settings q. */
   ask({ low_orbits, orbit_km, orbit_each, ...q }, origin, destination) {
     const out = { ...q, origin, destination };
+    const close = this.close(origin, destination);
+    if (close) out[(close.id === origin ? "origin" : "destination") + "_orbit_km"] = this.altitude({ orbit_km, orbit_each }, close.id);
     if (!low_orbits) return out;
     out.low_orbits = true;
     for (const end of passes(q) ? ["origin"] : ["origin", "destination"]) {
@@ -130,7 +150,15 @@ export class Orbits {
   notes(q, ids) {
     const pass = passes(q), end = pass ? "start" : "start and end";
     const arrival = pass ? " They arrive at whatever speed the ship has by then, so nothing is spent on slowing down." : "";
-    if (!q.low_orbits) return [[`Trips ${end} matched to ${pass ? "the first" : "each"} body's motion, far outside its gravity.${arrival}` + (this.bodies.size ? " Getting there from an orbit isn't counted unless you tick the box for that." : "")]];
+    const close = this.few && this.close(q.origin, q.destination);
+    if (close && !q.low_orbits) {
+      const { name } = this.bodies.get(close.id), first = close.id === q.origin;
+      return [[`The trip ${first ? "starts" : "ends"} in a circular orbit ${say(this.altitude(q, close.id))} km above ${name}, wherever on it suits best.`
+        + (first && pass ? arrival : ` At the moon it ${first ? "ends" : "starts"} matched to the moon's motion, outside its gravity. Tick the box to count an orbit there too.`)
+        + ` Taking off and landing aren't counted${first ? ", nor is turning into the plane of the moon's orbit" : ""}.`]];
+    }
+    const moons = moonsOf(this.catalog).filter(m => ids.includes(m.id)), among = this.few && centerOf(this.catalog, ...ids);
+    if (!q.low_orbits) return [[`Trips ${end} matched to ${pass ? "the first" : "each"} body's motion, ${among ? "outside its own gravity" : moons.length ? "outside its own gravity. At a moon, the planet's gravity does count" : "far outside its gravity"}.${arrival}` + (this.bodies.size ? " Getting there from an orbit isn't counted unless you tick the box for that." : "")]];
     const round = (pass && this.few ? ids.slice(0, 1) : ids).filter(id => this.bodies.has(id)), name = id => this.bodies.get(id).name;
     const others = q.orbit_km ? round.filter(id => this.altitude(q, id) !== q.orbit_km) : round;
     const listed = list(others.map(id => `${name(id)} ${say(this.altitude(q, id))} km`));
@@ -147,7 +175,7 @@ export class Orbits {
 
 /** The part of an address, or of a link to another page, that holds these settings. */
 export const orbitParams = ({ stop, low_orbits, orbit_km, orbit_each }) =>
-  ({ ...(stop === false && { stop }), ...(low_orbits && { low_orbits, ...(orbit_km && { orbit_km }), ...(orbit_each && { orbit_each }) }) });
+  ({ ...(stop === false && { stop }), ...(low_orbits && { low_orbits, ...(orbit_km && { orbit_km }), ...(orbit_each && { orbit_each }) }), ...(!low_orbits && orbit_each && { orbit_each }) });
 
 const GIANTS = ["jupiter", "saturn", "uranus", "neptune"], C_KM_S = 299792.458, TNT = 4184;      // TNT: kJ in a kg of it
 /**

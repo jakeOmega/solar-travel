@@ -18,6 +18,8 @@ mod json;
 mod lambert;
 #[path = "../../backend/src/least.rs"]
 mod least;
+#[path = "../../backend/src/moons.rs"]
+mod moons;
 #[path = "../../backend/src/moor.rs"]
 mod moor;
 mod packed;
@@ -37,6 +39,8 @@ mod thrust;
 mod trips;
 #[path = "../../backend/src/vector.rs"]
 mod vector;
+#[path = "../../backend/src/wind.rs"]
+mod wind;
 
 use bodies::Sky;
 use std::sync::OnceLock;
@@ -109,8 +113,8 @@ fn reply(sky: &Sky, request: &str) -> Result<(), String> {
     let value = |name: &str| query.split('&').filter_map(|part| part.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v);
     match path {
         "GET /api/catalog" => say(&trips::catalog(option_env!("SOLVER_BUILD").unwrap_or(""))),
-        "GET /api/orbits" => say(&trips::ellipses(sky, value("date"))?),
-        "GET /api/ephemeris" => say(&trips::ephemeris(sky, value("date"), value("days"), value("from"))?),
+        "GET /api/orbits" => say(&trips::ellipses(sky, value("date"), value("center"))?),
+        "GET /api/ephemeris" => say(&trips::ephemeris(sky, value("date"), value("days"), value("from"), value("center"))?),
         "POST /api/trips" => {
             let query = Query::read(&json::parse(body).ok_or("the request body is not valid JSON")?)?;
             let stop = Stop::new();

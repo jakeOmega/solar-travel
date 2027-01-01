@@ -1,9 +1,9 @@
 // Sends several drives on the same trip and plays them side by side.
 
-import { GROUPS_OF_PLACES, abilities, add, duration, getJSON, lines, list, num, placesOf, skyFor } from "./common.js";
+import { abilities, add, budgetsFor, capital, centerOf, duration, getJSON, lines, list, moonsOf, namesOf, num, offerPlaces, orbitsFor, skyFor } from "./common.js";
 import { Course, finishers, ignoredBurn, pace } from "./course.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
-import { SkyMap } from "./map.js";
+import { SkyMap, around } from "./map.js";
 import { Orbits, arrivalSpeed } from "./orbits.js";
 import { player } from "./playback.js";
 import { fitSlider } from "./sliders.js";
@@ -90,7 +90,7 @@ function nameShips() {
 
 /** Why the planner can't take this ship, if it can't. */
 function shipProblem(s) {
-  const { ship, dv_km_s: [slow, fast] } = catalog.limits;
+  const { ship } = catalog.limits, [slow, fast] = budgetsFor(catalog, $("origin").value, $("destination").value);
   if (!(s.count >= 1 && Number.isInteger(s.count))) return "The number of engines must be a whole number.";
   for (const [key, label, v] of [["dry_t", "Payload mass", s.dry_t], ["propellant_ratio", "Propellant to payload", s.ratio]]) {
     const [lo, hi] = ship[key];
@@ -232,12 +232,13 @@ async function run() {
 
 /** Show the race as far as it is solved. */
 async function refresh(signal) {
-  const ends = ships.map(s => s.result?.trip?.arrive_day ?? 0), need = Math.max(1, ...ends), { date } = query;
+  const ends = ships.map(s => s.result?.trip?.arrive_day ?? 0), need = Math.max(1, ...ends), { date, origin, destination } = query;
+  const center = centerOf(catalog, origin, destination), key = [date, center, origin, destination].join();
   // over 40,000 days only the time around each arrival is known
-  if (sky?.date !== date || sky.days < need || need > 40000 && sky.ends !== ends.join()) {
-    const [{ orbits }, eph] = await Promise.all([sky?.date === date ? sky : getJSON(`/api/orbits?date=${date}`, signal),
-      skyFor(date, ends, signal)]);
-    if (need > 40000 || !(sky?.date === date && sky.days >= need)) sky = { date, orbits, eph, days: need, ends: ends.join() };   // another ship may have fetched more
+  if (sky?.key !== key || sky.days < need || need > 40000 && sky.ends !== ends.join()) {
+    const [orbits, eph] = await Promise.all([sky?.key === key ? sky.orbits : orbitsFor(catalog, date, [origin, destination], signal, center),
+      skyFor(catalog, date, ends, signal, center)]);
+    if (need > 40000 || !(sky?.key === key && sky.days >= need)) sky = { key, orbits, eph, days: need, ends: ends.join() };   // another ship may have fetched more
   }
   if (signal.aborted) return;
   for (const s of ships) {
@@ -245,7 +246,7 @@ async function refresh(signal) {
     s.course = s.trip && new Course(s.trip, query.origin, query.destination);
   }
   map.scene = { orbits: sky.orbits, eph: sky.eph, day: 0, names, major, origin: query.origin, destination: query.destination,
-    racers: ships.filter(s => s.course) };
+    racers: ships.filter(s => s.course), ...around(catalog, sky.eph, sky.orbits) };
   if (map.touched) map.draw(); else map.fit();
   setClock();
   drawLanes();
@@ -258,7 +259,7 @@ async function refresh(signal) {
 function results() {
   for (const id of ["answer", "order", "notes"]) $(id).replaceChildren();
   const order = finishers(ships), first = order[0], open = ships.some(s => !s.result);
-  const route = `${names[query.origin]} to ${names[query.destination]}`;
+  const route = capital(`${names[query.origin]} to ${names[query.destination]}`);
   if (first) {
     const next = order[1], gap = next && next.trip.arrive_day - first.trip.arrive_day;
     add($("answer"), "p", open ? `${first.name} leads so far` : !next ? `${first.name} finishes alone` : `${first.name} wins`, "big");
@@ -285,7 +286,8 @@ function results() {
     const burn = ignoredBurn(t);
     if (t.model === "estimate") add(li, "small", "The precise solve failed, so this is a fast estimate.", "warn");
     if (burn > 0.02) add(li, "small", `Burns take ${num(100 * burn, 2)}% of this trip but were solved as instant. The real trip would be slower.`, "warn");
-    if (t.inside_sun_limit) add(li, "small", `Passes ${num(t.sun_min_au, 2)} AU from the Sun, inside the ${catalog.sun_min_au} AU limit.`, "warn");
+    if (t.inside_sun_limit && t.center) add(li, "small", `Passes too close to ${names[t.center]}.`, "warn");
+    else if (t.inside_sun_limit) add(li, "small", `Passes ${num(t.sun_min_au, 2)} AU from the Sun, inside the ${catalog.sun_min_au} AU limit.`, "warn");
     if (t.limited_by === "acceleration") add(li, "small", "Held back by thrust. Less propellant would make it faster.");
     const a = add(li, "a", "Open in the planner");
     a.href = "./#" + new URLSearchParams({ ...query, ...engine(s), drive: s.drive });
@@ -297,6 +299,9 @@ function results() {
     + " Payload means everything but propellant, the engine included.");
   if (ships.some(s => driveOf(s).group === "fiction")) note("Drives from science fiction are marked in their notes, which say what is estimated.");
   if (ships.some(s => driveOf(s).note.includes("Solar powered"))) note("Solar-powered drives lose thrust far from the Sun. The planner keeps it constant.");
+  const planet = centerOf(catalog, query.origin, query.destination), away = moonsOf(catalog).filter(m => [query.origin, query.destination].includes(m.id));
+  if (planet) note(`Only ${names[planet]}'s gravity pulls on the ships on the way, not the Sun's.`);
+  else for (const m of away) note(`At ${names[m.id]}, the trip includes ${names[m.planet]}'s gravity from ${num(m.from_planet_km)} km out, but not where the moon is on its orbit.`);
   for (const [text] of orbiting.notes(query, [query.origin, query.destination])) note(text);
 }
 
@@ -366,9 +371,10 @@ const { stop } = playback;
 function setRatio(v) { $("ratio").value = exact(v); $("ratio-slide").value = Math.log10(v); }
 
 function listen() {
-  for (const id of ["origin", "destination", "date", "may-wait"]) $(id).addEventListener("change", () => changed());
+  for (const id of ["origin", "destination", "date", "may-wait"]) $(id).addEventListener("change", () => { ships.forEach(describe); changed(); });
   $("swap").onclick = () => {
     [$("origin").value, $("destination").value] = [$("destination").value, $("origin").value];
+    ships.forEach(describe);
     changed();
   };
   const everyone = (v, delay) => {
@@ -422,8 +428,9 @@ function address() {
 
 function fromAddress() {
   const now = new Date(), pad = n => String(n).padStart(2, "0"), p = new URLSearchParams(location.hash.slice(1));
-  $("origin").value = names[p.get("origin")] ? p.get("origin") : "earth";
-  $("destination").value = names[p.get("destination")] ? p.get("destination") : "mars";
+  const places = id => names[id] && id !== "sun";
+  $("origin").value = places(p.get("origin")) ? p.get("origin") : "earth";
+  $("destination").value = places(p.get("destination")) ? p.get("destination") : "mars";
   $("date").value = /^\d{4}-\d\d-\d\d$/.test(p.get("date")) ? p.get("date") : `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   $("may-wait").checked = p.get("may_wait") !== "false";
   orbiting.fill(p);
@@ -440,15 +447,9 @@ function fromAddress() {
 
 try {
   catalog = await getJSON("/api/catalog");
-  const places = placesOf(catalog);
-  names = Object.fromEntries(places.map(b => [b.id, b.name]));
+  names = namesOf(catalog);
   major = new Set(catalog.bodies.filter(b => b.major).map(b => b.id));
-  for (const id of ["origin", "destination"]) for (const [g, label] of Object.entries(GROUPS_OF_PLACES)) {
-    if (!places.some(b => b.group === g)) continue;
-    const box = add($(id), "optgroup");
-    box.label = label;
-    for (const b of places) if (b.group === g) box.append(new Option(b.name, b.id));
-  }
+  for (const id of ["origin", "destination"]) offerPlaces($(id), catalog);
   [$("date").min, $("date").max] = catalog.limits.date;
   if (!catalog.limits.ship) status("This solver can't describe ships by their engine, so there is nothing to race.", true);
   else {

@@ -1,9 +1,9 @@
 // The view from on board: the ship's clock against Earth's, light delay to Earth, and how the Sun looks.
 // "At the same moment" and light travel times are in the Solar System's own frame, centred on the Sun.
-import { add, duration, num } from "./common.js";
+import { AU_KM, add, duration, num } from "./common.js";
 import { bodyAt, locate } from "./map.js";
 
-const C_KM_S = 299792.458, AU_KM = 149597870.7, DAY_S = 86400;
+const C_KM_S = 299792.458, DAY_S = 86400;
 export const LIGHT = C_KM_S * DAY_S / AU_KM;               // AU a day
 const SUN_RADIUS = 695700 / AU_KM;                         // AU
 const SUN_KELVIN = 5772;
@@ -69,6 +69,18 @@ export function onboard(trip, eph, origin, destination) {
       answerAfterArrival: answered > days[last], sun: sunFrom(now.pos, now.along, now.speed),
     };
   };
+}
+
+/** A trip around a planet as seen from the Sun.  `home` is the sky that `skyFor` gives with one. */
+export function fromSun(trip, home) {
+  const { day, pos, speed_km_s: speed } = trip.path, planet = t => bodyAt(home, home.around.center, t), last = day.length - 1;
+  return { ...trip, path: { ...trip.path, pos: pos.map((p, i) => p.map((x, k) => x + planet(day[i])[k])),
+    speed_km_s: speed.map((v, i) => {
+      let j = Math.min(i, last - 1);
+      while (j < last - 1 && day[j + 1] === day[j]) j++;
+      const step = pos[j].map((x, k) => pos[j + 1][k] - x), long = Math.hypot(...step) || 1, a = planet(day[i] - 0.01), b = planet(day[i] + 0.01);
+      return Math.hypot(...step.map((x, k) => v * x / long + (b[k] - a[k]) / 0.02 * AU_KM / DAY_S));
+    }) } };
 }
 
 // ---- words ----

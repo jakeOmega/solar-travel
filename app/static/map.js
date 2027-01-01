@@ -1,5 +1,5 @@
 // Canvas map: orbits, bodies at a moment, and the selected trip. Positions are ecliptic AU.
-import { LIGHT_YEAR, distance } from "./common.js";
+import { AU_KM, LIGHT_YEAR, distance, num } from "./common.js";
 
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const TILT = 62 * Math.PI / 180;
@@ -11,7 +11,11 @@ function stretch(eph, id, day) {
 }
 
 export function bodyAt(eph, id, day) {
-  if (id === "sun") return [0, 0, 0];
+  if (id === "sun" || id === eph.center) return [0, 0, 0];
+  if (eph.around?.bodies[id]) {                    // a moon, where everything else is around the Sun
+    const a = bodyAt(eph, eph.around.center, day), b = bodyAt({ bodies: eph.around.bodies }, id, day);
+    return a.map((x, k) => x + b[k]);
+  }
   const far = eph.distant?.[id];
   if (far) return far.pos.map((x, k) => x + day * far.vel[k]);
   const [{ step, pos, vel }, since] = stretch(eph, id, day), t = Math.min(since, step * pos.length);
@@ -48,7 +52,9 @@ export class SkyMap {
     this.listen();
   }
 
-  flat([x, y, z]) {            // AU on the drawing plane, y up
+  flat(p) {                    // AU on the drawing plane, y up
+    // around a planet, seen from above the orbits of its moons
+    const axes = this.scene?.axes, [x, y, z] = axes ? axes.map(a => a[0] * p[0] + a[1] * p[1] + a[2] * p[2]) : p;
     return this.tilted ? [x, y * Math.cos(TILT) + z * Math.sin(TILT)] : [x, y];
   }
   px(p) {
@@ -101,7 +107,7 @@ export class SkyMap {
 
   zoom(factor, cx = this.w / 2, cy = this.h / 2) {
     cancelAnimationFrame(this.pulling);
-    const v = this.view, least = this.distant(this.scene).length ? 1e-4 : 2, scale = Math.min(1e6, Math.max(least, v.scale * factor));
+    const v = this.view, close = this.scene?.center, least = close ? 1e3 : this.distant(this.scene).length ? 1e-4 : 2, scale = Math.min(close ? 1e9 : 1e6, Math.max(least, v.scale * factor));
     const ax = (cx - this.w / 2), ay = -(cy - this.h / 2);
     v.x += ax / v.scale - ax / scale;
     v.y += ay / v.scale - ay / scale;
@@ -158,7 +164,7 @@ export class SkyMap {
       this.line(g, s.orbits[id], ends.includes(id) ? soft : orbit, ends.includes(id) ? 1.3 : 1);
     }
     const sun = this.px([0, 0, 0]);
-    this.dot(g, sun, 6, css("--sun"));
+    this.dot(g, sun, Math.max(6, (s.center?.radius ?? 0) * this.view.scale), css(s.center ? "--soft" : "--sun"));
 
     if (s.trip) {
       const p = s.trip.path;
@@ -186,13 +192,15 @@ export class SkyMap {
       this.label(g, at, `${s.names[id]}, ${distance(Math.hypot(...p))}`, main ? ink : soft, bg, 9);
     }
     for (const id of drawn) {
+      if (s.orbits[id] === s.orbits[ends.find(e => e !== id && !s.major.has(e))]) continue;      // its moon takes its place
       if (s.eph && !known(s.eph, id, s.day)) continue;
       const at = this.px(s.eph ? bodyAt(s.eph, id, s.day) : s.orbits[id][0]);
       const main = ends.includes(id);
       this.dot(g, at, main ? 5.5 : 4, main ? ink : soft);
-      this.label(g, at, s.names[id], main ? ink : soft, bg, 9);
+      const planet = drawn.find(p => p !== id && s.orbits[p] === s.orbits[id]), name = s.names[id].replace("the ", "");
+      this.label(g, at, planet ? `${name} at ${s.names[planet]}` : name, main ? ink : soft, bg, 9);
     }
-    this.label(g, sun, wide("neptune") ? "Sun" : "Solar System", soft, bg, 10);
+    this.label(g, sun, s.center?.name ?? (wide("neptune") ? "Sun" : "Solar System"), ends.includes(s.center?.id) ? ink : soft, bg, Math.max(10, (s.center?.radius ?? 0) * this.view.scale + 4));
     if (s.trip) {
       const at = this.px(this.shipAt(s.day));
       g.beginPath();
@@ -204,7 +212,7 @@ export class SkyMap {
 
   shipAt(day) {
     const { trip, eph, origin } = this.scene, p = trip.path;
-    if (day <= p.day[0]) return origin === "sun" ? p.pos[0] : bodyAt(eph, origin, day);     // trips to and from the Sun end on an orbit around it
+    if (day <= p.day[0]) return origin === "sun" || origin === eph.center ? p.pos[0] : bodyAt(eph, origin, day);     // trips to and from the Sun end on an orbit around it
     const [i, f] = locate(p.day, day);
     return p.pos[i].map((v, k) => v + f * (p.pos[i + 1][k] - v));
   }
@@ -238,8 +246,22 @@ export class SkyMap {
     g.beginPath(); g.moveTo(14, y - 4); g.lineTo(14, y); g.lineTo(14 + w, y); g.lineTo(14 + w, y - 4); g.stroke();
     g.textBaseline = "alphabetic";
     const km = au * 149.6;
-    g.fillText(unit > 1 ? distance(au) : au >= 0.05 ? `${(+au.toPrecision(1)).toLocaleString("en")} AU` : `${+km.toPrecision(2)} million km`, 14, y - 9);
+    g.fillText(unit > 1 ? distance(au) : au >= 0.05 ? `${(+au.toPrecision(1)).toLocaleString("en")} AU` : km >= 1 ? `${+km.toPrecision(2)} million km` : `${num(+(km * 1e6).toPrecision(2))} km`, 14, y - 9);
   }
+}
+
+/** What a scene needs besides when its sky is around a planet. */
+export function around(catalog, eph, orbits) {
+  const hub = catalog.bodies.find(b => b.id === eph.center);
+  return hub && { center: { id: hub.id, name: hub.name, radius: hub.radius_km / AU_KM }, axes: across(orbits), major: new Set(Object.keys(orbits)) };
+}
+
+/** For a scene around a planet: two axes across the orbits of its moons, and the one they go around. */
+function across(orbits) {
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit = a => a.map(x => x / Math.hypot(...a));
+  const pole = unit(Object.values(orbits).map(ring => unit(cross(ring[0], ring[Math.floor(ring.length / 4)]))).reduce((a, b) => a.map((x, k) => x + b[k])));
+  const up = unit(cross(pole, Math.abs(pole[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+  return [cross(up, pole), up, pole];
 }
 
 function extent(pts, k) {

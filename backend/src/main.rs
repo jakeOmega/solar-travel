@@ -9,6 +9,7 @@ mod flybys;
 mod json;
 mod lambert;
 mod least;
+mod moons;
 mod moor;
 mod plan;
 mod polish;
@@ -18,6 +19,7 @@ mod sun;
 mod thrust;
 mod trips;
 mod vector;
+mod wind;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
@@ -238,8 +240,8 @@ fn answer(app: &App, mut stream: TcpStream) -> io::Result<()> {
     let asked = format!("{} {}", request.method, request.path);
     let reply = match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/api/catalog") => Ok(trips::catalog(&app.build)),
-        ("GET", "/api/orbits") => trips::ellipses(&app.sky, request.value("date")),
-        ("GET", "/api/ephemeris") => trips::ephemeris(&app.sky, request.value("date"), request.value("days"), request.value("from")),
+        ("GET", "/api/orbits") => trips::ellipses(&app.sky, request.value("date"), request.value("center")),
+        ("GET", "/api/ephemeris") => trips::ephemeris(&app.sky, request.value("date"), request.value("days"), request.value("from"), request.value("center")),
         ("POST", "/api/trips") => match read_query(&request.body) {
             Ok(query) => return solve(app, stream, &query),
             Err(problem) => Err(problem),

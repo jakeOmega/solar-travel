@@ -13,7 +13,7 @@
 //!
 //! Coasting along with the origin counts as waiting there, so the best departure date comes out by itself.
 //! Relativity is left out: the speeds are at most a few thousandths of light speed.
-use crate::bodies::{facts, sun_spot, Sky, AU, FAR, MU_SUN, SUN};
+use crate::bodies::{sun_spot, Sky, AU, FAR, MU_SUN, SUN};
 use crate::stop::Stop;
 use crate::thrust::{Task, LONGEST};
 use crate::vector::{solve_linear, vec3, Vec3};
@@ -574,6 +574,8 @@ pub struct Spiral {
     pub path: Vec<(f64, Vec3, Vec3)>,
     /// The engine, not the budget, is the limit.
     pub limited: bool,
+    /// Where it starts, if not at the place its task names
+    pub start: Option<(Vec3, Vec3)>,
 }
 
 #[derive(Clone, Copy)]
@@ -621,14 +623,14 @@ pub fn plan(sky: &Sky, task: &Task, wait: bool, stop: &Stop) -> Option<(Task, Sp
         one.destination = sun_spot(task.origin, 0);
     }
     let sun = task.origin == SUN || task.destination == SUN;
-    let near = facts(task.origin).axis.min(facts(task.destination).axis) * AU;
-    let far = facts(task.origin).axis.max(facts(task.destination).axis);
+    let near = sky.facts(task.origin).axis.min(sky.facts(task.destination).axis) * AU;
+    let far = sky.facts(task.origin).axis.max(sky.facts(task.destination).axis);
     // on the way from the Sun to the outer planets even a weak engine is soon the stronger one, and this fails
     if task.accel > WEAK * MU_SUN / (near * near) || sun && far > 5.0 {
         return None;
     }
     // changes of speed between circular orbits of the same sizes; for the real ones it takes a similar amount
-    let (r0, r1) = (facts(task.origin).axis, facts(task.destination).axis);
+    let (r0, r1) = (sky.facts(task.origin).axis, sky.facts(task.destination).axis);
     let change = |r: f64| (MU_SUN / (r * AU)).sqrt() * ((2.0 * (r0 + r1 - r) / (r0 + r1)).sqrt() - 1.0).abs();
     if task.budget < 0.5 * (change(r0) + change(r1)) {
         return None;
@@ -919,6 +921,7 @@ impl Shooting<'_> {
             phases: Vec::new(),
             path: Vec::new(),
             limited: last.budget.is_none(),
+            start: Some((untilt(get(&first, 0)) * self.length, untilt(get(&first, 3)) * self.speed)),
         };
         for pair in states.windows(2) {
             let (a, b) = (&pair[0], &pair[1]);

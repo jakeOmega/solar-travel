@@ -3,9 +3,9 @@
 //! The method is the one in prototype/assist.py: impulsive patched conics.  A route is a list of
 //! bodies with a date at each.  This file prices routes and searches the ones without flybys; flybys.rs
 //! searches the rest and polish.rs refines them.
-use crate::bodies::{facts, orbits, Orbits, Pull, Sky, AU, DAY, MU_SUN};
+use crate::bodies::{Orbits, Pull, Sky, AU, DAY, MU_SUN};
 use crate::lambert::{closest, lambert, lambert_turns, min_sun_distance, Turns, POLE};
-use crate::moor::Moorings;
+use crate::moor::{Berth, Moorings};
 use crate::stop::Stop;
 use crate::vector::{geomspace, linspace, vec3, Vec3};
 
@@ -18,8 +18,13 @@ impl Search<'_> {
     /// Acceleration for `bend`.  `home` marks a ship that has only been near the body it left.  Leaving is paid for
     /// far from that body, and falling back to burn deep in its gravity would get round that.  So would slowing down
     /// deep in the gravity of the body it is going to, ahead of arriving.
-    pub fn pull_accel(&self, home: bool) -> f64 {
-        if home && self.orbits.is_none() && self.moorings.is_none() { 0.0 } else { self.accel }
+    pub fn pull_accel(&self, home: bool, body: usize) -> f64 {
+        let deep = || match (self.moorings.and_then(|m| m.at(body)), self.orbits.and_then(|ends| ends.into_iter().find(|end| end.body == body))) {
+            (Some(mooring), _) => mooring.deep(),
+            (None, Some(end)) => end.deep(),
+            (None, None) => false,
+        };
+        if home && !deep() { 0.0 } else { self.accel }
     }
 
     /// Delta-v to leave a body at `speed` relative to it, or to stop there: from far outside its gravity, or from an orbit.
@@ -54,17 +59,23 @@ impl Search<'_> {
     /// If trips start and end in orbits, the two ways out of one: straight from it, or by first dropping down to pass
     /// close to the body and burning there, which pays for fast trips from high orbits.
     fn climbs(&self, body: usize) -> [Option<Climb>; 2] {
-        let radius = self.orbits.and_then(|ends| ends.iter().find(|end| end.0 == body).map(|end| end.1));
-        let (Some(radius), Some(Orbits { mu, usual, .. })) = (radius, orbits(body)) else { return [None; 2] };
+        let end = self.orbits.and_then(|ends| ends.into_iter().find(|end| end.body == body && end.deep()));
+        let (Some(Berth { radius, moon, .. }), Some(Orbits { mu, usual, .. })) = (end, self.sky.orbits(body)) else { return [None; 2] };
         // `drop` is the burn to fall from the orbit to r, and `there` the speed on getting to r
-        let climb = |r: f64, drop: f64, there: f64| {
+        let climb = |mu: f64, r: f64, drop: f64, there: f64| {
             let away = (2.0 * mu / r).sqrt();
-            Climb { away, escape: drop + away - there, most: self.accel * 2.0 * r / away }
+            Climb { away, escape: drop + away - there, most: self.accel * 2.0 * r / away, lift: None }
         };
+        // out of an orbit around a moon first
+        let lift = moon.filter(|m| m.radius > 0.0).map(|m| {
+            let Climb { away, escape, most, .. } = climb(m.mu, m.radius, 0.0, (m.mu / m.radius).sqrt());
+            Lift { away, escape, most }
+        });
         let round = (mu / radius).sqrt();
         let falls = usual < radius;
         let slow = (2.0 * mu * usual / (radius * (radius + usual))).sqrt();
-        [Some(climb(radius, 0.0, round)), falls.then(|| climb(usual, round - slow, slow * radius / usual))]
+        let drop = |dv: f64| lift.map_or(dv, |lift| lift.cost(dv));
+        [Some(Climb { lift, ..climb(mu, radius, 0.0, round) }), falls.then(|| climb(mu, usual, drop(round - slow), slow * radius / usual))]
     }
 }
 
@@ -78,9 +89,31 @@ struct Climb {
     escape: f64,
     /// How much more fits in while deep down
     most: f64,
+    /// The way out of a moon's gravity, which the burn starts in
+    lift: Option<Lift>,
+}
+
+/// The same for a moon
+#[derive(Clone, Copy)]
+struct Lift {
+    away: f64,
+    escape: f64,
+    most: f64,
 }
 
 impl Climb {
+    fn cost(&self, speed: f64) -> f64 {
+        let cost = Lift { away: self.away, escape: self.escape, most: self.most }.cost(speed);
+        self.lift.map_or(cost, |lift| lift.cost(cost))
+    }
+
+    fn speed(&self, cost: f64) -> f64 {
+        let left = self.lift.map_or(cost, |lift| lift.speed(cost));
+        Lift { away: self.away, escape: self.escape, most: self.most }.speed(left)
+    }
+}
+
+impl Lift {
     /// Delta-v to be going at `speed` far away
     fn cost(&self, speed: f64) -> f64 {
         let change = (speed * speed + self.away * self.away).sqrt() - self.away;
@@ -160,7 +193,7 @@ pub struct Search<'a> {
     pub sun_min: f64,
     /// The bodies at the ends and the size of the orbit around each, m.  None if trips start and end outside their gravity.
     /// This takes any amount of time to get in and out of them for granted.
-    pub orbits: Option<[(usize, f64); 2]>,
+    pub orbits: Option<[Berth; 2]>,
     /// The largest burn allowed at a flyby, m/s.  More counts many times over.
     pub trim: f64,
     /// The same as `orbits` where time matters
@@ -302,7 +335,7 @@ pub fn price(on: &Search, route: &[usize], plan: &Plan, mut cost: impl FnMut(Par
             Some(body) => {
                 let (a, b) = (arriving - v, out - v);
                 home &= body == route[0];
-                let bend = bend(a, a.norm(), b, b.norm(), facts(body).pull, on.pull_accel(home || at >= there), true);
+                let bend = bend(a, a.norm(), b, b.norm(), on.sky.facts(body).pull, on.pull_accel(home || at >= there, body), true);
                 part.periapsis = Some(bend.periapsis);
                 cost(part, a, b, Some(&bend))
             }

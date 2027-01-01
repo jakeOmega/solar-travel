@@ -15,9 +15,9 @@ const COARSE: usize = 3;
 
 /// When a direct trip arrives, s after t0.  Infinite if it dives closer to the Sun than the orbit: `solve` allows
 /// that when a body lies behind the Sun, but here another place on the orbit is always clear.
-fn length(direct: &Direct) -> f64 {
+fn length(sky: &Sky, direct: &Direct) -> f64 {
     let Some(full) = &direct.full else { return direct.seed.tof };
-    let clear = full.path.iter().all(|(r, _, _)| r.norm() > 0.98 * SUN_ORBIT * AU);
+    let clear = full.path.iter().all(|(r, _, _)| r.norm() > 0.98 * sky.near * AU);
     if clear { full.delay + full.tof } else { f64::INFINITY }
 }
 
@@ -37,7 +37,7 @@ pub fn plan(
     let at = |spot: usize| {
         let mut one = *task;
         // rounding must not put the orbit itself out of bounds
-        one.sun_min = task.sun_min.min(0.99 * SUN_ORBIT);
+        one.sun_min = task.sun_min.min(0.99 * sky.near);
         if task.origin == SUN {
             one.origin = sun_spot(task.destination, spot);
         } else {
@@ -48,10 +48,10 @@ pub fn plan(
     // Joining the orbit from an arc that comes from farther out takes at least this burn, however the
     // ship got onto the arc.  No arc starts nearer than the inmost body it could come from.
     let other = if task.origin == SUN { task.destination } else { task.origin };
-    let from = 0.75 * facts(other).axis.min(facts(VENUS).axis);
-    let round = (MU_SUN / (SUN_ORBIT * AU)).sqrt();
+    let from = 0.75 * sky.facts(other).axis.min(sky.inmost());
+    let round = (MU_SUN / (sky.near * AU)).sqrt();
     let joins = task.stops || task.origin == SUN;
-    if joins && task.budget < round * ((2.0 * from / (from + SUN_ORBIT)).sqrt() - 1.0) {
+    if joins && task.budget < round * ((2.0 * from / (from + sky.near)).sqrt() - 1.0) {
         return;
     }
     let mut best: Option<(f64, usize)> = None;
@@ -60,7 +60,7 @@ pub fn plan(
     let mut look = |spot: usize, fully: bool| {
         let one = at(spot);
         let time = if fully {
-            solve(sky, &one, None, Effort::Light, stop).map(|direct| length(&direct))
+            solve(sky, &one, None, Effort::Light, stop).map(|direct| length(sky, &direct))
         } else {
             seed(sky, &one, one.sun_min, 150).map(|s| s.tof)
         };
@@ -86,9 +86,9 @@ pub fn plan(
     }
 
     // The fast model is a little off about the best place when burns are a real share of the trip.
-    let burning = burn_up(task.budget / C, task.accel, task.exhaust).0;
+    let burning = burn_up(task.budget / task.c, task.accel, task.exhaust, task.c).0;
     if let Some((time, middle)) = found.filter(|b| burning > 0.01 * b.0) {
-        let full = |spot: usize| solve(sky, &at(spot), None, Effort::Light, stop).map_or(f64::INFINITY, |d| length(&d));
+        let full = |spot: usize| solve(sky, &at(spot), None, Effort::Light, stop).map_or(f64::INFINITY, |d| length(sky, &d));
         let mut here = (full(middle), middle);
         if here.0.is_infinite() {
             here.0 = time;
@@ -129,7 +129,7 @@ pub fn plan(
         plan_one(sky, &one, moorings, wait, turn % 4 == 0, soonest, stop, &mut |one, trip, ends| {
             let after = ends.map_or(0.0, |e| e[1].time) - whole.t0;
             let (time, lead) = match &trip {
-                Found::Direct(direct) => (one.t0 + length(direct) + after, 0.0),
+                Found::Direct(direct) => (one.t0 + length(sky, direct) + after, 0.0),
                 // instant burns flatter a trip by up to its burn time
                 Found::Patched { plan, .. } => (plan.arrive() + after, burning.max(1e-3 * soonest)),
             };
