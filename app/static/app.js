@@ -4,7 +4,7 @@ import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap, bodyAt, locate } from "./map.js";
 import { OnboardPanel } from "./onboard.js";
 import { momentsOf, player } from "./playback.js";
-import { Orbits, orbitParams } from "./orbits.js";
+import { Orbits, arrivalSpeed, orbitParams, passes } from "./orbits.js";
 import { fitSlider } from "./sliders.js";
 
 const $ = id => document.getElementById(id);
@@ -365,7 +365,7 @@ function results() {
     if (query.ship && abilities(query.ship).start < 5e-5) note("Engines this weak often need to circle the Sun many times on the way. The planner can work out most such trips, but not all, so there may be one that it missed.", true);
     if (query.low_orbits) for (const [text, warn] of orbiting.notes(query, [query.origin, query.destination])) note(text, warn);
     const stars = [query.origin, query.destination].filter(id => isDistant(id) && id !== "lens-focus");
-    for (const id of stars) note(`${names[id]} moves at ${num(Math.hypot(...eph.distant[id].vel) * AU_KM / 86400)} km/s past the Sun. A ship has to match that ${id === query.destination ? "to stay there" : "when it leaves"}, so most of a small budget goes on that alone.`);
+    for (const id of stars) if (id === query.origin || !passes(query)) note(`${names[id]} moves at ${num(Math.hypot(...eph.distant[id].vel) * AU_KM / 86400)} km/s past the Sun. A ship has to match that ${id === query.destination ? "to stay there" : "when it leaves"}, so most of a small budget goes on that alone.`);
     if (stars.length) return note("Trips of over 100,000 years are not looked for.");
     note("Searches look 15 years ahead, or longer for distant bodies. They cover direct trips, one extra burn and up to two flybys.");
     return;
@@ -388,6 +388,7 @@ function results() {
     const used = dry_t * (1 + propellant_ratio) * -Math.expm1(-t.dv_used_km_s / abilities(query.ship).ve);
     row("Propellant used", `${num(used)} of ${num(full)} t`);
   }
+  for (const line of arrivalSpeed(t, query.destination, names[query.destination])) row(...line);
   row("Top speed", `${num(t.peak_speed_km_s)} km/s`);
   if (t.peak_speed_km_s > 0.01 * C_KM_S) row("", `${num(100 * t.peak_speed_km_s / C_KM_S, 2)}% of light speed`);
   const saved = t.arrive_day - t.depart_day - t.ship_days;
@@ -416,6 +417,7 @@ function results() {
     if (e.type === "flyby") add(b, "small", `${when(e.day, fine)}, ${num(e.altitude_km)} km up`);
     else add(b, "small", when(e.day, fine));
     if (e.dv_km_s > 0.001) add(b, "small", `${num(e.dv_km_s)} km/s burn, ${duration(e.burn_days)}`);
+    else if (e.type === "arrive" && passes(query)) add(b, "small", "Doesn't slow down");
     else add(b, "small", e.type === "arrive" && t.path.thrust.at(-1) ? "The burn ends here" : "No burn needed");
     b.onclick = () => { stop(); setDay(e.day); };
   }
@@ -438,8 +440,10 @@ function results() {
   if (t.dv_used_km_s > C_KM_S) note("Delta-v is what the engine delivers as felt on board, so it can exceed the speed of light. The ship never does.");
   if (t.model === "impulsive") note("This is the best trip the search found. It may not be the best possible.");
   const ends = [query.origin, query.destination];
-  if (ends.includes("sun")) note(`A ship can't stop at the Sun, so the trip ${query.origin === "sun" ? "starts" : "ends"} on a circular orbit ${catalog.sun_orbit_au} AU out, wherever on it suits best.`);
-  if (ends.includes("lens-focus")) note("From 550 AU out, the Sun's gravity bends light from a star behind it to a focus. A telescope there could map a planet of that star. This spot is opposite TRAPPIST-1 and its seven Earth-sized planets. The ship stops there, at rest next to the Sun.");
+  if (passes(query) && t.events.at(-1).dv_km_s > 0.001) note("The engine is so weak that the soonest trip found still slows down at the end. One that keeps its speed may get there sooner.", true);
+  if (query.destination === "sun" && passes(query)) note(`The trip ends once the ship is ${catalog.sun_orbit_au} AU from the Sun, which is as close as the planner goes. The arrival speed is relative to the Sun.`);
+  else if (ends.includes("sun")) note(`A ship can't stop at the Sun, so the trip ${query.origin === "sun" ? "starts" : "ends"} on a circular orbit ${catalog.sun_orbit_au} AU out, wherever on it suits best.`);
+  if (ends.includes("lens-focus")) note("From 550 AU out, the Sun's gravity bends light from a star behind it to a focus. A telescope there could map a planet of that star. This spot is opposite TRAPPIST-1 and its seven Earth-sized planets." + (query.destination !== "lens-focus" ? "" : passes(query) ? " The ship flies through it, and stays in line with that star only if it is heading straight away from it." : " The ship stops there, at rest next to the Sun."));
   if (ends.some(id => isDistant(id) && id !== "lens-focus")) {
     if (t.arrive_day > 36525) note("The star's own motion is counted, in a straight line.");
     note("Trips to and from stars are direct, without flybys. Speeds, distances and dates are as seen from the Sun.");

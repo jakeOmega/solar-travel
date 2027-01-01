@@ -4,7 +4,7 @@ import { GROUPS_OF_PLACES, add, duration, getJSON, lines, list as listed, num, p
 import { filmStrip } from "./film.js";
 import { fit } from "./fit.js";
 import { around, windows } from "./series.js";
-import { Orbits, orbitParams } from "./orbits.js";
+import { Orbits, orbitParams, passes } from "./orbits.js";
 import { openRoute } from "./route.js";
 import { Store } from "./store.js";
 import { fitSlider } from "./sliders.js";
@@ -137,7 +137,7 @@ async function solvePair(q, origin, destination, signal) {
 /** What the solver was asked to make small */
 const rank = t => isDv() ? t.dv_used_km_s : t.arrive_day;
 
-const same = (a, b) => ["date", "dv_km_s", "accel_g", "may_wait", "within_days", "flybys", "flyby_patience", "flyby_burn_km_s", "low_orbits", "orbit_km", "orbit_each"].every(k => a[k] === b[k]);
+const same = (a, b) => ["date", "dv_km_s", "accel_g", "may_wait", "within_days", "flybys", "flyby_patience", "flyby_burn_km_s", "stop", "low_orbits", "orbit_km", "orbit_each"].every(k => a[k] === b[k]);
 
 async function solveAll(q) {
   request?.abort();
@@ -529,7 +529,7 @@ function showTrip(a, b) {
   const box = $("readout"), { trip } = trips.get(key(a, b));
   box.replaceChildren();
   add(box, "b", `${names[a]} to ${names[b]}`);
-  add(box, "div", `${say(sizeOf(trip))}. ${route(trip)}`);
+  add(box, "div", `${say(sizeOf(trip))}. ${route(trip)}${trip.arrive_speed_km_s == null ? "" : ` at ${num(trip.arrive_speed_km_s)} km/s`}`);
 }
 let told = null;      // the pair the corner of the map tells about.  It stays there, so that its buttons can be reached.
 function readout(id) {
@@ -632,7 +632,7 @@ function results() {
   if (rough) note(`Times that are only estimates, because the precise solve failed: ${rough} of ${total}.`, true);
   if (all.some(t => t.model === "impulsive")) note("Trips that wait, fly by a planet or burn on the way are the best the search found. They may not be the best possible.");
   if (isDv()) {
-    if (query.may_wait === false) note("Every trip leaves on the date itself, on the cheapest path with one burn to leave and one to arrive. Burns on the way and going around the Sun more than once are left out: "
+    if (query.may_wait === false) note(`Every trip leaves on the date itself, on the cheapest path with one burn to leave${passes(query) ? "" : " and one to arrive"}. Burns on the way and going around the Sun more than once are left out: `
       + "with those a ship could leave on time, then loiter until the planets line up, and the date would hardly matter."
       + (query.flybys ? (query.flyby_burn_km_s < ANY_BURN ? ` For the same reason a ship may burn at most ${num(query.flyby_burn_km_s)} km/s at a flyby and can't return straight to the planet it left`
         : " With burns of any size at a flyby, a ship can put its real departure off until then, so launch windows show less. It still can't return straight to the planet it left")
@@ -649,7 +649,8 @@ function results() {
   const starry = ids.some(id => isDistant(id) && id !== "lens-focus");
   if (starry) note("Stars are so far away that they push everything else together. Zoom in on a group, or fit errors in percent to give short trips their due.");
   if (slow && !starry) note(`Trips arriving more than 15 years after the date: ${slow} of ${total}. The search for flybys stops there, so faster ones may exist.`, true);
-  if (drawn.at.sun) note(`A ship can't stop at the Sun, so its distance is ${isDv() ? "for a trip" : "the time"} to or from a circular orbit ${catalog.sun_orbit_au} AU out, joined wherever suits the trip best.`);
+  if (drawn.at.sun) note(passes(query) ? `The Sun's distance is ${isDv() ? "for a trip" : "the time"} to within ${catalog.sun_orbit_au} AU of it, or from a circular orbit that far out.`
+    : `A ship can't stop at the Sun, so its distance is ${isDv() ? "for a trip" : "the time"} to or from a circular orbit ${catalog.sun_orbit_au} AU out, joined wherever suits the trip best.`);
   const uneven = drawn.pairs.map(({ a, b }) => [a, b, oneWay(a, b), oneWay(b, a)]).filter(r => r[2] != null && r[3] != null)
     .sort((r, s) => Math.abs(Math.log(s[2] / s[3])) - Math.abs(Math.log(r[2] / r[3])))[0];
   const only = { out: `trips from ${names[center]}`, back: `trips to ${names[center]}` }[ways()];

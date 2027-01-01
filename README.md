@@ -257,6 +257,18 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     .venv/bin/python -m pip install scipy
     .venv/bin/python prototype/test_solver.py
 
+## Arriving without stopping
+
+Trips normally end moving along with the destination. **Arrive at full speed, without stopping**, on every page but the grand tour and the
+real missions, drops that, for impacts and flyby probes. It needs the Rattle backend or the web version.
+
+- All the delta-v can go into getting there sooner, or on the map of minimum delta-v, the slowing down is left out of the cost.
+- The speed past the destination is before its gravity counts. The speed if it hits is at the surface, or at the cloud tops of a
+  giant planet, with its gravity and without any air.
+- At the Sun the trip ends 0.1 AU out, which is as close as the planner goes.
+- A very weak engine may get a trip that slows down anyway, when that is the soonest one the planner finds.
+- **Count leaving orbit** still works, and only the origin's altitude matters.
+
 ## Trips from orbit to orbit
 
 Trips normally start and end moving along with each body, far outside its gravity. **Count leaving and entering orbits**, on every

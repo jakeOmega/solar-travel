@@ -4,7 +4,7 @@ import { GROUPS_OF_PLACES, abilities, add, duration, getJSON, lines, list, num, 
 import { Course, finishers, ignoredBurn, pace } from "./course.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { SkyMap } from "./map.js";
-import { Orbits } from "./orbits.js";
+import { Orbits, arrivalSpeed } from "./orbits.js";
 import { player } from "./playback.js";
 import { fitSlider } from "./sliders.js";
 
@@ -279,6 +279,7 @@ function results() {
     add(li, "small", `Arrives ${when(t.arrive_day)}`);
     const share = t.peak_speed_km_s / C_KM_S;
     add(li, "small", `Top speed ${num(t.peak_speed_km_s)} km/s${share > 0.01 ? `, ${num(100 * share, 2)}% of light speed` : ""}`);
+    for (const [label, text] of arrivalSpeed(t, query.destination, names[query.destination]).slice(0, 2)) add(li, "small", `${label}: ${text}`);
     const used = s.dry_t * (1 + s.ratio) * -Math.expm1(-t.dv_used_km_s / abilities(engine(s)).ve);
     add(li, "small", `Burns ${num(used)} of ${num(s.dry_t * s.ratio)} t of propellant`);
     const burn = ignoredBurn(t);

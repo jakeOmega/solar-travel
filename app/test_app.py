@@ -4,6 +4,7 @@ Set BASE_URL to test another backend that is already running.
 """
 import http.client
 import json
+import math
 import os
 import threading
 import time
@@ -410,6 +411,31 @@ def test_least_dv_at_once():
     assert longer < found[2]["dv_used_km_s"] - 2, longer
 
 
+def test_without_stopping():
+    if not get("/api/catalog").get("no_stop"):
+        return
+    def first(**kw):
+        return min(solve(dict(Q, date="2026-12-26", origin="earth", **kw)), key=lambda t: t["dv_used_km_s" if "within_days" in kw else "arrive_day"])
+    for kw in (dict(destination="mars", dv_km_s=100, accel_g=1), dict(destination="jupiter", dv_km_s=30, accel_g=3), dict(destination="sun", dv_km_s=60, accel_g=1),
+               dict(destination="jupiter", dv_km_s=5000, accel_g=0.01), dict(destination="mars", within_days=7300, flybys=False, accel_g=3)):
+        stops, passes = first(**kw), first(stop=False, **kw)
+        assert "arrive_speed_km_s" not in stops, kw
+        end, p = passes["events"][-1], passes["path"]
+        assert end["type"] == "arrive" and end["dv_km_s"] == 0 and passes["arrive_speed_km_s"] > 1, (kw, end)
+        if "within_days" in kw:
+            assert abs(passes["dv_used_km_s"] - 2.79) < 0.05, passes["dv_used_km_s"]        # one burn takes 2.79, by a separate scan of every date
+        else:
+            assert passes["arrive_day"] < stops["arrive_day"] and passes["dv_used_km_s"] <= kw["dv_km_s"] * 1.001, kw
+        if kw["destination"] == "sun":
+            assert abs(np.linalg.norm(p["pos"][-1]) - 0.1) < 1e-3 and "impact_speed_km_s" not in passes
+            continue
+        days = math.ceil(passes["arrive_day"]) + 1
+        at = get("/api/ephemeris?date=2026-12-26&days=%d" % days)
+        assert np.linalg.norm(np.array(p["pos"][-1]) - body_at(at, kw["destination"], passes["arrive_day"])) < 1e-4, kw
+        escape = {"mars": 5.03, "jupiter": 60.2}[kw["destination"]]
+        assert abs(passes["impact_speed_km_s"] - math.hypot(passes["arrive_speed_km_s"], escape)) < 1, passes
+
+
 def test_more_never_later():
     if get("/api/catalog").get("solver") != "rattle":
         return
@@ -431,6 +457,7 @@ def test_start_day():
 def test_bad_requests():
     for bad in (dict(Q, origin="moon"), dict(Q, destination="earth"), dict(Q, date="2026-02-30"),
                 dict(Q, dv_km_s="fast"), dict(Q, accel_g=0), dict(Q, dv_km_s=1.1e6), dict(Q, accel_g=1.1e5), dict(Q, may_wait="no"), [],
+                *([dict(Q, stop="no")] if get("/api/catalog").get("no_stop") else []),
                 dict(Q, start_day=-1), dict(Q, start_day="1"), dict(Q, date="2130-12-31", start_day=1.5), dict(Q, date="1800-01-01"),
                 *([dict(Q, within_days=0), dict(Q, within_days=1e8), dict(Q, within_days=99, flybys=1), dict(Q, within_days=99, flyby_burn_km_s=0), dict(Q, within_days=99, low_orbits="yes")] if "within_days" in get("/api/catalog")["limits"] else []),
                 ship(900, 1e5, 100, 0), ship(4e7, 1e5, 100, 1), ship(900, 1e-3, 1e6, 1), ship(3e7, 1e9, 1, 1000)):

@@ -1,25 +1,38 @@
-// The option to start and end trips in orbit, at altitudes to choose.  Several pages share it.
+// How trips start and end: the option to arrive without stopping, and the one to start and end in orbit, at altitudes to
+// choose.  Several pages share them.
 //
-// A page's settings carry it as low_orbits, which is there only if it is on, orbit_km for an altitude at every body,
-// and orbit_each for single ones, such as "mars=400&earth=35786".
+// A page's settings carry the first as stop, which is there only if it is false, and the second as low_orbits, which is
+// there only if it is on, orbit_km for an altitude at every body, and orbit_each for single ones, such as
+// "mars=400&earth=35786".
 import { add, list, num } from "./common.js";
 
 const $ = id => document.getElementById(id);
 const say = x => x.toLocaleString("en");
+/** Whether trips with settings q arrive at any speed */
+export const passes = q => q.stop === false;
 const own = q => new URLSearchParams(q.orbit_each ?? "");
 
 export class Orbits {
   /**
    * Builds the controls in `box`.  shown() lists the bodies to offer altitudes for.  With `few` of them, such as the two
-   * ends of a trip, there is no box for all at once.
+   * ends of a trip, there is no box for all at once.  A page whose trips have to stop says `stops`.
    */
-  constructor(box, catalog, { shown, few, changed }) {
-    Object.assign(this, { shown, few });
+  constructor(box, catalog, { shown, few, stops, changed }) {
+    Object.assign(this, { few });
+    this.shown = () => { const ids = shown(this.pass.checked); return few && this.pass.checked ? ids.slice(0, 1) : ids; };
     this.bodies = new Map(catalog.bodies.filter(b => b.orbit_km).map(b => [b.id, b]));
-    box.hidden = !this.bodies.size;                // a solver that can't do it
+    const through = add(box, "label", null, "check"), pass = this.pass = add(through, "input");
+    pass.type = "checkbox"; pass.id = "pass";
+    pass.setAttribute("aria-describedby", "pass-hint");
+    through.append(" Arrive at full speed, without stopping");
+    const hint = add(box, "p", "For impacts and flyby probes. No passengers, please.", "hint");
+    hint.id = "pass-hint";
+    through.hidden = hint.hidden = stops || !catalog.no_stop;        // a solver that can't do it
+    box.hidden = through.hidden && !this.bodies.size;
     const check = add(box, "label", null, "check"), tick = this.tick = add(check, "input");
     tick.type = "checkbox"; tick.id = "low-orbits";
-    check.append(" Count leaving and entering orbits");
+    check.hidden = !this.bodies.size;
+    this.words = add(check, "span");
     this.box = add(box, "div", null, "orbits");
     this.box.id = "orbits";
     const row = (at, id, label) => {
@@ -40,7 +53,7 @@ export class Orbits {
       each = add(this.more, "div", null, "each");
     }
     this.rows = new Map([...this.bodies.values()].map(b => [b.id, row(each, "orbit-" + b.id, few ? `Altitude at ${b.name}` : b.name)]));
-    tick.addEventListener("change", () => { this.refresh(); changed(); });
+    for (const option of [pass, tick]) option.addEventListener("change", () => { this.refresh(); changed(); });
     this.box.addEventListener("input", () => changed(900));
     this.refresh();
   }
@@ -48,6 +61,7 @@ export class Orbits {
   /** Shows the boxes that matter now. */
   refresh() {
     this.box.hidden = !this.tick.checked;
+    this.words.textContent = this.pass.checked ? "Count leaving orbit" : "Count leaving and entering orbits";
     const shown = this.shown();
     for (const [id, input] of this.rows) {
       const line = input.closest(".slider");
@@ -65,6 +79,7 @@ export class Orbits {
   /** Adds the settings to q.  Returns what is wrong with them, if anything. */
   read(q) {
     this.refresh();
+    if (this.pass.checked) q.stop = false;
     if (!this.tick.checked || !this.bodies.size) return;
     q.low_orbits = true;
     const typed = input => { const text = input.value.replace(/,/g, "").trim(); return text ? +text : null; };
@@ -88,6 +103,7 @@ export class Orbits {
   /** Fills the boxes from a page's address. */
   fill(p) {
     const q = { orbit_each: p.get("orbit_each"), orbit_km: +p.get("orbit_km") > 0 ? +p.get("orbit_km") : 0 }, mine = own(q);
+    this.pass.checked = p.get("stop") === "false" && !this.pass.parentElement.hidden;
     this.tick.checked = p.get("low_orbits") === "true";
     if (this.all) {
       this.all.value = q.orbit_km ? say(q.orbit_km) : "";
@@ -104,7 +120,7 @@ export class Orbits {
     const out = { ...q, origin, destination };
     if (!low_orbits) return out;
     out.low_orbits = true;
-    for (const end of ["origin", "destination"]) {
+    for (const end of passes(q) ? ["origin"] : ["origin", "destination"]) {
       if (this.bodies.has(out[end])) out[end + "_orbit_km"] = this.altitude({ orbit_km, orbit_each }, out[end]);
     }
     return out;
@@ -112,14 +128,17 @@ export class Orbits {
 
   /** What to say about the ends of trips between these bodies: [text, whether it is a warning], one for each note. */
   notes(q, ids) {
-    if (!q.low_orbits) return [["Trips start and end matched to each body's motion, far outside its gravity." + (this.bodies.size ? " Getting there from an orbit isn't counted unless you tick the box for that." : "")]];
-    const round = ids.filter(id => this.bodies.has(id)), name = id => this.bodies.get(id).name;
+    const pass = passes(q), end = pass ? "start" : "start and end";
+    const arrival = pass ? " They arrive at whatever speed the ship has by then, so nothing is spent on slowing down." : "";
+    if (!q.low_orbits) return [[`Trips ${end} matched to ${pass ? "the first" : "each"} body's motion, far outside its gravity.${arrival}` + (this.bodies.size ? " Getting there from an orbit isn't counted unless you tick the box for that." : "")]];
+    const round = (pass && this.few ? ids.slice(0, 1) : ids).filter(id => this.bodies.has(id)), name = id => this.bodies.get(id).name;
     const others = q.orbit_km ? round.filter(id => this.altitude(q, id) !== q.orbit_km) : round;
     const listed = list(others.map(id => `${name(id)} ${say(this.altitude(q, id))} km`));
-    const out = [[(q.orbit_km ? `Trips start and end in circular orbits ${num(q.orbit_km)} km up${listed && `, except at these altitudes: ${listed}`}.`
-      : `Trips start and end in circular orbits at these altitudes: ${listed}.`)
+    const out = [[(q.orbit_km ? `Trips ${end} in circular orbits ${num(q.orbit_km)} km up${listed && `, except at these altitudes: ${listed}`}.`
+      : listed ? `Trips ${end} in circular orbits at these altitudes: ${listed}.` : "There is nothing to orbit where this trip starts.")
+      + arrival
       + (ids.includes("sun") ? " The altitude doesn't apply at the Sun." : "")
-      + " From a high orbit, a ship may first drop close to the body and burn there if that helps. Taking off, landing and turning into the orbit's plane aren't counted."]];
+      + ` From a high orbit, a ship may first drop close to the body and burn there if that helps. ${pass ? "Taking off and turning out of the orbit's plane aren't counted." : "Taking off, landing and turning into the orbit's plane aren't counted."}`]];
     const moved = q.orbit_km ? others.filter(id => !own(q).has(id)) : [];
     if (moved.length) out.push([`${num(q.orbit_km)} km is too low, or too far out to last, at ${list(moved.map(name))}, so the nearest altitude that works is used there.`, true]);
     return out;
@@ -127,5 +146,19 @@ export class Orbits {
 }
 
 /** The part of an address, or of a link to another page, that holds these settings. */
-export const orbitParams = ({ low_orbits, orbit_km, orbit_each }) =>
-  low_orbits ? { low_orbits, ...(orbit_km && { orbit_km }), ...(orbit_each && { orbit_each }) } : {};
+export const orbitParams = ({ stop, low_orbits, orbit_km, orbit_each }) =>
+  ({ ...(stop === false && { stop }), ...(low_orbits && { low_orbits, ...(orbit_km && { orbit_km }), ...(orbit_each && { orbit_each }) }) });
+
+const GIANTS = ["jupiter", "saturn", "uranus", "neptune"], C_KM_S = 299792.458, TNT = 4184;      // TNT: kJ in a kg of it
+/**
+ * What to say about how fast a trip that doesn't stop arrives: [label, text] for each line.  Nothing for one that does.
+ * name: what the destination is called.
+ */
+export function arrivalSpeed(t, id, name) {
+  if (t.arrive_speed_km_s == null) return [];
+  const out = [[["sun", "lens-focus"].includes(id) ? "Arrival speed" : `Speed past ${name}`, `${num(t.arrive_speed_km_s)} km/s`]], hit = t.impact_speed_km_s;
+  if (hit == null) return out;
+  const gamma = 1 / Math.sqrt(1 - (hit / C_KM_S) ** 2), energy = gamma ** 2 / (gamma + 1) * hit ** 2 * 1000;       // kJ for each kg
+  out.push([GIANTS.includes(id) ? "Speed at the cloud tops" : "Speed if it hits", `${num(hit)} km/s`], ["Energy of a hit", `${num(energy / TNT, 2)} times its weight in TNT`]);
+  return out;
+}

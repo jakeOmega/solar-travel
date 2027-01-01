@@ -35,6 +35,8 @@ const FAR_BURN: f64 = 1500.0;
 const SKIP: f64 = 4e3;
 /// The grid of dates can make a burn at a flyby look this much larger than it is, m/s.
 const ROUGH: f64 = 1200.0;
+/// Speed after the last flyby on the way to a destination that the ship only passes, at least, m/s
+const FAST_PASS: f64 = 15e3;
 /// Routes refined
 const TRIES: usize = 25;
 
@@ -219,7 +221,8 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
     let mut places: Vec<Place> = Vec::new();
     for body in [VENUS, EARTH, MARS, JUPITER, SATURN, URANUS, NEPTUNE] {
         let axis = facts(body).axis;
-        if axis < INNER || axis < far {
+        // a ship that may arrive at any speed has nothing to gain from a first pass of its destination
+        if (axis < INNER || axis < far) && on.passes != Some(body) {
             let end = if axis < INNER && !(prompt && facts(origin).axis > INNER) { horizon.min(window + INNER_TOUR) } else { horizon };
             places.push(Place::new(on, body, grid.step(body), end));
         }
@@ -234,6 +237,8 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
     }
     visits.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut latest = on.earliest + horizon;
+    // flybys can make a ship much faster than its engine, which is of use if it needn't stop
+    let fastest_last = if on.passes == Some(destination) { limit.max(FAST_PASS) } else { limit };
     let mut last: Vec<Vec<Leg>> = Vec::with_capacity(visits.len());
     for &(t, p, i) in &visits {
         let mut legs = Vec::new();
@@ -241,7 +246,7 @@ pub fn sweep(on: &Search, origin: usize, destination: usize, window: f64, horizo
             if on.stop.asked() {
                 return None;
             }
-            coasts(on, places[p].body, t, places[p].states[i], goal, &end, limit, latest, prompt, &mut legs);
+            coasts(on, places[p].body, t, places[p].states[i], goal, &end, fastest_last, latest, prompt, &mut legs);
             legs.retain(|leg| on.end(destination, leg.into_speed) < limit);
         }
         last.push(legs);

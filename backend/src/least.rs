@@ -395,14 +395,15 @@ fn with_thrust(sky: &Sky, task: &Task, limit: f64, guess: f64, may_wait: bool, s
 fn thrust_cost(on: &Search, task: &Task, direct: &Direct) -> f64 {
     let burns: Vec<f64> = direct.full.iter().flat_map(|f| &f.phases).filter(|p| p.burns).map(|p| p.dv).collect();
     let extra = |body: usize, dv: Option<&f64>| dv.map_or(0.0, |&dv| on.end(body, dv) - dv);
-    burns.iter().sum::<f64>() + extra(task.origin, burns.first()) + extra(task.destination, burns.last())
+    let last = if task.stops { extra(task.destination, burns.last()) } else { 0.0 };
+    burns.iter().sum::<f64>() + extra(task.origin, burns.first()) + last
 }
 
 /// Reports trips that arrive within `limit` of the task's date, each cheaper than the last.  The task's budget is ignored.
 /// Unless it `may_wait`, the ship leaves at once: see `at_once` and `flybys_at_once`, which `patience` and `trim` are for.
 /// Each comes with the task it solves, which names a place on the Sun's orbit instead of SUN.
 pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool, patience: f64, trim: f64, orbits: Option<[(usize, f64); 2]>, stop: &Stop, report: &mut dyn FnMut(&Task, Found)) {
-    let on = Search { sky, stop, budget: 0.0, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits, trim: f64::INFINITY, moorings: None };
+    let on = Search { sky, stop, budget: 0.0, accel: task.accel, earliest: task.t0, sun_min: task.sun_min, orbits, trim: f64::INFINITY, moorings: None, passes: task.passes() };
     let sun = task.origin == SUN || task.destination == SUN;
     let at = |spot: usize| {
         let mut one = *task;
@@ -415,10 +416,10 @@ pub fn plan(sky: &Sky, task: &Task, limit: f64, may_wait: bool, flybys_too: bool
         one.sun_min = if sun { task.sun_min.min(0.99 * SUN_ORBIT) } else { task.sun_min };
         one
     };
-    // Speeding up and slowing down again for a straight line that takes the whole time
+    // Speeding up, and slowing down again unless the ship only passes, for a straight line that takes the whole time
     let straight = |one: &Task| {
         let apart = (sky.place(one.destination, one.t0) - sky.place(one.origin, one.t0)).norm();
-        2.0 * C * (apart / limit / C).min(0.999).atanh()
+        (if task.stops { 2.0 } else { 1.0 }) * C * (apart / limit / C).min(0.999).atanh()
     };
     if task.interstellar() {
         let tries = if sun { 12 } else { 1 };

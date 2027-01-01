@@ -24,6 +24,9 @@ impl Search<'_> {
 
     /// Delta-v to leave a body at `speed` relative to it, or to stop there: from far outside its gravity, or from an orbit.
     pub fn end(&self, body: usize, speed: f64) -> f64 {
+        if self.passes == Some(body) {
+            return 0.0;
+        }
         if let Some(mooring) = self.moorings.and_then(|m| m.at(body)) {
             return mooring.cost(speed);
         }
@@ -33,11 +36,19 @@ impl Search<'_> {
 
     /// The highest speed that `end` gives for this cost, or 0 if it is too little to get away.
     pub fn end_speed(&self, body: usize, cost: f64) -> f64 {
+        if self.passes == Some(body) {
+            return if cost < 0.0 { 0.0 } else { cost + self.fastest_pass(body) };
+        }
         if let Some(mooring) = self.moorings.and_then(|m| m.at(body)) {
             return mooring.speed(cost);
         }
         let ways = self.climbs(body);
         ways.iter().flatten().map(|way| way.speed(cost)).max_by(f64::total_cmp).unwrap_or(cost.max(0.0))
+    }
+
+    /// About the highest speed past a body, next to it, of a ship that fell toward the Sun from far out, m/s
+    pub fn fastest_pass(&self, body: usize) -> f64 {
+        2.42 * (MU_SUN / self.sky.place(body, self.earliest).norm()).sqrt()
     }
 
     /// If trips start and end in orbits, the two ways out of one: straight from it, or by first dropping down to pass
@@ -154,6 +165,8 @@ pub struct Search<'a> {
     pub trim: f64,
     /// The same as `orbits` where time matters
     pub moorings: Option<&'a Moorings>,
+    /// The destination, if the ship may arrive there at any speed
+    pub passes: Option<usize>,
 }
 
 /// A flyby whose size of burn and turn beyond the planet's reach are still apart.

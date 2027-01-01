@@ -51,7 +51,7 @@ for (let i = 0; i < +count; i++) {
   while (destination === origin) destination = bodies[Math.floor(random() * bodies.length)];
   const year = 1950 + Math.floor(random() * 180), month = 1 + Math.floor(random() * 12), pad = n => String(n).padStart(2, "0");
   const body = JSON.stringify({ origin, destination, date: `${year}-${pad(month)}-${pad(1 + Math.floor(random() * 28))}`,
-    dv_km_s: between(8, 1e5), accel_g: between(0.02, 1000), may_wait: random() < 0.7 });
+    dv_km_s: between(8, 1e5), accel_g: between(0.02, 1000), may_wait: random() < 0.7, stop: i % 3 > 0 });
   const replies = [await (await fetch(url + "/api/trips", { method: "POST", body })).text(), await here("POST /api/trips\n" + body)];
   const [a, b] = replies.map((reply, k) => {
     const lines = reply.trim().split("\n").map(l => JSON.parse(l));

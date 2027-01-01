@@ -6,6 +6,8 @@
 //! between them, with the Sun's pull and relativity all along, starting from the fast model.  It flies the first
 //! half forward from the origin and the second half backward from the destination, and makes them meet.
 //!
+//! A ship that doesn't stop has no second burn.  What is unknown instead is its velocity on arrival.
+//!
 //! An engine weaker than the Sun's pull where it starts first pushes straight ahead, which takes it around the
 //! Sun and outward in a spiral.  Once it is the stronger one, the same search takes over.
 use crate::bodies::*;
@@ -75,7 +77,8 @@ fn paced(mut x: Ship, time: f64, task: &Task, push: Option<Vec3>) -> (Ship, Vec<
 }
 
 /// Two directions of thrust, not of unit length, the lengths of burn, coast and burn as shares of the time
-/// scale, and the delta-v used in all as a share of the budget
+/// scale, and the delta-v used in all as a share of the budget.  If the ship doesn't stop, its velocity on arrival,
+/// as a share of the speed scale, comes in place of the second direction.
 const UNKNOWNS: usize = 10;
 type Unknowns = [f64; UNKNOWNS];
 
@@ -105,10 +108,16 @@ impl Aim<'_> {
     /// Where each half begins, and its burn and coast.
     fn halves(&self, z: &Unknowns) -> [(Ship, [(f64, Option<Vec3>); 2]); 2] {
         let (r, v) = self.sky.state(self.task.destination, self.from + (z[6] + z[7] + z[8]) * self.time);
-        let end = Ship { r, u: v / (1.0 - v.dot(v) / (C * C)).sqrt(), dv: z[9] * self.task.budget, clock: 0.0 };
+        let (u, push) = if self.task.stops {
+            (v / (1.0 - v.dot(v) / (C * C)).sqrt(), direction(z, 3))
+        } else {
+            let u = Vec3 { x: z[3], y: z[4], z: z[5] } * self.speed;
+            (u, u / u.norm())
+        };
+        let end = Ship { r, u, dv: z[9] * self.task.budget, clock: 0.0 };
         let coast = 0.5 * z[7] * self.time;
         [(self.start, [(z[6] * self.time, Some(direction(z, 0))), (coast, None)]),
-            (end, [(-z[8] * self.time, Some(direction(z, 3))), (-coast, None)])]
+            (end, [(-z[8] * self.time, Some(push)), (-coast, None)])]
     }
 
     /// Fits the steps to a guess.
@@ -136,7 +145,7 @@ impl Aim<'_> {
         let (dr, du) = ((a.r - b.r) / self.length, (a.u - b.u) / self.speed);
         let last = if self.limited { z[7] - FLIP * (z[6] + z[7] + z[8]) } else { z[9] - 1.0 };
         let size = |at: usize| z[at] * z[at] + z[at + 1] * z[at + 1] + z[at + 2] * z[at + 2] - 1.0;
-        [dr.x, dr.y, dr.z, du.x, du.y, du.z, last, size(0), size(3), (a.dv - b.dv) / self.task.budget]
+        [dr.x, dr.y, dr.z, du.x, du.y, du.z, last, size(0), if self.task.stops { size(3) } else { z[8] / SLIVER - 1.0 }, (a.dv - b.dv) / self.task.budget]
     }
 
     /// Newton's method with step halving.
@@ -190,6 +199,8 @@ impl Aim<'_> {
     }
 }
 
+/// The second burn of a ship that doesn't stop, as a share of the time scale
+const SLIVER: f64 = 1e-12;
 /// Largest gap of an accepted answer: the halves meet far from everything, so this shows nowhere.
 const CLOSE: f64 = 1e-8;
 
@@ -201,7 +212,6 @@ fn refine(sky: &Sky, task: &Task, delay: f64, seed: &Seed, spiral: Option<(f64, 
     let (before, early) = spiral.unwrap_or_default();
     let start = *early.last().unwrap_or(&leaving);
     let coast = (seed.tof - seed.b1 - seed.b2).max(FLIP * seed.tof);
-    let (d1, d2) = seed.pushes();
     let time = seed.tof;
     let from = task.t0 + delay + before;
     let length = (sky.place(task.destination, from + time) - start.r).norm();
@@ -211,7 +221,11 @@ fn refine(sky: &Sky, task: &Task, delay: f64, seed: &Seed, spiral: Option<(f64, 
         limited: seed.coast <= 1.05 * FLIP * seed.tof && used < 1.0 - 1e-3,
         grid: Default::default(),
     };
-    let share = |t: f64| (t / time).max(1e-12);
+    let share = |t: f64| (t / time).max(SLIVER);
+    let (d1, mut d2) = seed.pushes();
+    if !task.stops {
+        d2 = seed.w2 / ((1.0 - seed.w2.dot(seed.w2) / (C * C)).sqrt() * aim.speed);
+    }
     let mut z = [d1.x, d1.y, d1.z, d2.x, d2.y, d2.z, share(seed.b1), share(coast), share(seed.b2), used];
     for round in 0.. {
         z = aim.solve(z, stop)?;
@@ -243,7 +257,11 @@ fn refine(sky: &Sky, task: &Task, delay: f64, seed: &Seed, spiral: Option<(f64, 
     let total = z[9] * task.budget;
     phases.push(Phase { time: z[6] * time, dv: turn - start.dv, burns: true, steps: burn1.len() });
     phases.push(Phase { time: z[7] * time, dv: 0.0, burns: false, steps: coast1.len() + coast2.len() });
-    phases.push(Phase { time: z[8] * time, dv: total - turn, burns: true, steps: burn2.len() });
+    if task.stops {
+        phases.push(Phase { time: z[8] * time, dv: total - turn, burns: true, steps: burn2.len() });
+    } else {
+        path.truncate(path.len() - burn2.len());
+    }
     Some(Full {
         delay,
         tof: before + (z[6] + z[7] + z[8]) * time,

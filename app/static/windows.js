@@ -15,15 +15,16 @@ function shape(outline) {
  * A range of budgets and a number of years that should show the windows between two orbits.
  * The budgets start a little under the classic half-ellipse transfer, plus tilting the orbit at the
  * farther end, and the years cover about two repeats of the bodies' relative position.  `costs` turn the
- * speed at each end into delta-v from an orbit there.
+ * speed at each end into delta-v from an orbit there.  Unless it `stops`, a ship pays only for leaving.
  */
-export function suggest(from, to, spans, [lowest, highest], costs = []) {
+export function suggest(from, to, spans, [lowest, highest], costs = [], stops = true) {
   const a = shape(from), b = shape(to), near = Math.min(a.axis, b.axis), far = Math.max(a.axis, b.axis);
   const speed = (r, axis) => EARTH_SPEED * Math.sqrt(2 / r - 1 / axis), oval = (near + far) / 2;
   const leave = speed(near, oval) - speed(near, near), arrive = speed(far, far) - speed(far, oval);
   const tilt = 2 * speed(far, far) * Math.sin(Math.acos(Math.min(1, a.pole.reduce((s, v, k) => s + v * b.pole[k], 0))) / 2);
   const [atNear, atFar] = a.axis <= b.axis ? costs : [...costs].reverse();
-  const least = costs.length ? atNear(leave) + atFar(Math.hypot(arrive, tilt)) : Math.hypot(leave + arrive, tilt);
+  const go = a.axis <= b.axis ? leave : arrive;
+  const least = !stops ? costs[0]?.(go) ?? go : costs.length ? atNear(leave) + atFar(Math.hypot(arrive, tilt)) : Math.hypot(leave + arrive, tilt);
   const lo = Math.min(highest / 20, Math.max(lowest, +(0.8 * least).toPrecision(2)));
   const again = 1 / Math.max(1e-3, Math.abs(near ** -1.5 - far ** -1.5));
   return { lo, hi: +(20 * lo).toPrecision(2), years: spans.find(y => y >= 1.8 * again && y <= 20) ?? 20 };

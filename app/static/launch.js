@@ -2,7 +2,7 @@
 import { safeArrival } from "./arrive.js";
 import { add, duration, getJSON, lines, num } from "./common.js";
 import { SkyMap } from "./map.js";
-import { Orbits, orbitParams } from "./orbits.js";
+import { Orbits, arrivalSpeed, orbitParams } from "./orbits.js";
 import { fitSlider } from "./sliders.js";
 import { bestRows, budgets, dips, passes, suggest } from "./windows.js";
 
@@ -81,7 +81,7 @@ async function newRoute() {
   try {
     const { orbits } = await getJSON("/api/orbits?date=" + ($("date").value || catalog.limits.date[0]));
     if (own || route !== $("origin").value + $("destination").value) return;
-    const s = suggest(orbits[$("origin").value], orbits[$("destination").value], SPANS, catalog.limits.dv_km_s, orbitCosts());
+    const s = suggest(orbits[$("origin").value], orbits[$("destination").value], SPANS, catalog.limits.dv_km_s, orbitCosts(), !orbiting.pass.checked);
     $("lo").value = num(s.lo); $("hi").value = num(s.hi); $("years").value = s.years;
     changed();
   } catch (e) { failed(e); }
@@ -268,6 +268,7 @@ function details(t, q, date, budget, dv) {
     put("Leave", nice(date));
     put("Arrive", nice(date, t.arrive_day));
     put("Delta-v used", `${num(t.dv_used_km_s)} of ${num(budget)} km/s`);
+    for (const [label, text] of arrivalSpeed(t, q.destination, names[q.destination]).slice(0, 2)) put(label, text);
     put("Top speed", `${num(t.peak_speed_km_s)} km/s`);
     if (dv !== budget) note(`This trip was found with a budget of ${num(dv)} km/s. The search did no better with ${num(budget)}, so the planner opens with ${num(dv)}.`);
     if (t.inside_sun_limit) note(`This path passes ${num(t.sun_min_au, 2)} AU from the Sun, inside the ${catalog.sun_min_au} AU limit.`, true);

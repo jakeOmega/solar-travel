@@ -22,6 +22,10 @@ const tests = {
     assert(Math.abs(lo / 0.8 - 5.6) < 0.2, lo);                 // Earth to Mars
     assert.deepEqual(suggest(ring(1.524), ring(1), [1, 5], [1, 1e6], [...costs].reverse()).lo, lo);
   },
+  "without stopping, only leaving counts"() {
+    const out = suggest(ring(1), ring(1.524), [1, 5], [1, 1e6], [], false).lo / 0.8, back = suggest(ring(1.524), ring(1), [1, 5], [1, 1e6], [], false).lo / 0.8;
+    assert(Math.abs(out - 2.94) < 0.1 && Math.abs(back - 2.65) < 0.1, `${out} ${back}`);
+  },
   "a tilted orbit asks for more, and near-equal orbits still get a usable range"() {
     assert(suggest(ring(1), ring(2.77, 0.6), SPANS, LIMITS).lo > 1.2 * suggest(ring(1), ring(2.77), SPANS, LIMITS).lo);
     const s = suggest(ring(2.7), ring(2.7), SPANS, LIMITS);
