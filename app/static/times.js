@@ -5,6 +5,7 @@ import { filmStrip } from "./film.js";
 import { fit } from "./fit.js";
 import { around, windows } from "./series.js";
 import { Orbits, orbitParams } from "./orbits.js";
+import { openRoute } from "./route.js";
 import { Store } from "./store.js";
 import { fitSlider } from "./sliders.js";
 
@@ -278,7 +279,7 @@ function launchWindows({ dates, trips }) {
     if (!found.length) return [];
     const k = found.reduce((a, b) => sizes[b] < sizes[a] ? b : a);
     const { via } = trips[k].get(home ? key(id, mid) : key(mid, id)).trip;
-    return [{ id, k, size: sizes[k], count: found.length, note: via.length ? `Past ${passed(via)}` : "" }];
+    return [{ id, k, ends: home ? [id, mid] : [mid, id], size: sizes[k], count: found.length, note: via.length ? `Past ${passed(via)}` : "" }];
   });
   return { title: `Launch windows ${home ? "to" : "from"} ${names[mid]}`, list,
     none: `None between ${dates[0]} and ${dates.at(-1)}. Try more dates.` };
@@ -440,7 +441,6 @@ function draw() {
     g.addEventListener("click", e => { if (!e.detail) choose(id); });      // assistive technology; listen() has the pointer
     g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(id); } });
     g.addEventListener("focus", () => readout(id));
-    g.addEventListener("blur", () => readout(null));
   }
   // ring times sit straight above and below the center, wherever there is room
   for (let k = 1; k <= count; k++) for (const side of [-1, 1]) {
@@ -511,6 +511,19 @@ function route({ via, depart_day, arrive_day, kind }) {
   const past = passed(via);
   return `${past ? `Past ${past}` : kind === "midcourse" ? "No flybys, one burn on the way" : "No flybys"}, leaving ${when(depart_day)}, arriving ${when(arrive_day)}`;
 }
+/** Opens the trip from a to b that the map's number comes from in the planner, with the same rules. */
+function showRoute(a, b) {
+  const answer = trips.get(key(a, b)), { trip } = answer, { within_days, may_wait, flybys, flyby_patience, flyby_burn_km_s, ...rest } = query;
+  // the animation also uses trips found for other dates
+  const q = { ...rest, origin: a, destination: b, date: trip.from ?? shownDate };
+  if (!isDv()) q.may_wait = may_wait;
+  else {
+    const now = may_wait === false, pass = !answer.rough && mayPass(query, a, b);
+    Object.assign(q, { goal: now ? "least-now" : "least", flybys: pass }, by === "deadline" && { within_days }, now && pass && { flyby_patience, flyby_burn_km_s });
+  }
+  strip.pause();
+  openRoute(new URLSearchParams(q), `${names[a]} to ${names[b]}`, `${say(sizeOf(trip))} on the map for ${new Date(shownDate).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}`);
+}
 /** Shows one trip of the table above the map. */
 function showTrip(a, b) {
   const box = $("readout"), { trip } = trips.get(key(a, b));
@@ -518,20 +531,32 @@ function showTrip(a, b) {
   add(box, "b", `${names[a]} to ${names[b]}`);
   add(box, "div", `${say(sizeOf(trip))}. ${route(trip)}`);
 }
+let told = null;      // the pair the corner of the map tells about.  It stays there, so that its buttons can be reached.
 function readout(id) {
+  if (id === center && told?.includes(id)) return;      // just picked, and still under the pointer
+  told = id && drawn && id !== center ? [center, id] : null;
+  tellPair();
+  if (id && !told && drawn) add($("readout"), "b", names[id]);
+}
+function tellPair() {
   const box = $("readout");
   box.replaceChildren();
-  if (!id || !drawn) return;
-  if (id === center) return void add(box, "b", names[id]);
-  const p = drawn.pairs.find(p => (p.a === center && p.b === id) || (p.b === center && p.a === id));
-  add(box, "b", `${names[center]} to ${names[id]}`);
+  if (!told?.every(id => drawn?.at[id])) return;
+  const [from, id] = told, p = drawn.pairs.find(p => (p.a === from && p.b === id) || (p.b === from && p.a === id));
+  add(box, "b", `${names[from]} to ${names[id]}`);
   if (!p) return void add(box, "span", "No trip found");
-  const there = oneWay(center, id), back = oneWay(id, center);
+  const there = oneWay(from, id), back = oneWay(id, from);
   add(box, "div", `There ${there == null ? "not possible" : say(there)}, back ${back == null ? "not possible" : say(back)}`);
   add(box, "div", `Drawn at ${say(p.d)}`);
-  if (isDv()) for (const [word, a, b] of [["There", center, id], ["Back", id, center]]) {
+  if (isDv()) for (const [word, a, b] of [["There", from, id], ["Back", id, from]]) {
     const t = trips.get(key(a, b))?.trip;
     if (t) add(box, "div", `${word}: ${route(t).replace(/^[A-Z]/, c => c.toLowerCase())}`);
+  }
+  const row = add(box, "div", null, "routes");
+  for (const [text, a, b] of [["Show route there", from, id], ["Show route back", id, from]]) if (oneWay(a, b) != null) {
+    const button = add(row, "button", text);
+    button.type = "button";
+    button.onclick = () => showRoute(a, b);
   }
 }
 
@@ -560,6 +585,7 @@ function errors(pairs, provisional) {
 
 function results() {
   for (const id of ["answer", "from", "notes"]) $(id).replaceChildren();
+  tellPair();
   if (!drawn) {
     add($("answer"), "p", "No trips found", "big");
     add($("answer"), "p", isDv() ? "No trips were found. Allow more years or more acceleration."
@@ -584,7 +610,15 @@ function results() {
     const tr = add(body, "tr");
     add(tr, "td", names[id]);
     if (!p) { add(tr, "td", "No trip"); add(tr, "td", ""); add(tr, "td", ""); continue; }
-    add(tr, "td", say(p.t)); add(tr, "td", say(p.d));
+    const ends = ways() === "back" ? [id, center] : [center, id];
+    if (ways() === "both" || oneWay(...ends) == null) add(tr, "td", say(p.t));
+    else {
+      const open = add(add(tr, "td"), "button", say(p.t));
+      open.type = "button";
+      open.title = "Show this route";
+      open.onclick = () => showRoute(...ends);
+    }
+    add(tr, "td", say(p.d));
     add(tr, "td", isExact(p) ? "None" : `${p.d >= p.t ? "+" : "−"}${percent(off(p))}`);
   }
 
@@ -633,7 +667,7 @@ function table() {
   t.replaceChildren();
   const known = ids.flatMap(a => ids.map(b => a === b ? null : oneWay(a, b))).filter(x => x != null);
   const top = Math.max(0, ...known), [unit, per] = isDv() ? ["km/s", 1] : top < 0.5 ? ["minutes", 1 / 1440] : top < 2 ? ["hours", 1 / 24] : top < 3000 ? ["days", 1] : ["years", 365.25];
-  $("table-title").textContent = `${isDv() ? "Minimum delta-v" : "Travel times"} in ${unit}, from each row to each column`;
+  $("table-title").textContent = `${isDv() ? "Minimum delta-v" : "Travel times"} in ${unit}, from each row to each column. Pick one to see its route.`;
   const head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
   add(head, "td");
   for (const b of ids) add(head, "th", names[b], b === center ? "center" : "").scope = "col";
@@ -647,14 +681,15 @@ function table() {
         const cell = add(add(tr, "td"), "button", num(v / per));
         cell.type = "button";
         cell.title = route(trips.get(key(a, b)).trip);
-        cell.onclick = cell.onfocus = cell.onpointerenter = () => showTrip(a, b);
-        cell.onblur = cell.onpointerleave = () => readout(null);
+        cell.onfocus = cell.onpointerenter = () => showTrip(a, b);
+        cell.onblur = cell.onpointerleave = tellPair;
+        cell.onclick = () => showRoute(a, b);
         continue;
       }
-      if (a === "sun" || b === "sun") { add(tr, "td", num(v / per), "plain"); continue; }     // the planner has no Sun trips
-      const link = add(add(tr, "td"), "a", num(v / per));
-      link.href = "./#" + new URLSearchParams({ ...query, date: shownDate, origin: a, destination: b });
-      link.title = `Open ${names[a]} to ${names[b]} in the trip planner`;
+      const open = add(add(tr, "td"), "button", num(v / per));
+      open.type = "button";
+      open.title = `Show the route from ${names[a]} to ${names[b]}`;
+      open.onclick = () => showRoute(a, b);
     }
   }
 }
@@ -735,11 +770,10 @@ function listen() {
 
   const svg = $("plane"), fingers = new Map(), under = e => e.target.closest("[data-id]")?.dataset.id;
   let pressed = null;        // the animation redraws bodies all the time, so a press is matched by id, not element
-  svg.addEventListener("pointerover", e => readout(under(e)));
-  svg.addEventListener("pointerleave", () => readout(null));
+  svg.addEventListener("pointerover", e => { if (under(e)) readout(under(e)); });
   svg.addEventListener("wheel", e => { e.preventDefault(); zoom(Math.exp(-e.deltaY * 0.0015), e.offsetX, e.offsetY); }, { passive: false });
   svg.addEventListener("pointerdown", e => { fingers.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; pressed = under(e); });
-  svg.addEventListener("pointerup", () => { if (pressed && moved < 4) choose(pressed); pressed = null; });
+  svg.addEventListener("pointerup", () => { if (moved < 4) { if (pressed) choose(pressed); else readout(null); } pressed = null; });
   addEventListener("pointermove", e => {
     const was = fingers.get(e.pointerId);
     if (!was) return;
@@ -811,7 +845,7 @@ try {
   store = new Store(catalog.build);
   fromAddress();
   strip = filmStrip({
-    names, last: catalog.limits.date[1], parallel: PARALLEL, place, windows: launchWindows, show: showFilm, close: closeFilm,
+    names, last: catalog.limits.date[1], parallel: PARALLEL, place, windows: launchWindows, show: showFilm, close: closeFilm, openWindow: w => showRoute(...w.ends),
     now: () => query && (!request || looking) ? { q: query, ids, cost: $("cost").value, exact: exact(), size: sizeOf } : null,
     kindOf: (q, a, b) => mayPass(q, a, b) ? "flybys" : "",
     solve: (q, a, b, signal) => solvePair({ ...q, flybys: mayPass(q, a, b) }, a, b, signal),

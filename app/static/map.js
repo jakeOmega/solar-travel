@@ -11,6 +11,7 @@ function stretch(eph, id, day) {
 }
 
 export function bodyAt(eph, id, day) {
+  if (id === "sun") return [0, 0, 0];
   const far = eph.distant?.[id];
   if (far) return far.pos.map((x, k) => x + day * far.vel[k]);
   const [{ step, pos, vel }, since] = stretch(eph, id, day), t = Math.min(since, step * pos.length);
@@ -203,7 +204,7 @@ export class SkyMap {
 
   shipAt(day) {
     const { trip, eph, origin } = this.scene, p = trip.path;
-    if (day <= p.day[0]) return bodyAt(eph, origin, day);
+    if (day <= p.day[0]) return origin === "sun" ? p.pos[0] : bodyAt(eph, origin, day);     // trips to and from the Sun end on an orbit around it
     const [i, f] = locate(p.day, day);
     return p.pos[i].map((v, k) => v + f * (p.pos[i + 1][k] - v));
   }

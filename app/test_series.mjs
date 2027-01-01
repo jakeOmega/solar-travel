@@ -19,8 +19,8 @@ const tests = {
   "a missed trip is replaced by waiting for a later date's"() {
     const frames = [["2027-01-01", trip(90, 5)], ["2027-01-11", trip(100, 3)], ["2027-01-21", trip(30, 2)], ["2027-01-31", { trip: null }]];
     const out = useLaterTrips(frames.map(([date, t]) => ({ date, trips: new Map([["a>b", t]]) }))).map(m => m.get("a>b").trip);
-    assert.deepEqual(out[0], { depart_day: 22, arrive_day: 50 });      // through the second date, to the third's
-    assert.deepEqual(out[1], { depart_day: 12, arrive_day: 40 });
+    assert.deepEqual(out[0], { depart_day: 22, arrive_day: 50, from: "2027-01-21" });      // through the second date, to the third's
+    assert.deepEqual(out[1], { depart_day: 12, arrive_day: 40, from: "2027-01-21" });
     assert.deepEqual(out.slice(2), [{ depart_day: 2, arrive_day: 30 }, null]);
     assert.equal(frames[1][1].trip.arrive_day, 100);                   // what was passed in stays as it was
   },
@@ -28,9 +28,9 @@ const tests = {
     const cost = (dv_used_km_s, depart_day, arrive_day) => ({ trip: { dv_used_km_s, depart_day, arrive_day } });
     const frames = [["2027-01-01", cost(9, 0, 50)], ["2027-01-11", cost(5, 12, 95)], ["2027-01-21", cost(7, 3, 60)], ["2027-01-31", { trip: null }]];
     const out = shareTrips(frames.map(([date, t]) => ({ date, trips: new Map([["a>b", t]]) })), 100).map(m => m.get("a>b").trip);
-    assert.deepEqual(out[0], { dv_used_km_s: 7, depart_day: 23, arrive_day: 80 });      // the 5 would arrive too late
+    assert.deepEqual(out[0], { dv_used_km_s: 7, depart_day: 23, arrive_day: 80, from: "2027-01-21" });      // the 5 would arrive too late
     assert.deepEqual(out[1], { dv_used_km_s: 5, depart_day: 12, arrive_day: 95 });
-    assert.deepEqual(out[2], { dv_used_km_s: 5, depart_day: 2, arrive_day: 85 });
+    assert.deepEqual(out[2], { dv_used_km_s: 5, depart_day: 2, arrive_day: 85, from: "2027-01-11" });
     assert.equal(out[3], null);                                                         // all left by then
   },
   "launch windows are the cheapest dates, with dearer ones on both sides"() {

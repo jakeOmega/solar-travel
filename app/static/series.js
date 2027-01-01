@@ -11,7 +11,8 @@ export const daysBetween = (a, b) => (Date.parse(b) - Date.parse(a)) / DAY_MS;
 /**
  * Trips that wait for a later date's better trip.  A ship can always wait, so arriving later than a
  * trip that leaves on a later date only means the search missed it.
- * frames: [{date, trips: Map of key to {trip, error}}], by date.  Returns new Maps, one per date.
+ * frames: [{date, trips: Map of key to {trip, error}}], by date.  Returns new Maps, one per date.  A trip from another
+ * date has that as `from`.
  */
 export function useLaterTrips(frames) {
   const out = frames.map(f => new Map(f.trips));
@@ -20,7 +21,7 @@ export function useLaterTrips(frames) {
     for (const [pair, { trip: later }] of out[k + 1]) {
       const now = out[k].get(pair);
       if (!later || !now || (now.trip && now.trip.arrive_day <= later.arrive_day + wait)) continue;
-      out[k].set(pair, { ...now, trip: { ...later, depart_day: later.depart_day + wait, arrive_day: later.arrive_day + wait } });
+      out[k].set(pair, { ...now, trip: { ...later, depart_day: later.depart_day + wait, arrive_day: later.arrive_day + wait, from: later.from ?? frames[k + 1].date } });
     }
   }
   return out;
@@ -39,7 +40,7 @@ export function shareTrips(frames, within) {
       const trip = f.trips.get(pair)?.trip, wait = day[i] - day[k];
       if (!trip || (best && trip.dv_used_km_s >= best.dv_used_km_s)) return;
       const depart_day = trip.depart_day + wait, arrive_day = trip.arrive_day + wait;
-      if (depart_day >= 0 && arrive_day <= within) best = { ...trip, depart_day, arrive_day };
+      if (depart_day >= 0 && arrive_day <= within) best = { ...trip, depart_day, arrive_day, from: f.date };
     });
     return [pair, { ...now, trip: best }];
   })));

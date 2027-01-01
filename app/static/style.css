@@ -137,3 +137,11 @@ dt { color: var(--soft); } dd { margin: 0; text-align: right; font-variant-numer
 .orbits summary { cursor: pointer; font-size: 13.5px; color: var(--soft); min-height: 24px; }
 .orbits .each { display: grid; gap: 4px; margin-top: 6px; }
 .orbits .number input { width: 104px; }
+
+/* The planner on top of a map, for one trip: the trip comes before the form on small screens */
+body.inset #controls > a { display: none; }
+@media (max-width: 720px) {
+  body.inset { display: flex; flex-direction: column; }
+  body.inset main { flex: none; }
+  body.inset #controls { order: 1; }
+}
