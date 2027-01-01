@@ -123,6 +123,7 @@ const tests = {
     await trip.locator("#status", { hasText: /^Solved/ }).waitFor({ state: "attached" });
     const said = await v.inner().evaluate(() => document.querySelector(".routebar span").textContent), cost = await trip.locator(".big").innerText();
     assert(said.startsWith(cost + " on the map"), `${said}, but ${cost}`);
+    assert.equal(await trip.locator(".pending").count(), 0);
     assert.equal(await v.page.evaluate(() => location.hash), address);
     await v.inner().click(".routebar button");
     await v.until("!document.querySelector('#route') && document.querySelector('#film').classList.contains('ready')");
@@ -153,6 +154,12 @@ const tests = {
     await v.inner().click("#animate");
     await v.until("document.querySelector('#film').classList.contains('ready')");
     assert(Date.now() - again < 1500, `${Date.now() - again} ms`);
+    return v;
+  },
+  slow: async () => {
+    // the trip without flybys shows first, and says so
+    const v = await visit("#planner-goal-3dleast-2dnow-26origin-3dpluto-26destination-3duranus-26date-3d2027-2d03-2d01", "/^No flybys yet/.test(document.querySelector('#answer .pending')?.textContent) && document.querySelector('#readout .pending')");
+    await v.until("!document.querySelector('.pending') && /Flyby of Neptune/.test(document.querySelector('#answer').textContent)");
     return v;
   },
   tour: () => visit("#tour", "document.querySelector('.big') && " + big),
