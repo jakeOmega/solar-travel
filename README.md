@@ -229,6 +229,8 @@ the Rattle backend or the web version.
 - **Air-breathing engines:** a stage can have a second kind of engine next to its rocket, which pushes with the air around it and then rides along to orbit.
   Nuclear ones use no propellant and work in any air; jets that burn fuel need Earth's. The ship climbs on them, and the rocket starts when they get too weak
   (`breath` and `push` in `app/static/ascent.js`). Their thrust goes with the density of the air, grows at first with speed and ends at the speed that heats the air as much as the engine could.
+  Flying fast in air heats the ship, and for engines good for more than a few km/s that is what holds it back. The page says so when it matters, and **Heat the ship can take** sets the limit.
+  The fusion and antimatter ones are made up.
   As a check, a ship with the masses and engines of the Skylon spaceplane lifts 10 t to 300 km here in the best case, where its designers said 15 t. Skylon would have flown on wings, and ships here climb
   without lift. Ships with such engines may take four times the heat from the air that others do, as they are built to fly fast in it. With the same limit they lift a quarter or so less. The engines aren't used for landing.
 - **In the planner**, describe the ship by **Vehicle with stages**. Tick **Take off from Earth's surface** to start on the launcher, and **Land on** to use the lander. The trip log says where each

@@ -5,9 +5,10 @@
 // top: the speed at which it stops giving thrust, m/s.  Estimates, from how hot the engine or its fuel makes the air, unless the note says otherwise.
 // ram: whether it only works in flight, like a ramjet.  oxygen: whether it burns fuel with the air, which needs Earth's.
 // turns: whether it is one engine with the rocket, so that only one of them runs at a time.
+// heat: the most heat from the air, kW/m², that a ship for it takes, if not the usual.
 // engine_t: mass of one engine, t.
 
-export const JET_GROUPS = { nuclear: "Nuclear, in any air", fuel: "Burning fuel, in Earth's air" };
+export const JET_GROUPS = { nuclear: "Nuclear, in any air", fuel: "Burning fuel, in Earth's air", fiction: "Science fiction, in any air" };
 
 export const JETS = [
   { id: "nuclear-jet", group: "nuclear", name: "Nuclear jet, made up", thrust_n: 2e6, isp_s: 0, top: 2400, engine_t: 10,
@@ -28,4 +29,10 @@ export const JETS = [
   { id: "j58", group: "fuel", name: "Pratt & Whitney J58, turbojet", thrust_n: 151240, isp_s: 1895, top: 1500, engine_t: 2.7, oxygen: true,
     note: "Two of them drove the SR-71 at three times the speed of sound. With afterburner.",
     source: "https://en.wikipedia.org/wiki/Pratt_%26_Whitney_J58" },
+  { id: "fusion-jet", group: "fiction", name: "Fusion jet", thrust_n: 5e6, isp_s: 0, top: 10000, heat: 1000, engine_t: 15,
+    note: "Made up. A fusion reactor turns the air into plasma. At full thrust that takes about 40 GW, or 0.1 g of deuterium and helium-3 a second, too little to count. It comes with a better heat shield than usual." },
+  { id: "fusion-ramjet", group: "fiction", name: "Fusion ramjet", thrust_n: 1e7, isp_s: 0, top: 15000, heat: 2000, engine_t: 10, ram: true,
+    note: "Made up. Lighter for its thrust than the fusion jet, as it has no compressor, but a rocket has to get it going. It comes with a better heat shield than usual." },
+  { id: "antimatter-jet", group: "fiction", name: "Antimatter jet", thrust_n: 1e7, isp_s: 0, top: 30000, heat: 5000, engine_t: 10,
+    note: "Made up. At full thrust it turns about 1.4 g of antimatter and ordinary matter a second into 250 GW of heat. That is far more antimatter than has ever been made. It comes with a heat shield to match." },
 ];

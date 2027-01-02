@@ -16,7 +16,7 @@ export const EXAMPLES = [
   { id: "example-shuttle", name: "Nuclear shuttle", payload_t: 300, returns: true, note: "Made up, with an engine from a game. One stage that takes a ship to orbit and comes back.",
     stages: [stage("Shuttle", 5100, 15e6, 250, 200, "firestar", 3)] },
   { id: "example-air", name: "Air-breathing shuttle", payload_t: 14, returns: false, note: "Made up. One stage that climbs on nuclear jets, starts its hydrogen rockets when the air gets thin, and carries the jets along to orbit.",
-    stages: [stage("Shuttle", 452.3, 4558000, 45, 240, "rs25", 2, { drive: "nuclear-jet", count: 2, thrust_n: 4e6, isp_s: 0, top: 2400, ram: false, oxygen: false, turns: false })] },
+    stages: [stage("Shuttle", 452.3, 4558000, 45, 240, "rs25", 2, { drive: "nuclear-jet", count: 2, thrust_n: 4e6, isp_s: 0, top: 2400, heat: 200, ram: false, oxygen: false, turns: false })] },
   { id: "example-mars", name: "Mars ship", payload_t: 60, returns: false, launcher: "example-shuttle", lander: "example-mars-lander",
     note: "Made up, with nuclear engines from a real study. It rides to orbit on the nuclear shuttle, and its payload is a lander and 10 t of other things.",
     stages: [stage("Departure stage", 925, 667200, 30, 110, "nerva", 2), stage("Ship", 925, 667200, 30, 50, "nerva", 2)] },

@@ -159,13 +159,17 @@ const tests = {
     await v.until("document.querySelectorAll('#saved button').length === 1 && document.querySelector('#ascent dl')");
     // a second engine in the same stage, which breathes air
     await v.inner().selectOption(".air select", "nuclear-jet");
-    await v.until("/Saved by breathing air.*Rocket starts/.test(document.querySelector('#ascent').textContent)  || document.querySelectorAll('.air input').length === 7");
+    await v.until("/Saved by breathing air.*Rocket starts/.test(document.querySelector('#ascent').textContent)  || document.querySelectorAll('.air input').length === 8");
     await v.inner().selectOption(".air select", "");
     assert.match(await text("#state"), /^Saved$/);
     await v.inner().click("#examples button:nth-child(5)");
     await v.until("/Saved by breathing air.*Rocket starts.*km up/.test(document.querySelector('#ascent').textContent)");
+    await v.inner().selectOption(".air select", "antimatter-jet");
+    assert.equal(await v.inner().evaluate(() => [...document.querySelectorAll(".air label")].find(l => /^Heat/.test(l.textContent)).querySelector("input").value), "5,000");
+    await v.inner().fill(".air label:has-text('Heat the ship') input", "200");
+    await v.until("/Heat from the air holds it back/.test(document.querySelector('#ascent').textContent)");
     await v.inner().click("#to-ground");
-    await v.until("/Rocket starts/.test(document.querySelector('#answer')?.textContent) && /Saved by breathing air/.test(document.querySelector('#parts').textContent)");
+    await v.until("/Heat from the air holds this ship back/.test(document.querySelector('#notes')?.textContent) && /Rocket starts/.test(document.querySelector('#answer')?.textContent) && /Saved by breathing air/.test(document.querySelector('#parts').textContent)");
     await v.inner().click("#edit-vehicle");
     await v.until("document.querySelectorAll('#saved button').length === 1 && document.querySelector('#ascent dl')");
     await v.inner().click("#saved button");
