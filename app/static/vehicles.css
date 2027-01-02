@@ -61,3 +61,5 @@ main { grid-template: minmax(0, 1fr) / minmax(150px, 0.7fr) minmax(0, 1.3fr); }
 @media (max-width: 1280px) { .card { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 1080px) { main { grid-template: 260px minmax(0, 1fr) / minmax(0, 1fr); } #picture { border-right: 0; border-bottom: 1px solid var(--line); } .card { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 720px) { main { display: block; } #picture { height: 300px; } #editor { overflow: visible; } }
+
+#ascent .limit:empty { display: none; }

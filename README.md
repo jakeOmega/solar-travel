@@ -230,6 +230,8 @@ the Rattle backend or the web version.
   Nuclear ones use no propellant and work in any air; jets that burn fuel need Earth's. The ship climbs on them, and the rocket starts when they get too weak
   (`breath` and `push` in `app/static/ascent.js`). Their thrust goes with the density of the air, grows at first with speed and ends at the speed that heats the air as much as the engine could.
   Flying fast in air heats the ship, and for engines good for more than a few km/s that is what holds it back. The page says so when it matters, and **Heat the ship can take** sets the limit.
+  The pressure of the oncoming air limits it too: **Most air pressure at takeoff** is 35 kPa unless you change it. With enough of both, strong jets fling a ship out of the air so fast
+  that a rocket far weaker than gravity has time to do the rest.
   The fusion and antimatter ones are made up.
   As a check, a ship with the masses and engines of the Skylon spaceplane lifts 10 t to 300 km here in the best case, where its designers said 15 t. Skylon would have flown on wings, and ships here climb
   without lift. Ships with such engines may take four times the heat from the air that others do, as they are built to fly fast in it. With the same limit they lift a quarter or so less. The engines aren't used for landing.

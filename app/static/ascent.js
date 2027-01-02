@@ -220,14 +220,19 @@ const MARKS = [0, 0.06, 0.15, 0.3, 0.5, 0.75, 1, 1.3];
 // so a nuclear jet adds speed for nothing, and `gone` is what the engines really gave.
 
 /** Flies one launch that way, and ends with one or two small burns into the circular orbit.  Gives what fly does. */
-function push(at, { accel, power, most, load, jets, heat }, steer, keep) {
-  const { mu, radius, spin, target, air, top } = at, near = Math.sqrt(mu / radius), pull = mu / radius ** 2, limit = most * Math.min(1, Math.max(0.02, steer[MARKS.length])), start = steer[MARKS.length + 1];
+function push(at, { accel, power, most, load, jets, heat, rough = 1 }, steer, keep) {
+  const { mu, radius, spin, target, air, top } = at, near = Math.sqrt(mu / radius), pull = mu / radius ** 2, limit = most * Math.min(1, Math.max(0.02, steer[MARKS.length])), start = steer[MARKS.length + 1], aim = steer[MARKS.length + 2];
   let r = radius, angle = 0, up = 0, round = spin * radius, t = 0, dv = 0, drag = 0, peak = 0, press = 0, held = 0, deep = 0, gone = 0, lit = !jets, alone = null;
   const clear = Math.min(5e3, 0.01 * radius), safe = Math.min(target, Math.max(top, radius + clear)), path = keep && [];
   const sine = x => {
     let i = 1;
     while (i < MARKS.length - 1 && MARKS[i] < x) i++;
     return Math.max(-1, Math.min(1, steer[i - 1] + (steer[i] - steer[i - 1]) * Math.min(1, (x - MARKS[i - 1]) / (MARKS[i] - MARKS[i - 1]))));
+  };
+  /** The sine of the climb that ends level at a height, just as the ship gets fast enough to stay there: constant changes of the vertical push over the time that takes */
+  const guided = (r, up, round, dv, rocket, weight) => {
+    const lacks = Math.max(1, Math.sqrt(mu / r) - round), long = Math.max(30, 1.05 * lacks / Math.sqrt(rocket * power(dv + lacks)[0]));
+    return Math.max(-0.5, Math.min(0.98, (weight + 6 * (safe + aim * (target - safe) - r) / (long * long) - 4 * up / long) / rocket));
   };
   const forces = (r, up, round, dv) => {
     const [rocket, light] = power(dv), weight = mu / (r * r) - round * round / r, along = round - spin * r, fast = Math.hypot(up, along), jet = jets?.(dv);
@@ -242,7 +247,7 @@ function push(at, { accel, power, most, load, jets, heat }, steer, keep) {
       if (hot < pressed) depth *= 3;
       thrust = Math.max(0, Math.min(full, slow + weight * (fast > 1 ? up / fast : 1) + (fastest - fast) / 2 + fastest * up / (2 * depth)));
     }
-    const sin = sine((gone - held) / near), cos = Math.sqrt(1 - sin * sin), free = Math.min(thrust, breathed);
+    const sin = aim != null && lit && breathed < 0.3 * rocket ? guided(r, up, round, dv, rocket, weight) : sine((gone - held) / near), cos = Math.sqrt(1 - sin * sin), free = Math.min(thrust, breathed);
     return [thrust * sin - weight - (fast && slow * up / fast), thrust * cos - up * round / r - (fast && slow * along / fast), thrust, slow, rho * fast * fast / 2, full, thrust - free + free * (jet?.uses ?? 0)];
   };
   /** What two instant burns take from an orbit to the circular one: [in all, where it is next at its top or bottom, once that took it to the circular one] */
@@ -256,7 +261,7 @@ function push(at, { accel, power, most, load, jets, heat }, steer, keep) {
   save(true);
   for (let steps = 0; steps < 3000; steps++) {
     const a = forces(r, up, round, dv), fast = Math.hypot(up, round - spin * r);
-    let step = Math.min(0.01 * near / Math.max(a[2], pull * 0.2), a[4] > 1 ? 1.5 : Infinity, 0.02 * Math.sqrt(radius / pull));
+    let step = rough * Math.min(0.01 * near / Math.max(a[2], pull * 0.2), a[4] > 1 ? 1.5 : Infinity, 0.02 * Math.sqrt(radius / pull));
     if (r > radius && air && r < top) step = Math.min(step, Math.max(0.05, 3e3 / Math.max(fast, 1)));
     const h = step / 2, b = forces(r + h * up, up + h * a[0], round + h * a[1], dv + h * a[6]);
     if (jets && lit && !alone) alone = { t, height: r - radius, speed: fast };
@@ -350,7 +355,12 @@ const BREATHS = [[1.1, 0.97, 0.7, 0.55, 0.35, 0.1, 0, 0.3, 1, 1.2], [1, 0.9, 0.5
   // and for a rocket weaker than gravity, which the jets have to throw high and fast
   [1, 0.72, 0.05, 0.6, 0.55, 0.4, 0, 0.2, 1, 1.3], [1.5, 0.6, 0.25, 0.85, 0.5, 0.33, 0.08, 0.1, 1, 0.7], [1, 0.95, 0.7, 0.92, 0.8, 0.45, 0.05, 0.2, 0.95, 1],
   // and for jets so strong that the rocket has next to nothing left to do
-  [1, 0.7, 0.03, 0.25, 0.43, 0.36, 0, -0.1, 1.1, 0.02]];
+  [1, 0.7, 0.03, 0.25, 0.43, 0.36, 0, -0.1, 1.1, 0.02],
+  [1.2, 0.73, -0.04, 0.48, 0.67, 0.7, 0.6, -0.1, 1.3, -0.5], [1.28, 0.66, 0.14, 0.27, 0.47, 0.41, 0.25, -0.5, 1.15, -0.35], [1.12, 0.74, 0.01, 0.34, 0.59, 0.49, 0.27, 0.06, 1, -0.04, 0.22],
+  // or that they fling the ship out of the air, which gives a weak rocket time
+  [1, 0.68, 0.15, 0.46, 0.7, 0.58, 0, 0, 0.9, 1.4],
+  [1, 0.7, 0.15, 0.46, 0.6, 0.5, 0.1, 0, 1, 1, 0], [1.1, 0.9, 0.6, 0.6, 0.5, 0.4, 0, 0, 1, 1, 0.1], [1, 0.7, 0.05, 0.25, 0.45, 0.5, 0.3, 0, 1, 1, 0],
+  [1, 0.8, 0.5, 0.95, 0.9, 0.65, 0.5, 0, 1.05, 1.6, -0.3], [1, 0.72, 0.02, 0.48, 0.88, 0.63, 0.05, -0.2, 0.65, 1.3, 0.1]];
 const STARTS = [[1, 0.5, 0.25, 0.08, 0, 0, 1], [1, 1, 0.6, 0.25, 0.05, 0, 1], [0.15, 0.08, 0.03, 0, 0, 0, 1], [0.9, 0.3, 0.05, 0, 0, 0, 0.6]];
 
 /**
@@ -401,23 +411,60 @@ export function firstPush(ground, accel, jets) {
 /** The same for a ship with an air-breathing engine */
 function breathe(ground, { accel, power, altitude, latitude, most, load, jets, steer, heat }) {
   if (!lifts(ground, firstPush(ground, accel, jets), latitude)) return null;
-  const at = setting(ground, { altitude, latitude }), ship = { accel, power, most, load, jets, heat }, cost = x => push(at, ship, x).total;
-  const size = [0.2, -0.15, 0.2, 0.2, 0.15, 0.1, 0.1, 0.2, -0.2, 0.3], again = (b, by, rounds) => descend(cost, b.x, size.map(s => by * s), rounds);
-  // from what worked for a ship like this one, or else from several guesses
-  const few = steer ? [descend(cost, steer, size.map(s => 0.5 * s), 150)] : [[5, 0.7, 40], [3, 0.6, 60], [2, -0.6, 120]].reduce((all, [n, by, rounds]) => all.slice(0, n).map(b => again(b, by, rounds)).sort((a, b) => a.y - b.y), BREATHS.map(x => descend(cost, x, size, 30)).sort((a, b) => a.y - b.y));
-  let best = few[0];
-  for (let i = 0; i < (steer ? 2 : 4); i++) best = again(best, i % 2 ? -0.5 : 0.5, 150);
+  const at = setting(ground, { altitude, latitude }), ship = { accel, power, most, load, jets, heat };
+  const size = [0.2, -0.15, 0.2, 0.2, 0.15, 0.1, 0.1, 0.2, -0.2, 0.3, 0.2], better = (a, b) => a.y - b.y;
+  const go = (ship, x, by, rounds) => descend(x => push(at, ship, x).total, x, x.map((_, i) => by * size[i]), rounds);
+  const flies = (ship, b) => push(at, ship, b.x).badness <= 0.05;
+  /** From several guesses, of which the best get more time, with long steps.  Those that steer a weak rocket in the other way compete among themselves at first, and so do those that leave it almost nothing to do. */
+  const look = ship => {
+    const fast = { ...ship, rough: 2 }, sift = (all, rounds) => rounds.reduce((all, [n, by, r]) => all.slice(0, n).map(b => go(fast, b.x, by, r)).sort(better), all.map(x => go(fast, x, 1, 30)).sort(better));
+    const of = f => BREATHS.filter(f), whole = x => x[9] < 0.1, led = x => x.length > 10 && !whole(x);
+    const plain = sift(of(x => !led(x) && !whole(x)), [[5, 0.7, 40], [3, 0.6, 60]]), others = [led, whole].map(f => sift(of(f), [[2, 0.7, 90]])[0]);
+    return [...plain.slice(0, 2), ...others].map(b => go(ship, b.x, -0.6, 120)).sort(better)[0];
+  };
+  let best = steer ? go(ship, steer, 0.5, 150) : look(ship);
+  const rest = n => { for (let i = 0; i < n; i++) best = go(ship, best.x, i % 2 ? -0.5 : 0.5, 150); };
+  rest(steer ? 2 : 4);
+  // if none of them gets to orbit, the same ship with a stronger rocket, or one that takes more pressure, may show how
+  if (!steer && !flies(ship, best)) {
+    const stronger = by => ({ ...ship, power: dv => { const [a, light] = power(dv); return [by * a, light]; } }), tougher = by => ({ ...ship, most: by * most });
+    for (const [easier, steps] of [[stronger, [4, 2.8, 2, 1.5, 1.2]], [tougher, [1.5, 1.25, 1.1]]]) {
+      best = look(easier(steps[0]));
+      const all = steps.every(by => {
+        for (const turn of [0.5, -0.5]) best = go(easier(by), best.x, turn, 120);
+        return flies(easier(by), best);
+      });
+      if (!all) continue;
+      rest(4);
+      if (flies(ship, best)) break;
+    }
+  }
   const out = push(at, ship, best.x, true);
   return out.badness > 0.05 ? null : { ...out, steer: best.x, orbit: at.speed, turn: at.spin * ground.radius };
 }
 
 /**
- * How much less a flight of a ship with an air-breathing engine would take, m/s, if the ship could take ten times as much heat from the air.
+ * What the ship can't take holds back a flight on air-breathing engines: { heat, press }, how much less the flight would take, m/s, if the ship could
+ * take ten times as much heat from the air, or three times its pressure.
  *   flight: what launch gave for the rest of the setup
  */
-export function heldByHeat(ground, setup, flight) {
-  const cooler = setup.jets && flight.steer && launch(ground, { ...setup, steer: flight.steer, heat: 10 * (setup.heat ?? HOT) });
-  return cooler ? Math.max(0, flight.dv - cooler.dv) : 0;
+export function heldBack(ground, setup, flight) {
+  /** Little by little, as the best way up changes along with the limit */
+  const less = (key, value, steps) => {
+    let { steer, dv } = flight;
+    for (const by of setup.jets && steer && dv > 200 ? steps : []) {
+      const other = launch(ground, { ...setup, steer, [key]: by * value });
+      if (other && other.dv < dv) ({ steer, dv } = other);
+    }
+    return flight.dv - dv;
+  };
+  return { heat: less("heat", setup.heat ?? HOT, [3, 10]), press: less("most", setup.most ?? USUAL.most, [1.7, 3]) };
+}
+/** The same in words, or nothing if it makes little difference */
+export function aboutHeld({ heat, press }) {
+  if (Math.max(heat, press) < 100) return "";
+  const most = heat > press, less = `${(Math.max(heat, press) / 1e3).toPrecision(2)} km/s less`;
+  return `${most ? "Heat" : "The pressure"} of the air holds it back more than its engines do. If it could take ${most ? "ten times as much heat" : "three times as much pressure"}, it would need at least ${less}.`;
 }
 
 /** A fall through air from orbit.  `low`: where the path would come closest without air, from the centre.  left: the delta-v that the last burn should take */

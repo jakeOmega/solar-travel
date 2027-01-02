@@ -1,5 +1,5 @@
 // The page for flights between the ground and orbit.  ascent.js does the sums, here in the browser.
-import { G0, USUAL, firstPush, heldByHeat, land, launch } from "./ascent.js";
+import { G0, USUAL, aboutHeld, firstPush, heldBack, land, launch } from "./ascent.js";
 import { abilities, add, capital, duration, getJSON, moonsOf, namesOf, num, offerPlaces } from "./common.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { player } from "./playback.js";
@@ -191,7 +191,7 @@ function results() {
   if (!falls) {
     row("First burn", time(up ? f.burn : f.time - f.path.findLast(p => !p.on && p.dv < 0.9 * f.dv).t));
     row("Top acceleration", `${num(f.peak / G0, 2)} g`);
-    if (f.alone) row("Rocket starts", f.alone.t > 1 ? `${length(f.alone.height)} up, at ${small(f.alone.speed)}` : "on the ground");
+    if (f.gone != null) row("Rocket starts", !f.alone ? "only above the air" : f.alone.t > 1 ? `${length(f.alone.height)} up, at ${small(f.alone.speed)}` : "on the ground");
     if (f.press > 1) row("Most air pressure", `${num(f.press / 1e3)} kPa`);
   } else {
     row("Strongest braking by air", `${num(f.felt / G0, 2)} g`);
@@ -239,8 +239,14 @@ function results() {
   if (stack && up && flying.cargo > flying.vehicle.payload_t * 1.000001) note(`${flying.vehicle.name} can carry ${num(flying.vehicle.payload_t)} t at most, and this payload weighs ${num(flying.cargo)} t.`, true);
   if (stack && up && flying.vehicle.returns && !reserveFor(flying.vehicle, ground, setup.altitude, setup.latitude)) note(`${flying.vehicle.name} can't land here again: its last stage is too weak to stop, or holds too little propellant. So nothing is kept for that.`, true);
   if (stack && flying.vehicle.stages.some(s => s.jet)) note(!up ? "Its air-breathing engines aren't used for landing." : setup.jets ? "Air-breathing engines run as long as the air gives them enough to work with, and stay on board after that. Delta-v is that of the rocket with the propellant used, so what air gives for free isn't in it." : `Its air-breathing engines don't work on ${name}, where ${ground.air ? "the air has no oxygen" : "there is no air"}.`);
-  const held = stack && up ? heldByHeat(ground, setup, f) / 1e3 : 0;
-  if (held > 0.1) note(`Heat from the air holds this ship back more than its engines do. If it could take ten times as much heat, it would need ${num(held, 2)} km/s less. You can change that in the builder.`);
+  const limit = add($("notes"), "p");
+  limit.hidden = true;
+  // this takes a while, so the rest shows first
+  if (stack && up && setup.jets) setTimeout(() => {
+    if (!limit.isConnected) return;
+    const held = aboutHeld(heldBack(ground, setup, f));
+    if (held) { limit.textContent = `${held} You can change that in the builder.`; limit.hidden = false; }
+  }, 50);
   if (stack) note("Specific impulse and thrust are the engines' figures for vacuum. Each stage is dropped once it is empty, and the last one stays with the payload.");
   else if (can) note("One ship does it all, without dropping stages. Specific impulse and thrust are the engine's figures for vacuum. Thrust stays constant while the ship gets lighter, so it accelerates harder as it burns, unless the air holds it back.");
   for (const text of [trip?.stuck, trip?.strands]) if (text) note(text, true);
@@ -447,9 +453,14 @@ function fromAddress() {
   linked = vehicleIn(p);
   $("vehicle").value = offer($("vehicle"), linked) ?? $("vehicle").options[0].value;
   $("mode").value = linked ? "vehicle" : p.has("isp_s") ? "ship" : "numbers";
+  if (linked && !p.has("most_kpa")) showPress();
 }
 
+/** Fills in the air pressure that a vehicle takes, or the usual for other ships */
+const showPress = () => { $("most").value = exact(byVehicle() && flyer(chosenVehicle(), "launch").vehicle.press_kpa || BOXES.most[4]); };
+
 function listen() {
+  for (const id of ["mode", "vehicle"]) $(id).addEventListener("change", showPress);
   for (const id of ["way", "mode", "vehicle"]) $(id).addEventListener("change", () => changed());
   $("body").addEventListener("change", () => { $("altitude").value = ""; changed(); });
   for (const id of ["altitude", ...Object.keys(BOXES)]) $(id).addEventListener("input", () => {

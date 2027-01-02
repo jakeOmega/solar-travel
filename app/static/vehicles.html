@@ -41,6 +41,8 @@
       <label>Lands with <select id="lander"><option value="">Itself</option></select></label>
       <p class="hint wide" id="payload-note">What it carries on top of its stages: cargo, crew, or another vehicle with full tanks.</p>
       <p class="hint wide" id="lander-note">A lander rides along as part of the payload. It goes down, and back up if it can, while the ship stays in orbit.</p>
+      <label>Most air pressure at takeoff, kPa <input id="press" inputmode="decimal" autocomplete="off" aria-describedby="press-note"></label>
+      <p class="hint wide" id="press-note">How hard the oncoming air may press on it. It throttles down to stay below this. Real rockets reach 30 to 40.</p>
       <label class="check wide"><input type="checkbox" id="returns"> <span>When it takes something to orbit, keep enough propellant to land again</span></label>
     </div>
     <button type="button" id="add-top" class="add">Add a stage on top</button>
