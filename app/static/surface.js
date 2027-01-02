@@ -5,6 +5,8 @@ import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { player } from "./playback.js";
 import { fitSlider } from "./sliders.js";
 import { DAY_UNSURE, groundOf } from "./surface-data.js";
+import { get, offer } from "./garage.js";
+import { fromAddress as vehicleIn, inAddress, own, reserveFor, stackOf } from "./vehicle.js";
 
 const $ = id => document.getElementById(id);
 const typed = id => parseFloat($(id).value.replace(/,/g, "")), exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 });
@@ -20,14 +22,19 @@ const BOXES = {
   load: ["load_t_m2", "Mass over drag area", 1, 1e4, USUAL.load / 1e3], most: ["most_kpa", "Air pressure", 1, 1e4, USUAL.most / 1e3],
   shield: ["shield_kg_m2", "Mass over drag area", 1, 1e5, USUAL.shield],
 };
+const byVehicle = () => $("mode").value === "vehicle";
+const chosenVehicle = () => $("vehicle").value === "link" ? linked : get($("vehicle").value);
+/** What flies: when it takes off, a vehicle's launcher with the vehicle on top, and otherwise the vehicle itself.  { vehicle, cargo, on: whether it is a launcher } */
+const flyer = (v, way) => way === "launch" && v.launcher ? { vehicle: v.launcher, cargo: own(v).mass, on: true } : { vehicle: v, cargo: v.payload_t, on: false };
 const SHIP = ["isp", "thrust", "dry", "ratio"];
+let linked = null;                    // the vehicle in the address the page was opened with
 let catalog, names, grounds, query, flight = null, near = true, now = 0, turn = 0;
 
 // ---- inputs ----
 
 function readForm() {
   const ground = grounds.get($("body").value), up = $("way").value === "launch", byShip = $("mode").value === "ship";
-  const used = ["latitude", ...(byShip ? SHIP : ["accel"]), ...(ground.air ? up ? ["load", "most"] : ["shield"] : [])];
+  const used = ["latitude", ...(byVehicle() ? [] : byShip ? SHIP : ["accel"]), ...(ground.air ? up ? ["load", "most"] : ["shield"] : [])];
   const q = { way: $("way").value, body: ground.id }, [lo, hi] = ground.orbit.range;
   let problem;
   const take = (id, name, label, lo, hi, v) => {
@@ -39,6 +46,7 @@ function readForm() {
   $("altitude").placeholder = exact(ground.orbit.usual);
   take("altitude", "orbit_km", "The height of the orbit", lo, hi, $("altitude").value.trim() ? typed("altitude") : ground.orbit.usual);
   for (const id of used) { const [name, label, lo, hi] = BOXES[id]; take(id, name, label, lo, hi, typed(id)); }
+  if (byVehicle()) q.vehicle = chosenVehicle();
   return { q, problem };
 }
 
@@ -46,16 +54,29 @@ function readForm() {
 function flightFor(q, ground, way) {
   const altitude = (ground.id === q.body ? q.orbit_km : ground.orbit.usual) * 1e3, latitude = ground.id === q.body ? q.latitude : 0;
   const ship = { altitude, latitude, most: (q.most_kpa ?? USUAL.most / 1e3) * 1e3, load: (q.load_t_m2 ?? USUAL.load / 1e3) * 1e3, shield: q.shield_kg_m2 ?? USUAL.shield };
+  if (q.vehicle) {
+    const { vehicle, cargo } = flyer(q.vehicle, way), stack = stackFor(q, ground, way, vehicle, cargo, ship);
+    return way === "land" ? { ...ship, accel: stack.end, back: stack.back } : { ...ship, accel: stack.accel, power: stack.power, tries: 1 };
+  }
   if (!q.isp_s) return { ...ship, accel: q.accel_g * G0 };
   const can = abilities(q);
   // it lands with its tanks empty, which takes the least
   return { ...ship, accel: (way === "land" ? can.end : can.start) * G0, exhaust: can.ve * 1e3 };
 }
+/** The stages of a flight.  One that is to land again keeps propellant for it, which weighs on the way up. */
+function stackFor(q, ground, way, vehicle, cargo, { altitude, latitude }) {
+  return way === "launch" && vehicle.returns ? stackOf(vehicle, cargo, reserveFor(vehicle, ground, altitude, latitude)?.reserve ?? 0) : stackOf(vehicle, cargo);
+}
 const fly = (q, ground, way) => (way === "land" ? land : launch)(ground, flightFor(q, ground, way));
 
 function showForm() {
   const ground = grounds.get($("body").value), up = $("way").value === "launch", byShip = $("mode").value === "ship";
-  $("by-numbers").hidden = byShip; $("by-ship").hidden = !byShip;
+  $("by-numbers").hidden = byShip || byVehicle(); $("by-ship").hidden = !byShip; $("by-vehicle").hidden = !byVehicle();
+  if (byVehicle()) {
+    const v = chosenVehicle(), { vehicle, on } = flyer(v, $("way").value), sum = $("vehicle-sum");
+    sum.textContent = on ? `${vehicle.name} takes off with ${v.name} as its payload, ${num(own(v).mass)} t.` : `${v.stages.length > 1 ? `${v.stages.length} stages` : "One stage"}, ${num(own(v).mass)} t with full tanks.`;
+    $("edit-vehicle").href = "vehicles.html#" + new URLSearchParams({ ...inAddress(v), body: ground.id });
+  }
   $("in-air").hidden = !ground.air; $("going-up").hidden = !up; $("going-down").hidden = up;
   const d = DRIVES.find(d => d.id === $("drive").value), note = $("drive-note");
   note.hidden = !d;
@@ -88,7 +109,7 @@ const pause = () => new Promise(done => setTimeout(done));
 
 async function work(q) {
   const mine = ++turn, ground = grounds.get(q.body);
-  const params = { ...q, ...(q.isp_s && $("drive").value && { drive: $("drive").value }) };
+  const { vehicle, ...rest } = q, params = { ...rest, ...inAddress(vehicle), ...(q.isp_s && $("drive").value && { drive: $("drive").value }) };
   history.replaceState(null, "", "#" + new URLSearchParams(params));
   link(q);
   query = q;
@@ -110,7 +131,7 @@ async function work(q) {
 /** The planner, for a trip that starts or ends with this flight */
 function link(q) {
   const up = q.way === "launch", far = q.body === "earth" ? "mars" : "earth", { isp_s, thrust_n, dry_t, propellant_ratio, accel_g } = q;
-  const ship = isp_s ? { isp_s, thrust_n, dry_t, propellant_ratio, ...($("drive").value && { drive: $("drive").value }) } : { accel_g };
+  const ship = q.vehicle ? inAddress(q.vehicle) : isp_s ? { isp_s, thrust_n, dry_t, propellant_ratio, ...($("drive").value && { drive: $("drive").value }) } : { accel_g };
   $("to-planner").href = "./#" + new URLSearchParams({ origin: up ? q.body : far, destination: up ? far : q.body, ...ship,
     low_orbits: true, orbit_each: new URLSearchParams({ [q.body]: q.orbit_km }), [up ? "from_surface" : "to_surface"]: true });
 }
@@ -137,8 +158,11 @@ const note = (text, warn) => add($("notes"), "p", text, warn ? "warn" : "");
 
 function results() {
   for (const id of ["answer", "parts", "notes", "everywhere"]) $(id).replaceChildren();
-  const q = query, ground = grounds.get(q.body), name = names[q.body], up = q.way === "launch", f = flight, can = q.isp_s && abilities(q);
-  const pull = ground.mu / ground.radius ** 2, accel = flightFor(q, ground, q.way).accel, where = `${num(q.orbit_km)} km up`;
+  const q = query, ground = grounds.get(q.body), name = names[q.body], up = q.way === "launch", f = flight, flying = q.vehicle && flyer(q.vehicle, q.way);
+  const setup = flying && flightFor(q, ground, q.way), stack = flying && stackFor(q, ground, q.way, flying.vehicle, flying.cargo, setup);
+  // what the ship has, in the same terms for an engine and for stages
+  const can = q.isp_s ? abilities(q) : stack ? { dv: stack.dv, start: stack.accel / G0, end: stack.end / G0 } : null;
+  const pull = ground.mu / ground.radius ** 2, { accel } = setup || flightFor(q, ground, q.way), where = `${num(q.orbit_km)} km up`;
   if (!f) {
     add($("answer"), "p", up ? "Can't take off" : "Can't land", "big");
     const weak = accel <= 1.02 * pull;
@@ -162,10 +186,16 @@ function results() {
   }
   if (!up && !falls) dl.children[2].textContent = "Last burn";
   if (can) {
-    const full = q.dry_t * (1 + q.propellant_ratio), used = up ? full * -Math.expm1(-f.dv / 1e3 / can.ve) : q.dry_t * Math.expm1(f.dv / 1e3 / can.ve);
+    const full = q.dry_t * (1 + q.propellant_ratio), used = stack ? up ? stack.used(0, f.dv) : stack.used(1e3 * stack.dv - f.dv, 1e3 * stack.dv) : up ? full * -Math.expm1(-f.dv / 1e3 / can.ve) : q.dry_t * Math.expm1(f.dv / 1e3 / can.ve);
     row("The ship has", `${num(can.dv)} km/s`);
     row(f.dv / 1e3 <= can.dv ? up ? "Left in orbit" : "Left over" : "Short by", `${num(Math.abs(can.dv - f.dv / 1e3))} km/s`);
-    if (f.dv / 1e3 <= can.dv || !up) row("Propellant needed", `${num(used)} of ${num(q.dry_t * q.propellant_ratio)} t`);
+    if (f.dv / 1e3 <= can.dv || !up) row("Propellant needed", `${num(used)} of ${num(stack ? flying.vehicle.stages.reduce((t, s) => t + s.propellant_t, 0) : q.dry_t * q.propellant_ratio)} t`);
+    const kept = stack && up && flying.vehicle.returns && reserveFor(flying.vehicle, ground, setup.altitude, setup.latitude);
+    if (kept) row("Kept to land again", `${num(kept.reserve)} t`);
+    if (stack) for (const s of stack.dropped(up ? 0 : 1e3 * stack.dv - f.dv, up ? f.dv : 1e3 * stack.dv)) {
+      const at = f.path.find(p => p.dv >= s.from + s.dv - (up ? 0 : 1e3 * stack.dv - f.dv));
+      if (at) row(`Drops ${s.name || `stage ${stack.stages.indexOf(s) + 1}`}`, `${length(at.height)} up`);
+    }
   }
   add($("parts"), "h2", "Where it goes");
   const parts = add($("parts"), "dl"), part = (a, v) => row(a, v < 0 ? `−${small(-v)}` : small(v), parts);
@@ -182,7 +212,10 @@ function results() {
   if (can && up && f.dv / 1e3 > can.dv) note("This ship runs out of propellant before it reaches orbit. Give it more propellant, a better engine or less payload.", true);
   if (can && !up && f.dv / 1e3 > can.dv) note("This ship doesn't carry enough propellant to land.", true);
   if (!up && ground.air && !f.air) note("The engine is too weak to stop a falling ship in time, so it brakes all the way down from orbit. The help it gets from the air isn't counted.", true);
-  if (can) note("One ship does it all, without dropping stages. Specific impulse and thrust are the engine's figures for vacuum. Thrust stays constant while the ship gets lighter, so it accelerates harder as it burns, unless the air holds it back.");
+  if (stack && up && flying.cargo > flying.vehicle.payload_t * 1.000001) note(`${flying.vehicle.name} can carry ${num(flying.vehicle.payload_t)} t at most, and this payload weighs ${num(flying.cargo)} t.`, true);
+  if (stack && up && flying.vehicle.returns && !reserveFor(flying.vehicle, ground, setup.altitude, setup.latitude)) note(`${flying.vehicle.name} can't land here again: its last stage is too weak to stop, or holds too little propellant. So nothing is kept for that.`, true);
+  if (stack) note("Specific impulse and thrust are the engines' figures for vacuum. Each stage is dropped once it is empty, and the last one stays with the payload.");
+  else if (can) note("One ship does it all, without dropping stages. Specific impulse and thrust are the engine's figures for vacuum. Thrust stays constant while the ship gets lighter, so it accelerates harder as it burns, unless the air holds it back.");
   if (can && !up) note("The ship lands with its tanks empty. Landing with propellant left takes more.");
   if (up && f.press > 1) note("The ship uses no lift, and stays slow enough in thin air to need no heat shield.");
   if (q.body === "venus" && up) note("Venus's air is 53 times as dense as Earth's at the ground. Climbing through it slowly takes as much delta-v as the orbit itself. Most engines would hardly work in air that thick.");
@@ -379,11 +412,13 @@ function fromAddress() {
   const usual = { isp: drive.isp_s, thrust: drive.thrust_n, dry: drive.dry_t };
   for (const [id, [name, , , , value]] of Object.entries(BOXES)) $(id).value = exact(+p.get(name) > 0 ? +p.get(name) : usual[id] ?? value);
   $("drive").value = typed("isp") === drive.isp_s && (!p.has("isp_s") || p.has("drive")) ? drive.id : "";
-  $("mode").value = p.has("isp_s") ? "ship" : "numbers";
+  linked = vehicleIn(p);
+  $("vehicle").value = offer($("vehicle"), linked) ?? $("vehicle").options[0].value;
+  $("mode").value = linked ? "vehicle" : p.has("isp_s") ? "ship" : "numbers";
 }
 
 function listen() {
-  for (const id of ["way", "mode"]) $(id).addEventListener("change", () => changed());
+  for (const id of ["way", "mode", "vehicle"]) $(id).addEventListener("change", () => changed());
   $("body").addEventListener("change", () => { $("altitude").value = ""; changed(); });
   for (const id of ["altitude", ...Object.keys(BOXES)]) $(id).addEventListener("input", () => {
     if (id === "isp" || id === "thrust") $("drive").value = "";

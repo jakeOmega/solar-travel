@@ -1,0 +1,192 @@
+// Ships made of stages.
+//
+// A vehicle is { id, name, payload_t, returns, stages, launcher }.
+//   payload_t: the most it carries, which is also what it carries when nothing else is said.
+//   stages: the one that burns first comes first.  Each is { name, drive, count, isp_s, thrust_n, dry_t, propellant_t }, with dry_t
+//     everything that is left of it when it is empty, its engines included.  An empty stage is dropped, except for the last one.
+//   launcher: another vehicle that takes this one to orbit as its payload, or nothing.
+//   returns: as a launcher, whether its last stage keeps enough propellant to land where it came from.
+//
+// Delta-v is counted as in the solver, where that of several stages adds up at any speed.
+import { G0, land, launch } from "./ascent.js";
+
+/** The most any exhaust can have, which is light's, and the least that the solver takes, s */
+const ISP = [100, 30570322];
+export const LIMITS = { payload_t: [0, 1e9], isp_s: ISP, thrust_n: [0.001, 1e12], dry_t: [0.0001, 1e9], propellant_t: [0.0001, 1e12], count: [1, 1000], stages: 8 };
+
+/**
+ * What the stages do one after the other.  cargo: what they carry, t.  reserve: propellant that the last stage keeps, t.
+ * Gives the whole mass, t, the delta-v in km/s and the burn time in s, of all and of each stage, and:
+ *   power(dv): the acceleration in m/s² at full thrust once `dv` m/s are used, and how many times lighter the ship is by then.
+ *     Past the end the last stage goes on burning itself up, so that a flight that takes too much can still be worked out.
+ *   back(dv): the same with `dv` still to be used
+ */
+export function stackOf({ stages }, cargo, reserve = 0) {
+  const list = [];
+  let above = cargo;
+  for (let i = stages.length - 1; i >= 0; i--) {
+    const s = stages[i], empty = above + s.dry_t + (i === stages.length - 1 ? reserve : 0), full = above + s.dry_t + s.propellant_t, ve = s.isp_s * G0;
+    list.unshift({ ...s, full, empty, ve, dv: ve * Math.log(full / empty), burn: (full - empty) * 1e3 * ve / s.thrust_n, accel: s.thrust_n / full / 1e3, end: s.thrust_n / empty / 1e3 });
+    above = full;
+  }
+  let sum = 0;
+  for (const s of list) { s.from = sum; sum += s.dv; }
+  const at = dv => list.find((s, i) => dv < s.from + s.dv || i === list.length - 1);
+  const mass = dv => { const s = at(dv); return s.full * Math.exp(-(dv - s.from) / s.ve); };
+  const power = dv => { const m = mass(dv); return [at(dv).thrust_n / m / 1e3, above / m]; };
+  /** Burn time until some delta-v is used, s */
+  const time = dv => list.reduce((t, s) => dv <= s.from ? t : t + s.burn * (dv >= s.from + s.dv ? 1 : Math.expm1(-(dv - s.from) / s.ve) / Math.expm1(-s.dv / s.ve)), 0);
+  return { stages: list, mass: above, dv: sum / 1e3, burn: list.reduce((t, s) => t + s.burn, 0), accel: list[0].accel, end: list.at(-1).end,
+    massAfter: mass, time, power, back: left => power(sum - left),
+    /** Propellant used up between two amounts of delta-v, t */
+    used: (a, b) => list.reduce((t, s) => { const f = dv => Math.min(s.dv, Math.max(0, dv - s.from)); return t + s.full * (Math.exp(-f(a) / s.ve) - Math.exp(-f(b) / s.ve)); }, 0),
+    /** The stages dropped between two amounts of delta-v */
+    dropped: (a, b) => list.slice(0, -1).filter(s => s.from + s.dv > a + 1e-6 && s.from + s.dv <= b + 1e-6) };
+}
+
+/** A vehicle by itself, with the most it carries */
+export const own = vehicle => stackOf(vehicle, vehicle.payload_t);
+
+/**
+ * The ship with one engine that stands in for a stack between two amounts of delta-v, km/s, as the solver knows only such ships.  It has the same
+ * delta-v, burns for as long and starts with the same acceleration.  If the stages get weaker, no such ship exists, and the one given
+ * burns for as long at an acceleration that hardly changes.
+ */
+export function standIn(stack, from = 0, to = stack.dv) {
+  const dv = (to - from) * 1e3, time = stack.time(to * 1e3) - stack.time(from * 1e3), [accel] = stack.power(from * 1e3), mass = stack.massAfter(from * 1e3);
+  // x: delta-v over exhaust speed.  A ship's mean acceleration is that at the start times x / (1 - exp(-x)).
+  const share = x => -Math.expm1(-x) / x, lowest = Math.max(Math.log(1.01), dv / (ISP[1] * G0)), highest = Math.max(lowest, Math.min(Math.log(1001), dv / (ISP[0] * G0)));
+  let lo = lowest, hi = highest;
+  for (let i = 0; i < 60; i++) { const x = (lo + hi) / 2; if (share(x) > time * accel / dv) lo = x; else hi = x; }
+  const x = (lo + hi) / 2, start = dv / time * share(x), ratio = Math.min(1000, Math.max(0.01, Math.expm1(x)));
+  // only accelerations matter to the solver, so a ship too big or too small for it may as well be another size
+  const size = Math.min(1, 0.999 * LIMITS.dry_t[1] * (1 + ratio) / mass, 0.999 * LIMITS.thrust_n[1] / (start * mass * 1e3)) * Math.max(1, 0.0011 * (1 + ratio) / mass, 0.0011 / (start * mass * 1e3));
+  return { isp_s: Math.min(ISP[1], Math.max(ISP[0], dv / Math.log1p(ratio) / G0)), thrust_n: start * mass * 1e3 * size, dry_t: mass / (1 + ratio) * size, propellant_ratio: ratio };
+}
+
+/** What an acceleration has to do with the ground there, for messages: in g of Earth */
+const pull = ground => ground.mu / ground.radius ** 2 / G0;
+const say = (x, n = 3) => x.toLocaleString("en", Math.abs(x) >= 10 ** (n - 1) ? { maximumFractionDigits: 0 } : { maximumSignificantDigits: n });
+
+/** What the last stage of a vehicle needs to land by itself from a circular orbit: { reserve: propellant, t, landing }, or null if its engines are too weak */
+const landAgain = (vehicle, ground, altitude, latitude) => {
+  const last = vehicle.stages.at(-1), { end, stages: [{ ve }] } = stackOf({ stages: [last] }, 0), down = land(ground, { accel: end, exhaust: ve, altitude, latitude });
+  return down && { reserve: last.dry_t * Math.expm1(down.dv / ve), landing: { dv: down.dv / 1e3, days: down.time / 86400 } };
+};
+const fits = (vehicle, kept) => kept.reserve < 0.999 * vehicle.stages.at(-1).propellant_t;
+/** The same, or null too if that stage doesn't hold as much */
+export function reserveFor(vehicle, ground, altitude, latitude) {
+  const kept = landAgain(vehicle, ground, altitude, latitude);
+  return kept && fits(vehicle, kept) ? kept : null;
+}
+
+/**
+ * A flight of a launcher to a circular orbit, with something as payload.  Delta-v in km/s:
+ *   dv: what the flight takes.  have: what the launcher has for it.  reserve: propellant it keeps, t, to land with landing.dv
+ *   flight, stack: see launch and stackOf
+ *   problem: why it can't do it, if it can't
+ * cargo: t.  altitude: m.  place: what to call the body
+ */
+export function lift(vehicle, cargo, ground, altitude, place, more = {}) {
+  const last = vehicle.stages.at(-1), out = { reserve: 0 };
+  if (vehicle.returns) {
+    const kept = landAgain(vehicle, ground, altitude, more.latitude), { end } = stackOf({ stages: [last] }, 0);
+    if (!kept) return { ...out, problem: `${vehicle.name} can't land again: its last stage is too weak to stop, at ${say(end / G0, 2)} g when empty where ${place} pulls with ${say(pull(ground), 2)} g.` };
+    if (!fits(vehicle, kept)) return { ...out, problem: `${vehicle.name} can't land again: its last stage would need ${say(kept.reserve)} t of propellant for that, and holds ${say(last.propellant_t)} t.` };
+    Object.assign(out, kept);
+  }
+  const stack = out.stack = stackOf(vehicle, cargo, out.reserve), flight = launch(ground, { accel: stack.accel, power: stack.power, tries: 1, altitude, ...more });
+  out.have = stack.dv;
+  if (!flight) {
+    const weak = stack.accel < 1.02 * pull(ground) * G0;
+    return { ...out, problem: weak ? `${vehicle.name} is too weak to take off from ${place}: it starts at ${say(stack.accel / G0, 2)} g, and ${place} pulls with ${say(pull(ground), 2)} g.`
+      : `${vehicle.name} can't get to orbit from ${place}: its later stages are too weak to stay up.` };
+  }
+  Object.assign(out, { flight, dv: flight.dv / 1e3, days: flight.time / 86400 });
+  if (out.dv > out.have) out.problem = `${vehicle.name} runs out of propellant before it gets to orbit. That takes ${say(out.dv)} km/s, and it has ${say(out.have)} km/s${out.reserve ? " besides what it keeps to land" : ""}.`;
+  return out;
+}
+
+/** The same for what a vehicle's own launcher does with it, which may also be too heavy for that. */
+export function ride(vehicle, ground, altitude, place) {
+  const { launcher } = vehicle, { mass } = own(vehicle);
+  if (mass > launcher.payload_t * 1.000001) return { problem: `${vehicle.name} weighs ${say(mass)} t with full tanks, more than the ${say(launcher.payload_t)} t that ${launcher.name} can carry.` };
+  return lift(launcher, mass, ground, altitude, place);
+}
+
+/** The most that a vehicle can take to an orbit, t, or 0 if it can't even get there empty.  `pause` is awaited between flights, and ends the search if it gives true. */
+export async function mostPayload(vehicle, ground, altitude, pause = async () => false) {
+  const spare = async cargo => {
+    if (await pause()) return null;
+    const { problem, have, dv, flight } = lift(vehicle, cargo, ground, altitude, "");
+    return flight ? have - dv : problem ? -Infinity : null;
+  };
+  let lo = 0, left = await spare(0);
+  if (left === null) return null;
+  if (!(left >= 0)) return 0;
+  // it can't carry more than its thrust lifts
+  const empty = stackOf(vehicle, 0);
+  let hi = vehicle.stages[0].thrust_n / 1e3 / (pull(ground) * G0) - empty.mass, short = -Infinity;
+  for (let i = 0; i < 24 && hi - lo > 0.002 * hi; i++) {
+    // between the middle and where a straight line says, which alone can creep up from one side
+    const line = isFinite(short) ? lo + (hi - lo) * left / (left - short) : (lo + hi) / 2, x = i % 3 === 2 ? (lo + hi) / 2 : Math.min(hi - 0.001 * (hi - lo), Math.max(lo + 0.001 * (hi - lo), line));
+    const y = await spare(x);
+    if (y === null) return null;
+    if (y >= 0) { lo = x; left = y; } else { hi = x; short = y; }
+  }
+  // three digits, and a value that does work: the search for the best way up isn't perfect, so what flights take jumps a little
+  for (let step = 10 ** (Math.floor(Math.log10(lo)) - 2), n = Math.floor(lo / step); n > 0; n -= 2) {
+    const x = +(n * step).toPrecision(3), y = await spare(x);
+    if (y === null) return null;
+    if (y >= 0) return x;
+  }
+  return 0;
+}
+
+// ---- in an address ----
+//
+// Only letters, digits, dots, hyphens and underscores, as every other character takes three or more in a link.
+
+const pack = text => encodeURIComponent(text).replace(/[._~!*'()-]/g, c => "%" + c.charCodeAt(0).toString(16)).replaceAll("%", ".");
+const unpack = text => decodeURIComponent(text.replaceAll(".", "%"));
+const number = x => String(x).replace("+", "");
+const HEAD = 4, EACH = ["name", "drive", "count", "isp_s", "thrust_n", "dry_t", "propellant_t"], TEXTS = new Set(["name", "drive"]);
+
+const written = v => [pack(v.id), pack(v.name), number(v.payload_t), v.returns ? 1 : 0, ...v.stages.flatMap(s => EACH.map(k => TEXTS.has(k) ? pack(s[k]) : number(s[k])))].join("_");
+/** What goes into an address for a vehicle: vehicle, and launcher if it has one */
+export const inAddress = v => v ? { vehicle: written(v), ...(v.launcher && { launcher: written(v.launcher) }) } : {};
+
+function read(text) {
+  const parts = text?.split("_") ?? [], stages = [];
+  if (parts.length < HEAD + EACH.length || (parts.length - HEAD) % EACH.length) return null;
+  for (let i = HEAD; i < parts.length; i += EACH.length) stages.push(Object.fromEntries(EACH.map((k, j) => [k, TEXTS.has(k) ? unpack(parts[i + j]) : +parts[i + j]])));
+  return checked({ id: unpack(parts[0]), name: unpack(parts[1]), payload_t: +parts[2], returns: parts[3] === "1", stages });
+}
+/** The vehicle in an address, or null */
+export function fromAddress(p) {
+  try {
+    const v = read(p.get("vehicle"));
+    return v && { ...v, launcher: read(p.get("launcher")) };
+  } catch { return null; }
+}
+
+/** What is wrong with a vehicle, as text, or nothing */
+export function problemIn(v) {
+  const within = (x, [lo, hi]) => typeof x === "number" && x >= lo && x <= hi, range = ([lo, hi]) => `from ${lo.toLocaleString("en", { maximumSignificantDigits: 6 })} to ${hi.toLocaleString("en")}`;
+  if (!within(v.payload_t, LIMITS.payload_t)) return `Payload must be ${range(LIMITS.payload_t)} t.`;
+  for (const [i, s] of v.stages.entries()) {
+    const which = s.name || `Stage ${i + 1}`;
+    for (const [key, label] of [["isp_s", "specific impulse"], ["thrust_n", "thrust"], ["dry_t", "empty mass"], ["propellant_t", "propellant"]]) {
+      if (!within(s[key], LIMITS[key])) return `${which}: ${label} must be ${range(LIMITS[key])}.`;
+    }
+  }
+}
+
+/** A vehicle from a file, a link or storage with only what belongs in one, or null if it isn't one */
+export function checked(v) {
+  const text = (x, most) => typeof x === "string" ? x.slice(0, most) : "";
+  if (!v || typeof v !== "object" || !Array.isArray(v.stages) || !v.stages.length || v.stages.length > LIMITS.stages || !v.stages.every(s => s && typeof s === "object")) return null;
+  const out = { id: text(v.id, 60), name: text(v.name, 60), payload_t: v.payload_t, returns: v.returns === true,
+    stages: v.stages.map(s => ({ name: text(s.name, 60), drive: text(s.drive, 40), count: Number.isInteger(s.count) && s.count >= 1 ? Math.min(s.count, LIMITS.count[1]) : 1, isp_s: s.isp_s, thrust_n: s.thrust_n, dry_t: s.dry_t, propellant_t: s.propellant_t })) };
+  return out.id && out.name && !problemIn(out) ? out : null;
+}

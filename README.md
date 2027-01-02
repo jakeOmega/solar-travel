@@ -196,6 +196,24 @@ It shows the delta-v and where that goes, the path to scale, and the same ship a
   orbits in its catalog. The Python version doesn't send those, so it lacks this.
 - Phobos, which has no lasting orbits, and the giant planets, which have no ground, are left out.
 
+## Build vehicles with stages
+
+http://localhost:8000/vehicles.html puts vehicles together from up to eight stages, each with a drive from the list or your own engine. It needs
+the Rattle backend or the web version.
+
+- **Results:** delta-v, acceleration and burn time of each stage, whether the vehicle gets to orbit from any body with ground, and the most it can lift there.
+- **Saving:** vehicles stay in the browser, separately for each address the app runs at. **Save all to a file** and **Open a file** move them between
+  browsers, or to the web version. The address bar holds the whole vehicle too, launcher included, so a link shares it.
+- **Launchers:** any vehicle can take another one to orbit. Pick it under **Gets to orbit**. The other one, with full tanks, has to weigh no more than
+  the launcher's max payload, and starts its trip with all its propellant. The launcher can keep enough propellant to land again, which costs it payload.
+  Only its last stage lands.
+- **In the planner**, describe the ship by **Vehicle with stages**. Tick **Take off from Earth's surface** to start on the launcher. The trip log says where each
+  stage is dropped. `surface.html` shows the flight itself.
+- **How close it is:** a Falcon 9 with nothing recovered comes out at 25 to 28 t to a low orbit, where SpaceX says 22.8. Taking off and landing are worked out
+  stage by stage (`app/static/vehicle.js`). Between orbits the solver flies one engine with the same total delta-v, first push and burn time as the stages,
+  which makes little difference unless burns fill much of the trip and the stages are very unlike each other.
+- Left out: boosters that burn beside another stage, lower stages that fly back, and thrust lost to air.
+
 ## Draw the travel-time map
 
 http://localhost:8000/times.html solves the trips between every two bodies you tick, both ways, then
@@ -299,6 +317,7 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     node app/test_fit.mjs
     node app/test_arrive.mjs
     node app/test_ascent.mjs
+    node app/test_vehicle.mjs
     node app/test_missions.mjs
     node app/test_series.mjs
     node app/test_gif.mjs

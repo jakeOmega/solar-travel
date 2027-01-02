@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build a vehicle</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='5' fill='%23d9a400'/><ellipse cx='16' cy='16' rx='14' ry='9' fill='none' stroke='%232a6fdb' stroke-width='2.5'/></svg>">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="vehicles.css">
+</head>
+<body>
+<section id="controls" aria-label="Vehicles">
+  <h1>Build a vehicle</h1>
+  <a id="to-planner" href="./">Plan a trip with this vehicle</a>
+  <a id="to-ground" href="surface.html">See it take off</a>
+  <button type="button" id="new">New vehicle</button>
+  <div><h2>Saved</h2><div id="saved" class="pick"></div></div>
+  <div><h2>Examples</h2><div id="examples" class="pick"></div></div>
+  <div id="files">
+    <button type="button" id="export">Save all to a file</button>
+    <button type="button" id="import">Open a file</button>
+    <input type="file" id="file" accept=".json,application/json" hidden>
+    <p class="hint">Saved vehicles stay in this browser. A file takes them to another one, or between this copy of the app and another.</p>
+  </div>
+  <p id="status" role="status"></p>
+</section>
+
+<main>
+  <div id="picture"><svg id="rocket" role="img" aria-label="The vehicle, drawn with stages sized by mass"></svg></div>
+  <form id="editor" aria-label="The vehicle">
+    <div class="card" id="whole">
+      <label class="wide">Name <input id="name" maxlength="60" autocomplete="off"></label>
+      <div class="buttons wide">
+        <button type="submit" id="save">Save</button>
+        <button type="button" id="copy">Save as new</button>
+        <button type="button" id="delete">Delete</button>
+        <span id="state"></span>
+      </div>
+      <label>Max payload, t <input id="payload" inputmode="decimal" autocomplete="off" aria-describedby="payload-note"></label>
+      <label>Gets to orbit <select id="launcher"><option value="">By itself, or starts there</option></select></label>
+      <p class="hint wide" id="payload-note">What it carries on top of its stages: cargo, crew, or another vehicle with full tanks.</p>
+      <label class="check wide"><input type="checkbox" id="returns"> <span>When it takes something to orbit, keep enough propellant to land again</span></label>
+    </div>
+    <button type="button" id="add-top" class="add">Add a stage on top</button>
+    <ol id="stages"></ol>
+    <button type="button" id="add-bottom" class="add">Add a stage below, to burn first</button>
+  </form>
+</main>
+
+<aside id="results" aria-label="What it can do">
+  <div id="answer"></div>
+  <div id="table"></div>
+  <div id="orbit">
+    <h2>Getting to orbit</h2>
+    <label>From <select id="body"></select></label>
+    <div id="ascent" role="status"></div>
+  </div>
+  <div id="notes"></div>
+</aside>
+<script type="module" src="vehicles.js"></script>
+</body>
+</html>

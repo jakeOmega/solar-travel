@@ -3,6 +3,7 @@
 import { G0, land, launch } from "./ascent.js";
 import { abilities, num } from "./common.js";
 import { groundOf } from "./surface-data.js";
+import { inAddress, own, ride, standIn } from "./vehicle.js";
 
 const GRID = 0.05, known = new Map();
 /**
@@ -25,14 +26,36 @@ function flight(way, ground, accel, exhaust, altitude, rough) {
   return { dv: a.dv + share * (b.dv - a.dv), days: a.days + share * (b.days - a.days) };
 }
 
+/** A flight of a vehicle with stages, or of its launcher with the vehicle on top.  It gives { dv, days }, { problem }, or null if the vehicle's own engines are too weak. */
+function staged(way, v, ground, altitude, name) {
+  const key = [way, ground.id, altitude, ...Object.values(inAddress(v))].join();
+  if (!known.has(key)) {
+    const at = altitude * 1e3, stack = own(v);
+    if (way === "launch" && v.launcher) known.set(key, ride(v, ground, at, name));
+    else {
+      const f = way === "land" ? land(ground, { accel: stack.end, back: stack.back, altitude: at }) : launch(ground, { accel: stack.accel, power: stack.power, tries: 1, altitude: at });
+      known.set(key, f && { dv: f.dv / 1e3, days: f.time / 86400 });
+    }
+  }
+  return known.get(key);
+}
+
 /**
  * The flights at the ends of a trip: { up, down }, each missing if not asked for.  `weak` and `short` say what is wrong, if the engine or
  * the budget isn't enough, and `weak` also has the end it is at.
+ * With a vehicle in q, `up` may be its launcher's flight.  Then `by` in it says whose, and it takes nothing out of the vehicle's own budget.
  *   q: a request with from_surface or to_surface.  ends: [ground, altitude in km, name] at each.  least: the smallest budget for the rest, km/s.  rough: see flight
  */
 export function legsOf(q, ends, least = 0, rough = false) {
   const can = q.ship && abilities(q.ship), exhaust = can ? can.ve * 1e3 : Infinity, out = {};
   const ask = (way, [ground, altitude, name]) => {
+    if (q.vehicle) {
+      const f = staged(way, q.vehicle, ground, altitude, name), by = way === "launch" ? q.vehicle.launcher : null, { end, accel } = own(q.vehicle);
+      if (!f) out.weak ??= { way, text: `${q.vehicle.name} can't ${way === "land" ? "land on" : "take off from"} ${name} with its own engines. ${name} pulls with ${num(ground.mu / ground.radius ** 2 / G0, 2)} g, and the vehicle ${way === "land" ? "touches down" : "starts"} at ${num((way === "land" ? end : accel) / G0, 2)} g.${way === "land" ? "" : " Give it a launcher in the builder, or start in orbit."}` };
+      else if (f.problem) out.weak ??= { way, text: f.problem };
+      else return by ? { ...f, by: by.name } : f;
+      return null;
+    }
     // it touches down with its tanks empty
     const accel = (can ? way === "land" ? can.end : can.start : q.accel_g) * G0, f = flight(way, ground, accel, exhaust, altitude * 1e3, rough);
     if (!f) out.weak ??= { way, text: `This engine is too weak to ${way === "land" ? "land on" : "take off from"} ${name}, which pulls with ${num(ground.mu / ground.radius ** 2 / G0, 2)} g. The ship has ${num(accel / G0, 2)} g ${can ? way === "land" ? "with empty tanks" : "with full tanks" : "at most"}.` };
@@ -41,10 +64,10 @@ export function legsOf(q, ends, least = 0, rough = false) {
   if (q.from_surface && ends[0]?.[0]) out.up = ask("launch", ends[0]);
   if (q.to_surface && q.stop !== false && ends[1]?.[0]) out.down = ask("land", ends[1]);
   const all = can ? can.dv : q.dv_km_s, { up, down } = out;
-  out.dv = (up?.dv ?? 0) + (down?.dv ?? 0);
+  out.dv = (up && !up.by ? up.dv : 0) + (down?.dv ?? 0);
   out.days = (up?.days ?? 0) + (down?.days ?? 0);
-  if (!out.weak && all != null && all - out.dv < Math.max(least, can ? 0.01 * can.ve : 0)) {
-    const parts = [up && `Taking off from ${ends[0][2]} takes ${num(up.dv)} km/s`, down && `${up ? "landing" : "Landing"} on ${ends[1][2]} ${up ? "" : "takes "}${num(down.dv)}${up ? "" : " km/s"}`].filter(Boolean);
+  if (!out.weak && all != null && all - out.dv < Math.max(least, can && !q.vehicle ? 0.01 * can.ve : 0)) {
+    const parts = [up && !up.by && `Taking off from ${ends[0][2]} takes ${num(up.dv)} km/s`, down && `${up && !up.by ? "landing" : "Landing"} on ${ends[1][2]} ${up && !up.by ? "" : "takes "}${num(down.dv)}${up && !up.by ? "" : " km/s"}`].filter(Boolean);
     out.short = `${parts.join(" and ")}. This ship has ${num(all)} km/s in all, so too little is left for the trip between.`;
   }
   return out;
@@ -70,7 +93,10 @@ export function flightsAt(q, catalog, ids, altitude) {
 export function between(ask, { up, down, dv, days }) {
   if (!up && !down) return ask;
   const out = { ...ask, ...(up && { start_day: (ask.start_day ?? 0) + up.days }) };
-  if (ask.ship) {
+  if (ask.vehicle) {
+    const stack = own(ask.vehicle);
+    out.ship = standIn(stack, up && !up.by ? up.dv : 0, stack.dv - (down?.dv ?? 0));
+  } else if (ask.ship) {
     const { ve } = abilities(ask.ship), { dry_t, propellant_ratio } = ask.ship;
     // propellant for the landing is dead weight until then
     const empty = dry_t * Math.exp((down?.dv ?? 0) / ve), full = dry_t * (1 + propellant_ratio) * Math.exp(-(up?.dv ?? 0) / ve);

@@ -1,0 +1,346 @@
+// The page that builds vehicles out of stages, saves them and tries them out.
+import { G0 } from "./ascent.js";
+import { add, duration, getJSON, list, moonsOf, namesOf, num, offerPlaces } from "./common.js";
+import { DRIVES, GROUPS } from "./drives.js";
+import { EXAMPLES } from "./examples.js";
+import { fromFile, get, isExample, newId, offer, remove, same, save, saved, toFile } from "./garage.js";
+import { groundOf } from "./surface-data.js";
+import { LIMITS, fromAddress, inAddress, lift, mostPayload, own, problemIn, ride } from "./vehicle.js";
+
+const $ = id => document.getElementById(id);
+const exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 }), typed = input => input.value.trim() ? +input.value.replace(/,/g, "") : NaN;
+const time = s => duration(s / 86400), tons = t => t < 1 ? `${num(t * 1000)} kg` : `${num(t)} t`;
+let catalog, names, grounds, v, turn = 0, timer;
+
+const FIELDS = [["isp_s", "Specific impulse, s"], ["thrust_n", "Thrust, N"], ["dry_t", "Empty mass, t"], ["propellant_t", "Propellant, t"]];
+const driveOf = s => DRIVES.find(d => d.id === s.drive);
+const title = (s, i) => s.name || `Stage ${i + 1}`;
+const status = (text, error) => { $("status").textContent = text; $("status").classList.toggle("error", !!error); };
+
+function newStage() {
+  const d = DRIVES.find(d => d.id === "rl10b2");
+  return { name: "", drive: d.id, count: 1, isp_s: d.isp_s, thrust_n: d.thrust_n, dry_t: 3, propellant_t: 20 };
+}
+
+// ---- the form ----
+
+/** Fills the whole form from v, after it changed by more than what is typed in one box. */
+function fill() {
+  $("name").value = v.name;
+  $("payload").value = exact(v.payload_t);
+  $("returns").checked = v.returns;
+  offer($("launcher"), v.launcher);
+  for (const o of [...$("launcher").options]) if (o.value === v.id) o.remove();
+  // one that differs from what is saved counts as the saved one here, since that is what will be used
+  const at = v.launcher && (get(v.launcher.id) ? v.launcher.id : "link");
+  $("launcher").value = at ?? "";
+  $("stages").replaceChildren(...v.stages.map(card).reverse());
+  $("add-top").disabled = $("add-bottom").disabled = v.stages.length >= LIMITS.stages;
+  changed();
+}
+
+/** The form for one stage.  They stand as on the pad, so the first to burn is at the bottom. */
+function card(s, i) {
+  const li = document.createElement("li"), head = add(li, "header"), last = v.stages.length - 1;
+  li.className = "card";
+  head.className = "wide";
+  add(head, "b", last ? i ? i === last ? "Top stage, burns last" : `Burns ${["", "second", "third", "fourth", "fifth", "sixth", "seventh"][i]}` : "Bottom stage, burns first" : "Only stage");
+  const button = (text, label, off, act) => {
+    const b = add(head, "button", text);
+    b.type = "button"; b.disabled = off; b.onclick = act;
+    b.setAttribute("aria-label", `${label} ${title(s, i)}`);
+  };
+  const swap = j => () => { [v.stages[i], v.stages[j]] = [v.stages[j], v.stages[i]]; fill(); };
+  button("↑", "Move up", i === last, swap(i + 1));
+  button("↓", "Move down", !i, swap(i - 1));
+  button("Remove", "Remove", !last, () => { v.stages.splice(i, 1); fill(); });
+  const box = (label, value, wide) => {
+    const l = add(li, "label", label + " "), input = add(l, "input");
+    if (wide) l.className = "wide";
+    input.autocomplete = "off"; input.value = value;
+    return input;
+  };
+  const name = box("Name", s.name, true);
+  name.maxLength = 60; name.placeholder = `Stage ${i + 1}`;
+  name.addEventListener("input", () => { s.name = name.value.trim(); changed(400); });
+  const drives = add(add(li, "label", "Drive "), "select"), d = driveOf(s);
+  drives.append(new Option("My own engine", ""));
+  for (const [g, label] of Object.entries(GROUPS)) {
+    const group = add(drives, "optgroup");
+    group.label = label;
+    for (const d of DRIVES) if (d.group === g) group.append(new Option(d.name, d.id));
+  }
+  drives.value = d ? d.id : "";
+  const count = box("Number of engines", s.count), inputs = {};
+  count.inputMode = "numeric";
+  const show = () => { for (const k of ["isp_s", "thrust_n"]) { inputs[k].value = exact(s[k]); inputs[k].setAttribute("aria-invalid", false); } count.value = s.count; count.closest("label").hidden = !driveOf(s); };
+  drives.addEventListener("change", () => {
+    const d = DRIVES.find(d => d.id === drives.value);
+    s.drive = d?.id ?? "";
+    s.count = d?.engines ?? 1;
+    if (d) { s.isp_s = d.isp_s; s.thrust_n = d.thrust_n * s.count; }
+    show();
+    changed();
+  });
+  count.addEventListener("input", () => {
+    const n = typed(count), bad = !(Number.isInteger(n) && n >= 1 && n <= LIMITS.count[1]);
+    count.setAttribute("aria-invalid", bad);
+    if (bad) return;
+    s.count = n; s.thrust_n = driveOf(s).thrust_n * n;
+    show();
+    changed(400);
+  });
+  for (const [key, label] of FIELDS) {
+    const input = inputs[key] = box(label, Number.isFinite(s[key]) ? exact(s[key]) : "");
+    input.inputMode = "decimal";
+    input.addEventListener("input", () => {
+      s[key] = typed(input);
+      input.setAttribute("aria-invalid", !(s[key] >= LIMITS[key][0] && s[key] <= LIMITS[key][1]));
+      if (key === "isp_s" || key === "thrust_n") { s.drive = ""; s.count = 1; drives.value = ""; count.closest("label").hidden = true; }
+      changed(500);
+    });
+  }
+  add(li, "p", null, "hint wide sum");
+  show();
+  return li;
+}
+
+/** How the vehicle stands next to what is saved */
+function showState() {
+  const known = get(v.id), mine = known && !isExample(v.id);
+  $("state").textContent = isExample(v.id) ? same(known, v) ? "An example" : "Changed from the example" : !mine ? "Not saved yet" : same(known, v) ? "Saved" : "Changed since you saved it";
+  $("delete").hidden = !mine;
+  $("copy").hidden = !mine;
+}
+
+function showLists() {
+  const fillList = (box, all, none) => {
+    box.replaceChildren();
+    if (!all.length) add(box, "p", none);
+    for (const one of all) {
+      const b = add(box, "button");
+      b.type = "button";
+      b.setAttribute("aria-pressed", one.id === v.id);
+      add(b, "span", one.name);
+      add(b, "small", tons(own(one).mass));
+      b.onclick = () => { v = structuredClone(get(one.id)); status(""); fill(); };
+    }
+  };
+  fillList($("saved"), saved(), "Nothing yet. Save the vehicle here, or start from an example.");
+  fillList($("examples"), EXAMPLES);
+  $("export").disabled = !saved().length;
+}
+
+// ---- results ----
+
+function changed(delay = 0) {
+  turn++;
+  clearTimeout(timer);
+  const problem = !v.name ? "Give the vehicle a name." : problemIn(v);
+  $("results").classList.toggle("stale", !!problem);
+  $("save").disabled = $("copy").disabled = !!problem;
+  status(problem ?? "", !!problem);
+  if (problem) return;
+  const params = new URLSearchParams({ ...inAddress(v), body: $("body").value });
+  history.replaceState(null, "", "#" + params);
+  const trip = { ...inAddress(v), low_orbits: true, origin: $("body").value, destination: $("body").value === "earth" ? "mars" : "earth" };
+  showState();
+  showLists();
+  draw();
+  sums();
+  $("to-planner").href = "./#" + new URLSearchParams(trip);
+  $("to-ground").href = "surface.html#" + new URLSearchParams({ ...inAddress(v), way: "launch", body: $("body").value });
+  $("ascent").replaceChildren();
+  add($("ascent"), "p", "Working it out…");
+  timer = setTimeout(() => tryOut(trip), Math.max(delay, 30));
+}
+
+function sums() {
+  const stack = own(v);
+  for (const id of ["answer", "table", "notes"]) $(id).replaceChildren();
+  add($("answer"), "p", `${num(stack.dv)} km/s`, "big");
+  add($("answer"), "p", `Delta-v of ${v.name} with ${v.payload_t ? `${tons(v.payload_t)} of payload` : "no payload"}.`, "how");
+  const dl = add($("answer"), "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
+  row("Mass with full tanks", tons(stack.mass));
+  row("Propellant", tons(v.stages.reduce((t, s) => t + s.propellant_t, 0)));
+  row("Starts at", `${num(stack.accel / G0, 2)} g`);
+  row("All burns together", time(stack.burn));
+  const table = add($("table"), "table"), head = add(add(table, "thead"), "tr"), rows = add(table, "tbody");
+  for (const text of ["In burn order", "km/s", "g", "Burns"]) add(head, "th", text).scope = "col";
+  stack.stages.forEach((s, i) => {
+    const tr = add(rows, "tr");
+    for (const text of [title(s, i), num(s.dv / 1e3), `${num(s.accel / G0, 2)} to ${num(s.end / G0, 2)}`, time(s.burn).replace(/ minutes?/, " min").replace(/ seconds?/, " s")]) add(tr, "td", text);
+    const sum = [...$("stages").children].reverse()[i].querySelector(".sum"), d = driveOf(s), engines = d?.engine_t * s.count;
+    sum.replaceChildren(`${num(s.dv / 1e3)} km/s, pushing ${tons(s.full - s.dry_t - s.propellant_t)} above it.`);
+    if (engines > s.dry_t) add(sum, "span", `The engine${s.count > 1 ? "s" : ""} alone weigh${s.count > 1 ? "" : "s"} ${tons(engines)}, more than this empty mass.`, "warn");
+  });
+  const say = (text, warn) => add($("notes"), "p", text, warn ? "warn" : ""), example = EXAMPLES.find(e => e.id === v.id);
+  if (example) say(example.note);
+  if (v.stages.length > 1) say("Each stage burns until it is empty and is then dropped. The top one stays with the payload.");
+  say("Specific impulse and thrust are for vacuum. In thick air a real first stage does a little worse.");
+  if (v.returns && v.stages.length > 1) say("Only the top stage comes back to land. The stages below it are dropped for good.");
+}
+
+/** Whether it gets to orbit, and with how much */
+async function tryOut(trip) {
+  const mine = ++turn, ground = grounds.get($("body").value), altitude = ground.orbit.usual * 1e3, place = names[ground.id], box = $("ascent");
+  await new Promise(done => setTimeout(done, 20));
+  if (mine !== turn) return;
+  const on = v.launcher, trip1 = on ? ride(v, ground, altitude, place) : lift(v, v.payload_t, ground, altitude, place), by = on ?? v;
+  box.replaceChildren();
+  const where = `a circular orbit ${num(ground.orbit.usual)} km above ${place}`;
+  if (trip1.problem) {
+    add(box, "p", trip1.problem, on ? "warn" : "");
+    if (!on) add(box, "p", "That doesn't matter if it starts in orbit. Otherwise choose a launcher under Gets to orbit, or add a stage below.", "hint");
+  } else {
+    add(box, "p", on ? `${on.name} takes it to ${where}, with its tanks still full.` : `It gets to ${where} with its full payload.`);
+    trip.from_surface = true;
+    $("to-planner").href = "./#" + new URLSearchParams(trip);
+  }
+  if (trip1.dv) {
+    const dl = add(box, "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
+    row("Delta-v to orbit", `${num(trip1.dv)} km/s`);
+    row(on ? "The launcher has" : "It has", `${num(trip1.have)} km/s`);
+    if (!trip1.problem) row("Left in orbit", `${num(trip1.have - trip1.dv)} km/s`);
+    row("Time", duration(trip1.days));
+    if (trip1.landing) row("Kept to land again", `${tons(trip1.reserve)}, ${num(trip1.landing.dv, 2)} km/s`);
+  }
+  if (on) return;
+  const line = add(box, "p", "Looking for the most it can lift…", "hint");
+  const most = await mostPayload(v, ground, altitude, async () => { await new Promise(done => setTimeout(done)); return mine !== turn; });
+  if (most === null || mine !== turn) return;
+  if (!most) return line.textContent = `It can't get to orbit from ${place} even without payload.`;
+  line.className = "";
+  line.textContent = `The most it can take there is about ${tons(most)}${by.returns ? ", and still land" : ""}.`;
+  if (Math.abs(v.payload_t / most - 1) < 0.01) return;
+  const b = add(box, "button", "Set as max payload");
+  b.type = "button";
+  b.onclick = () => { v.payload_t = most; $("payload").value = exact(most); $("payload").setAttribute("aria-invalid", false); changed(); };
+}
+
+// ---- the picture ----
+
+/** The stack on its launcher, if it has one.  Volumes go by mass, and the coloured part is propellant. */
+function draw() {
+  const svg = $("rocket"), W = svg.clientWidth, H = svg.clientHeight;
+  svg.replaceChildren();
+  if (!W || !v || problemIn(v)) return;
+  const make = (tag, attrs, text, at = svg) => {
+    const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
+    at.append(e);
+    return e;
+  };
+  const parts = [...(v.launcher?.stages ?? []).map((s, i) => ({ s, name: title(s, i), below: true })), ...v.stages.map((s, i) => ({ s, name: title(s, i) }))];
+  // three times as tall as wide, where nothing above is wider
+  const TALL = 2.2, sizes = parts.map(({ s }) => Math.cbrt(s.dry_t + s.propellant_t)), cargo = Math.cbrt(v.payload_t) * 0.9, gap = 0.35;
+  const room = H - 50, biggest = Math.max(...sizes), tall = sizes.reduce((t, w) => t + w * (TALL + gap), 0) + cargo * 1.4;
+  const k = Math.min(room / tall, 0.42 * W / biggest), x = 0.06 * W + k * biggest / 2;
+  let y = (H + k * tall) / 2;
+  make("line", { class: "ground", x1: 8, x2: W - 8, y1: y + 1, y2: y + 1 });
+  const label = (name, text, y) => {
+    const at = x + k * biggest / 2 + 14, fits = Math.max(6, Math.floor((W - at - 6) / 7));
+    make("text", { x: at, y: y - 2 }, name.length > fits ? name.slice(0, fits - 1) + "…" : name);
+    make("text", { x: at, y: y + 14, class: "soft" }, text);
+  };
+  let used = Infinity;                   // so that labels of small stages don't cover each other
+  const place = y => used = Math.min(y, used - 34);
+  parts.forEach(({ s, name, below }, i) => {
+    const w = Math.max(6, k * sizes[i]), h = k * sizes[i] * TALL, bell = k * sizes[i] * gap, g = make("g", { class: below ? "below" : "" });
+    const bells = Math.min(5, s.count), each = w / Math.max(2.2, bells);
+    for (let j = 0; j < bells; j++) { const c = x + (j - (bells - 1) / 2) * each, a = each * 0.2, b = each * 0.42; make("path", { class: "bell", d: `M${c - a} ${y - bell}L${c + a} ${y - bell}L${c + b} ${y}L${c - b} ${y}Z` }, null, g); }
+    y -= bell + h;
+    const full = h * s.propellant_t / (s.propellant_t + s.dry_t);
+    make("rect", { class: "shell", x: x - w / 2, y, width: w, height: h, rx: Math.min(4, w / 8) }, null, g);
+    make("rect", { class: "fuel", x: x - w / 2 + 1.5, y: y + 1.5, width: Math.max(1, w - 3), height: Math.max(1, full - 3) }, null, g);
+    label(name, `${tons(s.dry_t + s.propellant_t)}${below && !i ? ", launcher" : ""}`, place(y + h / 2));
+  });
+  if (v.payload_t) {
+    const w = Math.max(6, k * cargo), h = Math.max(8, k * cargo * 1.4);
+    make("path", { class: "cargo", d: `M${x - w / 2} ${y}Q${x - w / 2} ${y - h * 0.6} ${x} ${y - h}Q${x + w / 2} ${y - h * 0.6} ${x + w / 2} ${y}Z` });
+    label("Payload", tons(v.payload_t), place(y - h / 3));
+  }
+}
+
+// ---- start ----
+
+function keep(copy) {
+  if (copy || isExample(v.id)) {
+    // the example keeps its name, so that the two can be told apart
+    const taken = new Set([...EXAMPLES, ...saved()].map(o => o.name)), base = v.name.replace(/ \d+$/, "");
+    for (let n = 2; taken.has(v.name); n++) v.name = `${base.slice(0, 55)} ${n}`;
+    v.id = newId();
+  }
+  const kept = save(v);
+  v = structuredClone(get(v.id));
+  fill();
+  status(kept ? `Saved ${v.name}.` : `This browser doesn't let the page keep anything, so ${v.name} lasts until you close it. Save it to a file to have it later.`, !kept);
+}
+
+async function toDisk() {
+  const blob = new Blob([toFile()], { type: "application/json" }), name = "vehicles.json";
+  if (window.saveFile) {
+    try { await window.saveFile(name, blob); status("Saved the file."); } catch { status("The file wasn't saved.", true); }
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+function listen() {
+  $("editor").addEventListener("submit", e => { e.preventDefault(); if (!$("save").disabled) keep(); });
+  $("copy").onclick = () => keep(true);
+  $("delete").onclick = () => {
+    const riders = remove(v.id);
+    fill();
+    status(`Deleted ${v.name}. It is still open here, so Save brings it back.${riders.length ? ` ${list(riders)} rode on it and now ${riders.length > 1 ? "have" : "has"} no launcher.` : ""}`);
+  };
+  $("new").onclick = () => { v = { id: newId(), name: "New vehicle", payload_t: 5, returns: false, launcher: null, stages: [newStage()] }; fill(); $("name").select(); };
+  $("name").addEventListener("input", () => { v.name = $("name").value.trim(); changed(400); });
+  $("payload").addEventListener("input", () => {
+    v.payload_t = typed($("payload"));
+    $("payload").setAttribute("aria-invalid", !(v.payload_t >= LIMITS.payload_t[0] && v.payload_t <= LIMITS.payload_t[1]));
+    changed(500);
+  });
+  $("returns").addEventListener("change", () => { v.returns = $("returns").checked; changed(); });
+  $("launcher").addEventListener("change", () => { if ($("launcher").value !== "link") v.launcher = $("launcher").value ? structuredClone(get($("launcher").value)) : null; changed(); });
+  $("body").addEventListener("change", () => changed());
+  $("add-top").onclick = () => { v.stages.push(newStage()); fill(); };
+  $("add-bottom").onclick = () => { v.stages.unshift(newStage()); fill(); };
+  $("export").onclick = toDisk;
+  $("import").onclick = () => $("file").click();
+  $("file").addEventListener("change", async () => {
+    const [file] = $("file").files;
+    if (!file) return;
+    const n = fromFile(await file.text());
+    $("file").value = "";
+    fill();
+    status(n === null ? "That file has no vehicles in it." : n ? `Added ${n} vehicle${n > 1 ? "s" : ""}.` : "Everything in that file is saved here already.", n === null);
+  });
+  new ResizeObserver(draw).observe($("picture"));
+  addEventListener("storage", () => { showState(); showLists(); });
+}
+
+try {
+  catalog = await getJSON("/api/catalog");
+  names = namesOf(catalog);
+  const moons = moonsOf(catalog).filter(m => groundOf(catalog, m.id));
+  offerPlaces($("body"), { ...catalog, moons, distant: [] });
+  for (const o of [...$("body").options]) if (!groundOf(catalog, o.value)) o.remove();
+  for (const g of [...$("body").querySelectorAll("optgroup")]) if (!g.children.length) g.remove();
+  grounds = new Map([...$("body").options].map(o => [o.value, groundOf(catalog, o.value)]));
+  if (!grounds.size) throw new Error("old");
+  const p = new URLSearchParams(location.hash.slice(1));
+  $("body").value = grounds.has(p.get("body")) ? p.get("body") : "earth";
+  v = fromAddress(p) ?? get(saved().at(-1)?.id ?? "example-mars");
+  v = structuredClone(v);
+  // what is saved now counts for a launcher, rather than what it was when the link was made
+  if (v.launcher) v.launcher = structuredClone(get(v.launcher.id)) ?? v.launcher;
+  listen();
+  fill();
+} catch (e) {
+  status(e.message === "old" ? "This page needs the Rattle backend, or the web version." : "Can't reach the solver. Start the server, then reload this page.", true);
+}
