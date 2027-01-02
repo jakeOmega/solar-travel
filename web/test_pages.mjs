@@ -61,6 +61,14 @@ const tests = {
     assert.match(await v.inner().evaluate(() => document.querySelector("#speed-title").textContent), /Jupiter/);
     return v;
   },
+  async tomoon() {
+    // from a trip that ends over a century on to one around a planet
+    const v = await visit("#planner-origin-3dearth-26destination-3dmars-26date-3d2027-2d01-2d01-26accel-5fg-3d3-26goal-3dleast-26low-5forbits-3dtrue", "document.querySelector('.big')");
+    await v.until("/^Solved/.test(document.querySelector('#status').textContent)");
+    await v.inner().selectOption("#destination", "moon");
+    await v.until("/^Solved/.test(document.querySelector('#status').textContent) && /to the Moon/.test(document.querySelector('#answer').textContent)");
+    return v;
+  },
   async moonpasses() {
     const v = await visit("#planner-origin-3dio-26destination-3dearth-26date-3d2027-2d01-2d01-26dv-5fkm-5fs-3d20-26accel-5fg-3d1", big);
     await v.until("/^Solved/.test(document.querySelector('#status').textContent)");
