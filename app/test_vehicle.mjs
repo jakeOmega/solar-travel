@@ -86,6 +86,20 @@ const tests = {
     assert.equal(fromAddress(new URLSearchParams(inAddress(breather))).press_kpa, 35);
     assert.match(problemIn({ ...v, press_kpa: 0 }), /Air pressure/);
   },
+  "a very weak rocket's long last burns follow the curve of the planet"() {
+    const v = structuredClone(breather), [s] = v.stages;
+    Object.assign(v, { payload_t: 5, press_kpa: 3500 }); Object.assign(s, { dry_t: 35 }); Object.assign(s.jet, { thrust_n: 1e7, top: 30000, heat: 5000 });
+    for (const thrust_n of [3000, 20000, 330300]) {
+      s.thrust_n = thrust_n;
+      const { problem, flight } = lift(v, 5, at("earth"), 302e3, "Earth");
+      assert(!problem, problem);
+      flight.path.slice(1).forEach((p, i) => {
+        const q = flight.path[i];
+        assert(p.angle - q.angle < 0.06 && p.angle >= q.angle && p.t >= q.t && p.dv >= q.dv - 1e-6 && Math.abs(p.height - q.height) < 1e4, `${thrust_n} ${JSON.stringify([q, p])}`);
+      });
+      near(flight.path.at(-1).dv, flight.dv, 1e-6); near(flight.path.at(-2).height, 302e3, 1e-3);
+    }
+  },
   "a fast air-breather is held back by heat, and the page's picks go faster the more of it the ship takes"() {
     const jet = JETS.find(j => j.id === "antimatter-jet"), v = structuredClone(breather), up = () => lift(v, v.payload_t, at("earth"), 302e3, "Earth");
     Object.assign(v.stages[0].jet, { thrust_n: 1e7, top: jet.top });
