@@ -46,6 +46,23 @@ const tests = {
     near(stack(burner).jets(at("earth"))(0).uses, 452.3 / 3600, 1e-9);
     assert(up(burner).dv > both.dv);
   },
+  "jets lift a ship whose rocket is weaker than gravity, by itself, as a launcher and in the planner"() {
+    const v = structuredClone(breather), [s] = v.stages;
+    v.payload_t = 5;
+    Object.assign(s, { thrust_n: 2279000, dry_t: 40 });
+    const g = at("earth"), rider = { ...structuredClone(falcon), id: "rider", payload_t: 1, stages: [stage(340, 1e5, 1, 2)] };
+    for (const [thrust, jet] of [[2279000, {}], [1.1e6, { thrust_n: 1e7, top: 30000, heat: 5000 }]]) {
+      s.thrust_n = thrust; Object.assign(s.jet, jet);
+      assert(own(v).accel < 0.85 * G0);
+      const up = lift(v, 5, g, 302e3, "Earth");
+      assert(!up.problem, up.problem);
+      assert(!ride({ ...rider, launcher: v }, g, 302e3, "Earth").problem);
+      const legs = legsOf({ vehicle: v, from_surface: true }, [[g, 302, "Earth"]]);
+      near(legs.up.dv, up.dv, 1e-9); assert(!legs.weak && !legs.short);
+    }
+    // a ramjet can't do that, nor jets too weak for the whole ship
+    for (const jet of [{ ram: true }, { ram: false, thrust_n: 1e6 }]) { Object.assign(s.jet, jet); assert.match(lift(v, 5, g, 302e3, "Earth").problem, /too weak to take off/); }
+  },
   "a fast air-breather is held back by heat, and the page's picks go faster the more of it the ship takes"() {
     const jet = JETS.find(j => j.id === "antimatter-jet"), v = structuredClone(breather), up = () => lift(v, v.payload_t, at("earth"), 302e3, "Earth");
     Object.assign(v.stages[0].jet, { thrust_n: 1e7, top: jet.top });

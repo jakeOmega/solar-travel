@@ -346,7 +346,11 @@ function weakest(power, { mu, radius }) {
   return least;
 }
 const CLIMBS = [[1, 0.97, 0.6, 0.45, 0.25, 0.2, 0.1, 0, 1], [1, 0.98, 0.78, 0.75, 0.7, 0.6, 0.55, 0.4, 1.2], [1, 1, 0.65, 0.5, 0.35, 0.43, 0.42, 0.5, 1.1], [1, 0.9, 0.5, 0.25, 0.15, 0.12, 0, 0, 1]];
-const BREATHS = [[1.1, 0.97, 0.7, 0.55, 0.35, 0.1, 0, 0.3, 1, 1.2], [1, 0.9, 0.5, 0.45, 0.2, 0.05, -0.1, 0.7, 1.1, 1.2], [1.3, 1, 0.7, 0.65, 0.4, 0.13, 0, 0, 1, 0.8], [1, 1, 0.65, 0.33, 0.2, 0.07, 0, 0.3, 1.1, 1.5], [1.5, 0.95, 0.27, 0.5, 0.27, 0.2, -0.25, 0.1, 1, 1.05]];
+const BREATHS = [[1.1, 0.97, 0.7, 0.55, 0.35, 0.1, 0, 0.3, 1, 1.2], [1, 0.9, 0.5, 0.45, 0.2, 0.05, -0.1, 0.7, 1.1, 1.2], [1.3, 1, 0.7, 0.65, 0.4, 0.13, 0, 0, 1, 0.8], [1, 1, 0.65, 0.33, 0.2, 0.07, 0, 0.3, 1.1, 1.5], [1.5, 0.95, 0.27, 0.5, 0.27, 0.2, -0.25, 0.1, 1, 1.05],
+  // and for a rocket weaker than gravity, which the jets have to throw high and fast
+  [1, 0.72, 0.05, 0.6, 0.55, 0.4, 0, 0.2, 1, 1.3], [1.5, 0.6, 0.25, 0.85, 0.5, 0.33, 0.08, 0.1, 1, 0.7], [1, 0.95, 0.7, 0.92, 0.8, 0.45, 0.05, 0.2, 0.95, 1],
+  // and for jets so strong that the rocket has next to nothing left to do
+  [1, 0.7, 0.03, 0.25, 0.43, 0.36, 0, -0.1, 1.1, 0.02]];
 const STARTS = [[1, 0.5, 0.25, 0.08, 0, 0, 1], [1, 1, 0.6, 0.25, 0.05, 0, 1], [0.15, 0.08, 0.03, 0, 0, 0, 1], [0.9, 0.3, 0.05, 0, 0, 0, 0.6]];
 
 /**
@@ -400,9 +404,9 @@ function breathe(ground, { accel, power, altitude, latitude, most, load, jets, s
   const at = setting(ground, { altitude, latitude }), ship = { accel, power, most, load, jets, heat }, cost = x => push(at, ship, x).total;
   const size = [0.2, -0.15, 0.2, 0.2, 0.15, 0.1, 0.1, 0.2, -0.2, 0.3], again = (b, by, rounds) => descend(cost, b.x, size.map(s => by * s), rounds);
   // from what worked for a ship like this one, or else from several guesses
-  const few = steer ? [descend(cost, steer, size.map(s => 0.5 * s), 150)] : BREATHS.map(x => descend(cost, x, size, 120)).sort((a, b) => a.y - b.y).slice(0, 2).map(b => again(b, -0.6, 150)).sort((a, b) => a.y - b.y);
+  const few = steer ? [descend(cost, steer, size.map(s => 0.5 * s), 150)] : [[5, 0.7, 40], [3, 0.6, 60], [2, -0.6, 120]].reduce((all, [n, by, rounds]) => all.slice(0, n).map(b => again(b, by, rounds)).sort((a, b) => a.y - b.y), BREATHS.map(x => descend(cost, x, size, 30)).sort((a, b) => a.y - b.y));
   let best = few[0];
-  for (let i = 0; i < (steer ? 2 : 5); i++) best = again(best, i % 2 ? -0.5 : 0.5, 150);
+  for (let i = 0; i < (steer ? 2 : 4); i++) best = again(best, i % 2 ? -0.5 : 0.5, 150);
   const out = push(at, ship, best.x, true);
   return out.badness > 0.05 ? null : { ...out, steer: best.x, orbit: at.speed, turn: at.spin * ground.radius };
 }
