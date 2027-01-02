@@ -348,7 +348,8 @@ async function solve(q) {
       if (msg.error) throw new Error(msg.error);
       if (msg.trip?.moon_guess && q.found && !q.found.guess) continue;
       const days = Math.max(1, msg.trip?.arrive_day ?? 1);
-      const sky = first || days > eph.days ? await skyFor(catalog, q.date, [...trips.map(t => t.arrive_day), days], signal, center(q)) : eph;
+      // until the first answer, `trips` are those of the query before
+      const sky = first || days > eph.days ? await skyFor(catalog, q.date, [...(first ? [] : trips.map(t => t.arrive_day)), days], signal, center(q)) : eph;
       if (first) await reset();
       orbits = rings; eph = sky; eph.days = Math.max(days, eph.days ?? 0);
       $("results").classList.remove("stale");
