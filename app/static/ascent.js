@@ -256,6 +256,8 @@ function push(at, { accel, power, most, load, jets, heat, rough = 1 }, steer, ke
     const first = Math.abs(speed(next, target) - speed(next, other)), second = Math.abs(at.speed - speed(target, next));
     return [first + second, first, second];
   };
+  /** What those two burns take in more delta-v when the engine is so weak that they go on for a good part of a round: a push far from the right place does less */
+  const spread = (by, dv) => { const half = by / power(dv)[0] * near / radius / 2; return half > 1e-3 ? by * (Math.min(half, Math.PI / 2) / Math.sin(Math.min(half, Math.PI / 2))) : by; };
   const save = on => path?.push({ t, height: r - radius, angle, ground: angle - spin * t, up, round, air: Math.hypot(up, round - spin * r), dv, on });
   let best = null, closest = null;
   save(true);
@@ -275,8 +277,8 @@ function push(at, { accel, power, most, load, jets, heat, rough = 1 }, steer, ke
     if (orbit.high < Infinity) {
       // either it has an orbit clear of the air already, or it coasts up to the top of its path and only gets one there
       const stays = r >= safe && orbit.low >= safe, coasts = up > 0 && orbit.high >= safe, short = stays || coasts ? 0 : Math.max(0, safe - (up > 0 ? orbit.high : orbit.low)) / radius;
-      const [both, first] = tidy(orbit, up);
-      let total = dv + both;
+      const [, first, second] = tidy(orbit, up);
+      let total = dv + spread(first, dv) + spread(second, dv + first);
       if (!stays) {
         // the air on the way there, and holding the ship up during that burn while it is too slow for an orbit.  A long burn isn't worked out well this way, so it may not be long
         const [rho, depth] = density(air, r - radius), swift = Math.hypot(up, round - spin * r), long = first / power(dv)[0];
@@ -291,32 +293,53 @@ function push(at, { accel, power, most, load, jets, heat, rough = 1 }, steer, ke
   if (!best) return { total: (near + (closest?.total ?? 3 * near)) * (3 + deep + 10 * (closest?.short ?? 1)), badness: 1 };
   const badness = Math.max(0, deep), { orbit } = best, [, first, second] = tidy(orbit, best.up);
   ({ r, angle, up, round, t, dv, drag, peak, press } = best);
-  const out = { total: best.total * (1 + badness), badness, dv: best.total, drag, burn: t, last: first + second, peak, press, ...(jets && { alone: best.alone, gone: best.gone }) };
+  const burns = [spread(first, dv), spread(second, dv + first)];
+  const out = { total: best.total * (1 + badness), badness, dv: best.total, drag, burn: t, last: burns[0] + burns[1], peak, press, ...(jets && { alone: best.alone, gone: best.gone }) };
   if (!keep) return out;
   path.length = best.points;
   path.at(-1).on = false;
+  const on = ({ p, e }, f) => [p / (1 + e * Math.cos(f)), Math.sqrt(mu / p) * e * Math.sin(f), Math.sqrt(mu / p) * (1 + e * Math.cos(f))];
   /** Coasts along an ellipse from one true anomaly to another. */
-  const coast = ({ p, e }, from, to) => {
-    const mean = Math.sqrt(mu / (p / (1 - e * e)) ** 3), t0 = t, a0 = angle;
-    const since = f => { const E = 2 * Math.atan2(Math.sqrt(1 - e) * Math.sin(f / 2), Math.sqrt(1 + e) * Math.cos(f / 2)); return ((E < 0 ? E + 4 * Math.PI : E) - e * Math.sin(E)) / mean; };
+  const coast = (orbit, from, to) => {
+    const { p, e } = orbit, mean = Math.sqrt(mu / (p / (1 - e * e)) ** 3), t0 = t, a0 = angle;
+    const since = f => { const E = 2 * Math.atan2(Math.sqrt(1 - e) * Math.sin(f / 2), Math.sqrt(1 + e) * Math.cos(f / 2)), last = E - 2 * Math.PI * Math.round((E - f) / (2 * Math.PI)); return (last - e * Math.sin(E)) / mean; };
     for (let i = 1; i <= 120; i++) {
       const f = from + (to - from) * i / 120;
-      r = p / (1 + e * Math.cos(f)); angle = a0 + f - from; t = t0 + since(f) - since(from); up = Math.sqrt(mu / p) * e * Math.sin(f); round = Math.sqrt(mu * p) / r;
+      [r, up, round] = on(orbit, f); angle = a0 + f - from; t = t0 + since(f) - since(from);
       save(false);
     }
   };
-  const burn = (by, speed) => { path.at(-1).on = true; const long = by / power(dv)[0]; t += long; angle += long * round / r; dv += by; up = 0; round = speed; save(false); };
+  /** Burns from one ellipse to the next, around the place where they touch: the true anomaly `where` in one and `then` in the other, from `before` to `after` that */
+  const burn = (by, one, where, other, then, before, after) => {
+    const long = by / power(dv)[0], t0 = t, a0 = angle, dv0 = dv, n = Math.max(1, Math.ceil((before + after) / 0.03));
+    path.at(-1).on = true;
+    for (let i = 1; i <= n; i++) {
+      const s = i / n, by1 = s * (before + after) - before, a = on(one, where + by1), b = on(other, then + by1);
+      [r, up, round] = a.map((v, k) => v + s * (b[k] - v)); angle = a0 + by1 + before; t = t0 + s * long; dv = dv0 + s * by;
+      save(i < n);
+    }
+  };
   const from = Math.atan2(up * Math.sqrt(orbit.p / mu), orbit.p / r - 1);
   // what is too small to see is left out of the path
   if (first + second > 0.5) {
-    coast(orbit, from < 0 ? from + 2 * Math.PI : from, from < 0 ? 2 * Math.PI : Math.PI);
-    const speed = Math.sqrt(2 * mu * target / (r * (r + target)));
-    burn(first, speed);
-    if (Math.abs(r / target - 1) > 1e-5) {
-      const then = reach(mu, r, 0, speed), rising = r < target;
-      coast(then, rising ? 0 : Math.PI, rising ? Math.PI : 2 * Math.PI);
+    const end = from < 0 ? 0 : Math.PI, next = on(orbit, end)[0], circle = { p: target, e: 0 };
+    const arcs = burns.map((by, i) => by / power(i ? dv + burns[0] : dv)[0] * near / radius);
+    if (Math.abs(next / target - 1) > 1e-5) {
+      const then = reach(mu, next, 0, Math.sqrt(2 * mu * target / (next * (next + target)))), start = next < target ? 0 : Math.PI;
+      const before = Math.min(arcs[0] / 2, (end - from) / 2), after = arcs[0] - before;
+      coast(orbit, from, end - before);
+      burn(burns[0], orbit, end, then, start, before, after);
+      // a burn that goes past the other side waits for the next time around
+      let last = start + Math.PI;
+      while (last - start < after) last += 2 * Math.PI;
+      const early = Math.min(arcs[1] / 2, (last - start - after) / 2);
+      coast(then, start + after, last - early);
+      burn(burns[1], then, last, circle, 0, early, arcs[1] - early);
+    } else {
+      const by = burns[0] + burns[1], arc = arcs[0] + arcs[1], before = Math.min(arc / 2, (end - from) / 2);
+      coast(orbit, from, end - before);
+      burn(by, orbit, end, circle, 0, before, arc - before);
     }
-    burn(second, at.speed);
   }
   r = target; up = 0; round = at.speed; dv = best.total; save(false);
   return { ...out, time: t, path };
