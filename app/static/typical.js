@@ -12,8 +12,8 @@
 // Between orbits: 5%, for course corrections and a reserve.  A usual margin, not a measured one.
 const SHARE = { launch: 0.05, land: 0.2, fall: 0.04, trip: 0.05 }, HOVER = 30;
 
-/** The delta-v that a flight from launch or land in ascent.js typically takes, m/s */
-export const typicalFlight = (way, ground, f) => way === "launch" ? (1 + SHARE.launch) * f.dv
+/** The share goes by all the delta-v flown, with that from air-breathing engines, which `gone` has.  The delta-v that a flight from launch or land in ascent.js typically takes, m/s */
+export const typicalFlight = (way, ground, f) => way === "launch" ? f.dv + SHARE.launch * (f.gone ?? f.dv)
   : f.air ? (1 + SHARE.fall) * f.dv + HOVER * ground.mu / ground.radius ** 2 : (1 + SHARE.land) * f.dv;
 
 /** The same for the way between orbits, in any unit, and how much of a budget that leaves for the best case */

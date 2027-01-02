@@ -57,6 +57,8 @@ export const DRIVES = [
     source: "https://www.adastrarocket.com/technical-papers-archives/Ben-JPP-2014.pdf" },
   { id: "nerva", group: "proposed", name: "Updated NERVA, nuclear thermal", isp_s: 925, thrust_n: 333600, engine_t: 8.5, dry_t: 100,
     note: "Engine mass is without radiation shielding.", source: NTRS + "api/citations/19920001875/downloads/19920001875.pdf" },
+  { id: "sabre", group: "proposed", name: "SABRE as a rocket, hydrogen-oxygen", isp_s: 460, thrust_n: 2940000, engine_t: 14.3, engine_note: "from its designers' thrust of 14 times its weight", dry_t: 50,
+    note: "For the Skylon spaceplane. The same engine also breathes air, which you can add in the vehicle builder.", source: "https://en.wikipedia.org/wiki/SABRE_(rocket_engine)" },
   { id: "gas-core", group: "proposed", name: "Open-cycle gas core, nuclear thermal", isp_s: 5200, thrust_n: 222400, engine_t: 113.4, dry_t: 300,
     note: "Engine mass includes its radiator.", source: NTRS + "api/citations/19920001890/downloads/19920001890.pdf" },
   { id: "orion", group: "proposed", name: "Orion, nuclear pulse, 10 m", isp_s: 1850, thrust_n: 3500000, engine_t: 90.9, dry_t: 200,

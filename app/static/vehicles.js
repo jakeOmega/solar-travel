@@ -4,9 +4,10 @@ import { add, duration, getJSON, list, moonsOf, namesOf, num, offerPlaces } from
 import { DRIVES, GROUPS } from "./drives.js";
 import { EXAMPLES } from "./examples.js";
 import { fromFile, get, isExample, newId, offer, remove, same, save, saved, toFile } from "./garage.js";
+import { JETS, JET_GROUPS } from "./jets.js";
 import { groundOf } from "./surface-data.js";
 import { aboutTypical } from "./typical.js";
-import { LIMITS, OTHERS, fromAddress, inAddress, lift, mostPayload, own, problemIn, ride, sortie, visit } from "./vehicle.js";
+import { JET_ISP, LIMITS, OTHERS, fromAddress, inAddress, lift, mostPayload, own, problemIn, ride, sortie, visit } from "./vehicle.js";
 
 const $ = id => document.getElementById(id);
 const exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 }), typed = input => input.value.trim() ? +input.value.replace(/,/g, "") : NaN;
@@ -14,6 +15,9 @@ const time = s => duration(s / 86400), tons = t => t < 1 ? `${num(t * 1000)} kg`
 let catalog, names, grounds, v, turn = 0, timer;
 
 const FIELDS = [["isp_s", "Specific impulse, s"], ["thrust_n", "Thrust, N"], ["dry_t", "Empty mass, t"], ["propellant_t", "Propellant, t"]];
+const JET_FIELDS = [["isp_s", "Specific impulse in air, s"], ["thrust_n", "Thrust in air, N"], ["top", "Works up to, m/s"]];
+const JET_KINDS = [["oxygen", "Burns fuel with the air, so it needs Earth's oxygen"], ["ram", "Gives nothing standing still, like a ramjet"], ["turns", "One engine with the rocket, so only one runs at a time"]];
+const jetOf = s => JETS.find(j => j.id === s.jet?.drive);
 const driveOf = s => DRIVES.find(d => d.id === s.drive);
 const title = (s, i) => s.name || `Stage ${i + 1}`;
 const status = (text, error) => { $("status").textContent = text; $("status").classList.toggle("error", !!error); };
@@ -103,8 +107,66 @@ function card(s, i) {
     });
   }
   add(li, "p", null, "hint wide sum");
+  air(li, s);
   show();
   return li;
+}
+
+/** The part of a stage's form with its second kind of engine, which breathes air */
+function air(li, s) {
+  const box = add(li, "div", null, "wide air"), jets = add(add(box, "label", "Second engine, for flying in air ", "wide"), "select"), j = s.jet, known = jetOf(s);
+  jets.append(new Option("None", ""));
+  for (const [g, label] of Object.entries(JET_GROUPS)) {
+    const group = add(jets, "optgroup");
+    group.label = label;
+    for (const j of JETS) if (j.group === g) group.append(new Option(j.name, j.id));
+  }
+  jets.append(new Option("My own air-breathing engine", "own"));
+  jets.value = known ? known.id : j ? "own" : "";
+  const again = () => { const next = document.createElement("div"); air(next, s); const [fresh] = next.children; box.replaceWith(fresh); fresh.querySelector("select").focus(); };
+  jets.addEventListener("change", () => {
+    const d = JETS.find(j => j.id === jets.value);
+    if (d) s.jet = { drive: d.id, count: 1, thrust_n: d.thrust_n, isp_s: d.isp_s, top: d.top, ram: !!d.ram, oxygen: !!d.oxygen, turns: !!d.turns };
+    else if (jets.value) s.jet = { thrust_n: 1e6, isp_s: 0, top: 2000, ram: false, oxygen: false, turns: false, ...s.jet, drive: "", count: 1 };
+    else delete s.jet;
+    again();
+    changed();
+  });
+  if (!j) return;
+  const inputs = {}, own = () => { if (j.drive) { j.drive = ""; j.count = 1; jets.value = "own"; note.hidden = count.closest("label").hidden = true; } };
+  const field = (label, value) => { const input = add(add(box, "label", label + " "), "input"); input.autocomplete = "off"; input.value = value; return input; };
+  const count = field("Number of engines", j.count);
+  count.inputMode = "numeric";
+  count.closest("label").hidden = !known;
+  count.addEventListener("input", () => {
+    const n = typed(count), bad = !(Number.isInteger(n) && n >= 1 && n <= LIMITS.count[1]);
+    count.setAttribute("aria-invalid", bad);
+    if (bad) return;
+    j.count = n; j.thrust_n = jetOf(s).thrust_n * n;
+    inputs.thrust_n.value = exact(j.thrust_n);
+    inputs.thrust_n.setAttribute("aria-invalid", false);
+    changed(400);
+  });
+  for (const [key, label] of JET_FIELDS) {
+    const input = inputs[key] = field(label, Number.isFinite(j[key]) ? exact(j[key]) : "");
+    input.inputMode = "decimal";
+    input.addEventListener("input", () => {
+      j[key] = typed(input);
+      const [lo, hi] = key === "isp_s" ? JET_ISP : LIMITS[key];
+      input.setAttribute("aria-invalid", !(j[key] >= lo && j[key] <= hi || key === "isp_s" && j[key] === 0));
+      own();
+      changed(500);
+    });
+  }
+  for (const [key, label] of JET_KINDS) {
+    const l = add(box, "label", null, "check wide"), input = add(l, "input");
+    input.type = "checkbox"; input.checked = j[key];
+    add(l, "span", label);
+    input.addEventListener("change", () => { j[key] = input.checked; own(); changed(); });
+  }
+  add(box, "p", "A specific impulse of 0 means that it uses no propellant. Thrust is that on the ground on Earth. The engine stays on board, so add its mass to the empty mass.", "hint wide");
+  const note = add(box, "p", known ? `${known.note}${known.engine_t ? ` One weighs ${tons(known.engine_t)}.` : ""}` : "", "hint wide");
+  note.hidden = !known;
 }
 
 /** How the vehicle stands next to what is saved */
@@ -171,14 +233,15 @@ function sums() {
   stack.stages.forEach((s, i) => {
     const tr = add(rows, "tr");
     for (const text of [title(s, i), num(s.dv / 1e3), `${num(s.accel / G0, 2)} to ${num(s.end / G0, 2)}`, time(s.burn).replace(/ minutes?/, " min").replace(/ seconds?/, " s")]) add(tr, "td", text);
-    const sum = [...$("stages").children].reverse()[i].querySelector(".sum"), d = driveOf(s), engines = d?.engine_t * s.count;
+    const sum = [...$("stages").children].reverse()[i].querySelector(".sum"), d = driveOf(s), parts = [[d?.engine_t, s.count], [jetOf(s)?.engine_t, s.jet?.count]].filter(([t]) => t), engines = parts.reduce((t, [one, n]) => t + one * n, 0), several = parts.reduce((t, [, n]) => t + n, 0) > 1;
     sum.replaceChildren(`${num(s.dv / 1e3)} km/s, pushing ${tons(s.full - s.dry_t - s.propellant_t)} above it.`);
-    if (engines > s.dry_t) add(sum, "span", `The engine${s.count > 1 ? "s" : ""} alone weigh${s.count > 1 ? "" : "s"} ${tons(engines)}, more than this empty mass.`, "warn");
+    if (engines > s.dry_t) add(sum, "span", `The engine${several ? "s" : ""} alone weigh${several ? "" : "s"} ${tons(engines)}, more than this empty mass.`, "warn");
   });
   const say = (text, warn) => add($("notes"), "p", text, warn ? "warn" : ""), example = EXAMPLES.find(e => e.id === v.id);
   if (example) say(example.note);
   if (v.lander) say(`${v.lander.name} is part of the payload, so its own engines and propellant aren't in the delta-v above.`);
   if (v.stages.length > 1) say("Each stage burns until it is empty and is then dropped. The top one stays with the payload.");
+  if (v.stages.some(s => s.jet)) say("Delta-v, acceleration and burn times here are the rockets' alone. What air-breathing engines add shows under Getting to orbit. They aren't used for landing.");
   say("Specific impulse and thrust are for vacuum. In thick air a real first stage does a little worse.");
   if (v.returns && v.stages.length > 1) say("Only the top stage comes back to land. The stages below it are dropped for good.");
 }
@@ -240,12 +303,17 @@ async function tryOut(trip) {
   }
   if (trip1.dv) {
     const both = compare(box), line = (label, show) => both(label, show(trip1), show(typical));
-    line("Delta-v to orbit, km/s", c => num(c.dv));
+    const { gone, alone } = trip1.flight, breathed = gone > 1e3 * trip1.dv + 1 ? gone / 1e3 - trip1.dv : 0;
+    line(breathed ? "Propellant to orbit, as rocket delta-v, km/s" : "Delta-v to orbit, km/s", c => num(c.dv));
     line(on ? "The launcher has" : "It has", c => num(c.have));
     line("Left in orbit", c => c.have < c.dv ? "none" : num(c.have - c.dv));
     if (trip1.landing) line("Kept to land again, t", c => num(c.reserve));
     const dl = add(box, "dl");
     add(dl, "dt", "Time to orbit"); add(dl, "dd", duration(trip1.days));
+    if (breathed) {
+      add(dl, "dt", "Saved by breathing air"); add(dl, "dd", `${num(breathed)} km/s`);
+      add(dl, "dt", "Rocket starts"); add(dl, "dd", alone?.t > 1 ? `${num(alone.height / 1e3)} km up, at ${num(alone.speed, 2)} m/s` : "on the ground");
+    }
     add(box, "p", aboutTypical({ up: true, down: trip1.landing && (ground.air ? "air" : "ground") }), "hint");
   }
   await new Promise(done => setTimeout(done));
@@ -290,11 +358,11 @@ function draw() {
   // three times as tall as wide, where nothing above is wider
   const TALL = 2.2, sizes = parts.map(({ s }) => Math.cbrt(s.dry_t + s.propellant_t)), cargo = Math.cbrt(rest) * 0.9, gap = 0.35;
   const room = H - 50, biggest = Math.max(...sizes), tall = sizes.reduce((t, w) => t + w * (TALL + gap), 0) + cargo * 1.4;
-  const k = Math.min(room / tall, 0.42 * W / biggest), x = 0.06 * W + k * biggest / 2;
+  const side = parts.some(({ s }) => s.jet) ? 0.22 : 0, k = Math.min(room / tall, 0.42 * W / (biggest * (1 + 2 * side))), x = 0.06 * W + k * biggest * (0.5 + side);
   let y = (H + k * tall) / 2;
   make("line", { class: "ground", x1: 8, x2: W - 8, y1: y + 1, y2: y + 1 });
   const label = (name, text, y) => {
-    const at = x + k * biggest / 2 + 14, fits = Math.max(6, Math.floor((W - at - 6) / 7));
+    const at = x + k * biggest * (0.5 + side) + 14, fits = Math.max(6, Math.floor((W - at - 6) / 7));
     make("text", { x: at, y: y - 2 }, name.length > fits ? name.slice(0, fits - 1) + "…" : name);
     make("text", { x: at, y: y + 14, class: "soft" }, text);
   };
@@ -304,6 +372,8 @@ function draw() {
     const w = Math.max(6, k * sizes[i]), h = k * sizes[i] * TALL, bell = k * sizes[i] * gap, g = make("g", { class: below ? "below" : lander ? "lander" : "" });
     const bells = Math.min(5, s.count), each = w / Math.max(2.2, bells);
     for (let j = 0; j < bells; j++) { const c = x + (j - (bells - 1) / 2) * each, a = each * 0.2, b = each * 0.42; make("path", { class: "bell", d: `M${c - a} ${y - bell}L${c + a} ${y - bell}L${c + b} ${y}L${c - b} ${y}Z` }, null, g); }
+    // air-breathing engines hang at its sides
+    if (s.jet) for (const side of [-1, 1]) make("rect", { class: "jet", x: x + side * (w / 2 + w * 0.11) - w * 0.1, y: y - bell - h * 0.34, width: w * 0.2, height: h * 0.34 + bell * 0.6, rx: w * 0.05 }, null, g);
     y -= bell + h;
     const full = h * s.propellant_t / (s.propellant_t + s.dry_t);
     make("rect", { class: "shell", x: x - w / 2, y, width: w, height: h, rx: Math.min(4, w / 8) }, null, g);

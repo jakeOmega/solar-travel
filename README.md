@@ -1,7 +1,7 @@
 # solar-travel
 
 Plans trips between bodies in the Solar System, from a date and a ship: either a delta-v budget and
-an acceleration limit, or an engine (your own or one of 37 real, proposed and fictional drives) and its
+an acceleration limit, or an engine (your own or one of 38 real, proposed and fictional drives) and its
 propellant. It covers the planets, nine dwarf planets and likely candidates, four asteroids, the Sun's
 gravity lens focus at 550 AU, and six nearby stars.
 
@@ -226,10 +226,15 @@ the Rattle backend or the web version.
 - **Landers:** a ship can carry another vehicle that lands while it stays in orbit. Pick it under **Lands with**. With full tanks it has to fit in the ship's
   max payload. **Landing and coming back** shows what the way down takes from any body's orbit, and whether the rest gets it back up. The stage that did the
   landing stays on the ground if those above it can fly home alone. The Apollo lunar module, an example, lands and returns the way it did.
+- **Air-breathing engines:** a stage can have a second kind of engine next to its rocket, which pushes with the air around it and then rides along to orbit.
+  Nuclear ones use no propellant and work in any air; jets that burn fuel need Earth's. The ship climbs on them, and the rocket starts when they get too weak
+  (`breath` and `push` in `app/static/ascent.js`). Their thrust goes with the density of the air, grows at first with speed and ends at the speed that heats the air as much as the engine could.
+  As a check, a ship with the masses and engines of the Skylon spaceplane lifts 10 t to 300 km here in the best case, where its designers said 15 t. Skylon would have flown on wings, and ships here climb
+  without lift. Ships with such engines may take four times the heat from the air that others do, as they are built to fly fast in it. With the same limit they lift a quarter or so less. The engines aren't used for landing.
 - **In the planner**, describe the ship by **Vehicle with stages**. Tick **Take off from Earth's surface** to start on the launcher, and **Land on** to use the lander. The trip log says where each
   stage is dropped. `surface.html` shows the flight itself.
-- **How close it is:** to a 200 km orbit, a Falcon 9 with nothing recovered lifts 28.3 t in the best case and typically 24.2 t, where SpaceX says 22.8. An Atlas V 401
-  without its fairing typically lifts 12.7 t, where its maker says 9.8. An upper stage weaker than gravity still gets to orbit if the first stage throws it high enough. Taking off and landing are worked out
+- **How close it is:** to a 200 km orbit, a Falcon 9 with nothing recovered lifts 28.6 t in the best case and typically 24.4 t, where SpaceX says 22.8. An Atlas V 401
+  without its fairing typically lifts 12.8 t, where its maker says 9.8. An upper stage weaker than gravity still gets to orbit if the first stage throws it high enough. Taking off and landing are worked out
   stage by stage (`app/static/vehicle.js`). Between orbits the solver flies one engine with the same total delta-v, first push and burn time as the stages,
   which makes little difference unless burns fill much of the trip and the stages are very unlike each other.
 - Left out: boosters that burn beside another stage, lower stages that fly back, and thrust lost to air.
