@@ -1,7 +1,7 @@
 # solar-travel
 
 Plans trips between bodies in the Solar System, from a date and a ship: either a delta-v budget and
-an acceleration limit, or an engine (your own or one of 29 real, proposed and fictional drives) and its
+an acceleration limit, or an engine (your own or one of 37 real, proposed and fictional drives) and its
 propellant. It covers the planets, nine dwarf planets and likely candidates, four asteroids, the Sun's
 gravity lens focus at 550 AU, and six nearby stars.
 
@@ -203,7 +203,7 @@ vehicles also show a typical case. The map by minimum delta-v has a box that swi
 
 | Part | Margin | Where it comes from |
 |---|---|---|
-| Taking off | 4% | Falcon 9, Zenit 2 and Antares 230 have 3.4, 5.0 and 3.2% more than the best case with their published payloads. Apollo's planners counted on 3.6% more at the Moon. |
+| Taking off | 5% | Falcon 9, Zenit 2 and Antares 230 have 6.2, 6.4 and 3.2% more than the best case with their published payloads. Apollo's planners counted on 3.6% more at the Moon. Atlas V 401 and Delta IV Medium have 13 and 17%, for reasons that weren't found. |
 | Landing on the engine all the way | 20% | Apollo's plan took 21% more than the best case ([NASA TN D-6846](https://ntrs.nasa.gov/citations/19720018205)) |
 | Landing through air | 4%, and 30 s of hovering | Apollo's allowances for picking a spot and hovering. Not checked against a real landing. |
 | Between orbits | 5% | A usual margin for course corrections and a reserve, not a measured one |
@@ -223,10 +223,13 @@ the Rattle backend or the web version.
 - **Launchers:** any vehicle can take another one to orbit. Pick it under **Gets to orbit**. The other one, with full tanks, has to weigh no more than
   the launcher's max payload, and starts its trip with all its propellant. The launcher can keep enough propellant to land again, which costs it payload.
   Only its last stage lands.
-- **In the planner**, describe the ship by **Vehicle with stages**. Tick **Take off from Earth's surface** to start on the launcher. The trip log says where each
+- **Landers:** a ship can carry another vehicle that lands while it stays in orbit. Pick it under **Lands with**. With full tanks it has to fit in the ship's
+  max payload. **Landing and coming back** shows what the way down takes from any body's orbit, and whether the rest gets it back up. The stage that did the
+  landing stays on the ground if those above it can fly home alone. The Apollo lunar module, an example, lands and returns the way it did.
+- **In the planner**, describe the ship by **Vehicle with stages**. Tick **Take off from Earth's surface** to start on the launcher, and **Land on** to use the lander. The trip log says where each
   stage is dropped. `surface.html` shows the flight itself.
-- **How close it is:** a Falcon 9 with nothing recovered lifts 25.7 t to a 200 km orbit in the best case and typically 22.9 t, where SpaceX says 22.8.
-  Upper stages that start below about 0.7 g come out worse than real ones, which climb higher first: Atlas V 401, Delta IV Medium and Saturn IB do. Taking off and landing are worked out
+- **How close it is:** to a 200 km orbit, a Falcon 9 with nothing recovered lifts 28.3 t in the best case and typically 24.2 t, where SpaceX says 22.8. An Atlas V 401
+  without its fairing typically lifts 12.7 t, where its maker says 9.8. An upper stage weaker than gravity still gets to orbit if the first stage throws it high enough. Taking off and landing are worked out
   stage by stage (`app/static/vehicle.js`). Between orbits the solver flies one engine with the same total delta-v, first push and burn time as the stages,
   which makes little difference unless burns fill much of the trip and the stages are very unlike each other.
 - Left out: boosters that burn beside another stage, lower stages that fly back, and thrust lost to air.

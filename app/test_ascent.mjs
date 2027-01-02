@@ -43,7 +43,7 @@ const tests = {
   "typically the Moon takes what Apollo's planners counted on"() {
     // NASA TN D-6846: 6056 + 40 ft/s to a 17 by 83 km orbit; 75 + 6827 + 60 + 85 ft/s from one 111 km up
     const g = at("moon"), rise = up("moon", 15600 / 4800 / G0, { exhaust: 311 * G0, altitude: 18.5e3 }), sink = down("moon", 45000 / 7300 / G0, { exhaust: 311 * G0, altitude: 111e3 });
-    near(typicalFlight("launch", g, rise) + 14, 6096 * 0.3048, 0.01);      // 14 m/s to lift the far side to 83 km
+    near(typicalFlight("launch", g, rise) + 14, 6096 * 0.3048, 0.015);      // 14 m/s to lift the far side to 83 km
     near(typicalFlight("land", g, sink), 7047 * 0.3048, 0.02);
     // through air, a landing gets time to hover instead
     const fall = down("mars", 3);

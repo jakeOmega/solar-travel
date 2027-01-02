@@ -2,14 +2,15 @@
 //
 // The best case steers perfectly, meets no surprises and ends with empty tanks.  A typical one adds these shares of the delta-v.
 //
-// Taking off: 4%.  Falcon 9, Zenit 2 and Antares 230 have 3.4, 5.0 and 3.2% more delta-v with their published payloads than ascent.js
-//   finds they need to the same orbits.  Apollo's planners counted on 1858 m/s for the Moon, 3.6% more than its 1793.
+// Taking off: 5%.  Falcon 9, Zenit 2 and Antares 230 have 6.2, 6.4 and 3.2% more delta-v with their published payloads than ascent.js finds they
+//   need to the same orbits.  Apollo's planners counted on 1858 m/s for the Moon, 3.6% more than its 1793.
+//   Atlas V 401 and Delta IV Medium have 13 and 17%, for reasons that weren't found.  Their upper stages start at about 0.3 g.
 // Landing with the engine all the way: 20%.  Apollo's plan came to 2148 m/s from a 100 km orbit, 21% more than ascent.js finds, most of it for a
 //   path that let the crew see the ground and pick a spot (NASA TN D-6846).
 // Landing through air: 4% on both burns, and 30 s of hovering.  Apollo's allowances for picking a spot and hovering make 27 s of the Moon's
 //   pull.  This is the least certain one, with no real landing to check it against.
 // Between orbits: 5%, for course corrections and a reserve.  A usual margin, not a measured one.
-const SHARE = { launch: 0.04, land: 0.2, fall: 0.04, trip: 0.05 }, HOVER = 30;
+const SHARE = { launch: 0.05, land: 0.2, fall: 0.04, trip: 0.05 }, HOVER = 30;
 
 /** The delta-v that a flight from launch or land in ascent.js typically takes, m/s */
 export const typicalFlight = (way, ground, f) => way === "launch" ? (1 + SHARE.launch) * f.dv

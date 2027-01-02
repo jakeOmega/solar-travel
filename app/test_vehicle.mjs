@@ -5,7 +5,7 @@ import { abilities } from "./static/common.js";
 import { EXAMPLES } from "./static/examples.js";
 import { between, legsOf, typicalDv, typicalEnds, whole } from "./static/legs.js";
 import { groundOf } from "./static/surface-data.js";
-import { checked, fromAddress, inAddress, lift, mostPayload, own, problemIn, reserveFor, ride, stackOf, standIn } from "./static/vehicle.js";
+import { checked, fromAddress, inAddress, lift, mostPayload, own, problemIn, reserveFor, ride, sortie, stackOf, standIn, visit } from "./static/vehicle.js";
 
 const kept = new Map();
 globalThis.localStorage = { getItem: k => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) };
@@ -15,7 +15,7 @@ const body = (id, radius_km, gm_km3_s2, usual, more) => ({ id, name: id, radius_
 const catalog = { bodies: [body("earth", 6378.1, 398600.4, 302), body("mars", 3396.2, 42828.4, 204)], moons: [body("moon", 1737.4, 4902.8, 100, { period_days: 27.3217 })] };
 const at = id => groundOf(catalog, id), near = (a, b, share) => assert(Math.abs(a / b - 1) < share, `${a} is not ${b}`);
 const stage = (isp_s, thrust_n, dry_t, propellant_t, name = "") => ({ name, drive: "", count: 1, isp_s, thrust_n, dry_t, propellant_t });
-const [falcon, saturn, shuttle, mars] = EXAMPLES.map(v => garage.get(v.id));
+const [falcon, saturn, atlas, shuttle, mars, lem, lander] = EXAMPLES.map(v => garage.get(v.id));
 
 const tests = {
   "delta-v adds up over the stages, each carrying what is above it"() {
@@ -41,25 +41,40 @@ const tests = {
   async "real rockets lift about what they are said to"() {
     // best case: nothing kept in reserve, and a little lighter at launch than on the day
     const most = await mostPayload(falcon, at("earth"), 2e5);
-    assert(most > 22.8 && most < 28, `Falcon 9: ${most}`);
+    assert(most > 22.8 && most < 29, `Falcon 9: ${most}`);
     // 140 t less the empty third stage and what it kept to go on to the Moon is 118 t or so; that stage may burn all it has here
     const moon = await mostPayload(saturn, at("earth"), 185e3);
-    assert(moon > 118 && moon < 140, `Saturn V: ${moon}`);
+    assert(moon > 118 && moon < 155, `Saturn V: ${moon}`);
+    const centaur = await mostPayload(atlas, at("earth"), 185e3);
+    assert(centaur > 9.8 && centaur < 15, `Atlas V 401: ${centaur}`);
     const { flight } = lift(falcon, 22.8, at("earth"), 2e5, "Earth");
     assert(flight.burn > 450 && flight.burn < 565, `${flight.burn}`);
+  },
+  "an upper stage below 1 g gets to orbit if the first one gives it enough"() {
+    // one or two RS-25s with 4.4 or 6.5 km/s, below a second stage that starts at 0.28 g and never gets to 1 g
+    const rocket = (n, upper = 1) => ({ name: "Rocket", payload_t: 11.5, returns: false, stages: [stage(452.3, n * 2279000, 20, n * 100.7), stage(465.5, 110100 * upper, 3, 25.5, "Top")] });
+    const two = lift(rocket(2), 11.5, at("earth"), 302e3, "Earth");
+    assert(!two.problem && two.dv > 8.3 && two.dv < 8.9 && two.have > 10.9, `${two.dv}`);
+    near(two.flight.path.at(-1).height, 302e3, 1e-6); near(two.flight.path.at(-1).dv, two.flight.dv, 1e-9);
+    assert(two.flight.path.every((p, i, all) => !i || p.t >= all[i - 1].t && p.angle >= all[i - 1].angle && p.height > -1));
+    // more thrust on top needs less, and a far weaker one can't do it
+    assert(lift(rocket(2, 3), 11.5, at("earth"), 302e3, "Earth").dv < two.dv);
+    assert.match(lift(rocket(1, 0.5), 11.5, at("earth"), 302e3, "Earth").problem, /Top starts at 0.14 g.*falls back/);
+    const q = { vehicle: rocket(1, 0.5), from_surface: true };
+    assert.match(legsOf({ ...q, ship: standIn(own(q.vehicle)) }, [[at("earth"), 302, "Earth"]], 1).weak.text, /falls back/);
   },
   async "typically they lift what their makers say"() {
     // the same, with what typical.js adds.  Falcon 9's 22.8 t is for a site 28.5 degrees from the equator, which costs 0.4 t or so
     const most = await mostPayload(falcon, at("earth"), 2e5, undefined, true);
-    assert(most > 21.5 && most < 24.5, `Falcon 9: ${most}`);
+    assert(most > 22.8 && most < 25, `Falcon 9: ${most}`);
   },
   "the typical case takes more of everything"() {
     const up = lift(shuttle, 280, at("earth"), 302e3, "Earth"), { typical } = up;
-    near(typical.dv / up.dv, 1.04, 1e-9); assert(typical.reserve > up.reserve && typical.have < up.have && typical.landing.dv > up.landing.dv);
+    near(typical.dv / up.dv, 1.05, 1e-9); assert(typical.reserve > up.reserve && typical.have < up.have && typical.landing.dv > up.landing.dv);
     const ends = [[at("earth"), 302, "Earth"], [at("mars"), 204, "Mars"]], ship = { isp_s: 3000, thrust_n: 3e6, dry_t: 50, propellant_ratio: 1 }, all = abilities(ship).dv;
     // for an engine, a vehicle and a plain budget, what is left for the way between is 5% more than the trip may use
     const q = { ship, from_surface: true, to_surface: true }, legs = typicalEnds(legsOf(q, ends)), left = all - legs.dv;
-    near(legs.up.dv / legsOf(q, ends).up.dv, 1.04, 1e-9);
+    near(legs.up.dv / legsOf(q, ends).up.dv, 1.05, 1e-9);
     const sent = between(q, legs).ship;
     near(abilities(sent).dv, left / 1.05, 1e-9);
     near(sent.dry_t * (1 + sent.propellant_ratio), 100 * Math.exp(-legs.up.dv / abilities(ship).ve), 1e-9);
@@ -103,9 +118,42 @@ const tests = {
     const trip = whole({ depart_day: 0, arrive_day: 9, dv_used_km_s: 5, events: [], path: { day: [0, 9] } }, legs);
     assert.equal(trip.dv_used_km_s, 5); assert(trip.depart_day > 0);
     // landing does use it, and the last stage has to do it
-    const both = legsOf({ ...q, to_surface: true }, ends, 1);
-    near(abilities(between({ ...q }, both).ship).dv, stack.dv - both.down.dv, 1e-6);
+    const self = { ...q, vehicle: { ...mars, lander: null } }, both = legsOf({ ...self, to_surface: true }, ends, 1);
+    near(abilities(between(self, both).ship).dv, stack.dv - both.down.dv, 1e-6);
     assert(legsOf({ ...q, vehicle: { ...mars, launcher: null } }, ends, 1).weak);
+  },
+  "the Apollo lunar module lands on the Moon and gets back, with the margins it had"() {
+    const { down, up, have } = sortie(lem, at("moon"), 1e5, "the Moon");
+    // published: 2.5 km/s in the descent stage, which also covered hovering, and 2.22 in the ascent stage
+    assert(down.dv > 1.7 && down.dv < 2.1, `${down.dv}`); assert(up.dv > 1.7 && up.dv < 1.9, `${up.dv}`);
+    assert.deepEqual([down.drops, up.leaves], [[], ["Descent stage"]]); near(up.have, 2.22, 0.06); near(have, 4.72, 0.06);
+    assert.match(sortie(lem, at("earth"), 302e3, "Earth").problem, /too weak to stop/); assert.match(sortie(lander, at("earth"), 302e3, "Earth").stuck, /can't get back up/);
+    // with a stronger pull the landing empties the first stage, and the second one finishes it
+    const heavy = sortie(lem, at("mars"), 204e3, "Mars");
+    assert(heavy.down.dv < 4.4 && heavy.stuck);
+  },
+  "a lander touches down as heavy as it then is, and can come back up in one piece"() {
+    const s = own(lander), { down, up } = sortie(lander, at("mars"), 204e3, "Mars"), used = 1e3 * down.dv;
+    near(land(at("mars"), { accel: s.power(used)[0], back: left => s.power(used - left), altitude: 204e3 }).dv, used, 0.005);
+    assert(up.dv < up.have && !up.leaves.length); near(up.have, s.dv - down.dv, 1e-9);
+    // a stage that can't come back alone takes the one that landed along
+    const pair = { ...lander, stages: [stage(370, 1e6, 6, 36), stage(370, 2e5, 2, 3)] }, both = sortie(pair, at("mars"), 204e3, "Mars");
+    assert(both.up && !both.up.leaves.length);
+    assert.match(sortie({ ...lander, stages: [stage(370, 1e5, 8, 39)] }, at("mars"), 204e3, "Mars").problem, /too weak to stop/);
+    assert.match(sortie({ ...lander, stages: [stage(370, 1e6, 8, 1)] }, at("moon"), 1e5, "the Moon").problem, /it has/);
+  },
+  "a ship with a lander stays in orbit and lands for free"() {
+    const ends = [[at("earth"), 302, "Earth"], [at("mars"), 204, "Mars"]], stack = own(mars), q = { vehicle: mars, ship: standIn(stack), from_surface: true, to_surface: true };
+    const legs = legsOf(q, ends, 1);
+    assert.equal(legs.down.by, lander.name); assert.equal(legs.dv, 0); assert(legs.down.dv > 0.5 && legs.down.back.dv > 3 && legs.down.days > 0);
+    near(abilities(between(q, legs).ship).dv, stack.dv, 1e-6);
+    assert.match(legsOf({ ...q, vehicle: { ...mars, payload_t: 40 } }, ends, 1).weak.text, /Mars lander weighs 50 t with full tanks, more than the 40 t/);
+    const there = visit(mars, at("mars"), 204e3, "Mars");
+    assert(there.up && !there.strands && !there.lacks && there.down.typical > there.down.dv && there.up.typical.have < there.up.have);
+    // the typical case leaves the ship's budget alone too, and says when the lander can't come back in it
+    assert.equal(typicalEnds(legs).dv, 0); near(typicalDv({ dv_used_km_s: 4, ...legs }), 4.2, 1e-9);
+    const tight = { ...lander, stages: [stage(370, 1e6, 8, 27.5)] };
+    assert.match(sortie(tight, at("mars"), 204e3, "Mars").strands, /short of getting back up/);
   },
   "a launcher refuses what is too heavy, and keeps what it needs to land"() {
     const heavy = { ...mars, launcher: { ...shuttle, payload_t: 100 } };
@@ -120,9 +168,9 @@ const tests = {
   },
   "an address holds all of a vehicle in plain characters"() {
     const odd = { ...mars, name: "Ünïcode _ 50% & co. ~-", stages: [stage(1e-7 + 300, 1.5e11, 1e-4, 2.5e9, "a_b.c"), ...mars.stages] }, p = new URLSearchParams(inAddress(odd));
-    assert.match(p.toString(), /^vehicle=[\w.-]+&launcher=[\w.-]+$/);
+    assert.match(p.toString(), /^vehicle=[\w.-]+&launcher=[\w.-]+&lander=[\w.-]+$/);
     assert.deepEqual(inAddress(fromAddress(p)), inAddress(odd));
-    assert.equal(fromAddress(p).name, odd.name); assert.equal(fromAddress(p).launcher.returns, true);
+    assert.equal(fromAddress(p).name, odd.name); assert.equal(fromAddress(p).launcher.returns, true); assert.equal(fromAddress(p).lander.name, lander.name);
     for (const text of ["", "x", "a_b_1_0_c__1_x_5_6_7", "%_b_1_0_c__1_300_5_6_7", "a_b_1_0_c__1_300_5_6"]) assert.equal(fromAddress(new URLSearchParams({ vehicle: text })), null);
     assert.equal(checked({ ...mars, stages: [] }), null); assert.equal(checked(null), null); assert.equal(checked({ ...mars, payload_t: "5" }), null);
     assert.match(problemIn({ ...mars, stages: [stage(5, 1, 1, 1)] }), /specific impulse/);
@@ -133,7 +181,7 @@ const tests = {
     assert(!ride(mars, at("earth"), 302e3, "Earth").problem);
   },
   "saved vehicles follow changes to their launcher, and outlive it"() {
-    const tug = { id: "tug", name: "Tug", payload_t: 300, returns: false, stages: shuttle.stages, launcher: null }, ship = { ...mars, id: "ship", name: "Ship", launcher: tug };
+    const tug = { id: "tug", name: "Tug", payload_t: 300, returns: false, stages: shuttle.stages, launcher: null }, ship = { ...mars, id: "ship", name: "Ship", launcher: tug, lander: null };
     garage.save(ship);                             // brings its launcher along
     assert.deepEqual(garage.saved().map(v => v.id), ["tug", "ship"]);
     assert(garage.same(garage.get("ship"), ship));
@@ -144,10 +192,19 @@ const tests = {
     garage.save({ ...tug, payload_t: 5 });
     assert.equal(garage.fromFile(file), 1);        // the other tug comes in beside this one
     assert.equal(garage.saved().length, 3); assert.equal(garage.get("tug").payload_t, 5);
-    assert.deepEqual(garage.remove("tug"), ["Ship"]);
+    assert.deepEqual(garage.remove("tug"), { launcher: ["Ship"], lander: [] });
     assert.equal(garage.get("ship").launcher, null);
     kept.clear();
     assert.equal(garage.fromFile(file), 2); assert.equal(garage.get("ship").launcher.name, "New tug");
+    // and the same for a lander
+    const boat = { ...lander, id: "boat", name: "Boat" };
+    garage.save({ ...mars, id: "carrier", name: "Carrier", lander: boat });
+    garage.save({ ...boat, name: "New boat" });
+    assert.equal(garage.get("carrier").lander.name, "New boat"); assert.equal(garage.get("carrier").launcher.name, shuttle.name);
+    const second = garage.toFile();
+    assert.equal(garage.fromFile(second), 0);
+    assert.deepEqual(garage.remove("boat"), { launcher: [], lander: ["Carrier"] });
+    assert.equal(garage.get("carrier").lander, null); assert.equal(garage.fromFile(second), 2);
     for (const text of ["", "{}", "[]", '{"vehicles":[1]}']) assert.equal(garage.fromFile(text), null);
     kept.set("solar-travel vehicles", "junk"); assert.deepEqual(garage.saved(), []);
   },

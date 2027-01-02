@@ -1,10 +1,11 @@
 // Ships made of stages.
 //
-// A vehicle is { id, name, payload_t, returns, stages, launcher }.
+// A vehicle is { id, name, payload_t, returns, stages, launcher, lander }.
 //   payload_t: the most it carries, which is also what it carries when nothing else is said.
 //   stages: the one that burns first comes first.  Each is { name, drive, count, isp_s, thrust_n, dry_t, propellant_t }, with dry_t
 //     everything that is left of it when it is empty, its engines included.  An empty stage is dropped, except for the last one.
 //   launcher: another vehicle that takes this one to orbit as its payload, or nothing.
+//   lander: another vehicle that this one carries as payload.  It lands and comes back up while this one stays in orbit.  Or nothing.
 //   returns: as a launcher, whether its last stage keeps enough propellant to land where it came from.
 //
 // Delta-v is counted as in the solver, where that of several stages adds up at any speed.
@@ -83,6 +84,13 @@ export function reserveFor(vehicle, ground, altitude, latitude) {
   return kept && fits(vehicle, kept) ? kept : null;
 }
 
+/** Why a vehicle that does lift off finds no way to orbit: a later stage that falls back before it is fast enough */
+function tooSlow(vehicle, stack, ground, place) {
+  const later = stack.stages.slice(1).filter(s => s.dv > 0), slow = later.reduce((a, b) => b.accel < a.accel ? b : a, later[0] ?? stack.stages[0]), i = stack.stages.indexOf(slow);
+  return `${vehicle.name} can't get to orbit from ${place}. ${i ? `${slow.name || `Stage ${i + 1}`} starts at ${say(slow.accel / G0, 2)} g, which could do from a faster start, but here it falls back before it is fast enough to stay up. More delta-v in the stages below it would help, or more thrust or less mass in this one.`
+    : `It climbs too slowly at ${say(slow.accel / G0, 2)} g to get fast enough to stay up.`}`;
+}
+
 /**
  * A flight of a launcher to a circular orbit, with something as payload.  Delta-v in km/s:
  *   dv: what the flight takes.  have: what the launcher has for it.  reserve: propellant it keeps, t, to land with landing.dv
@@ -106,7 +114,7 @@ export function lift(vehicle, cargo, ground, altitude, place, more = {}) {
   if (!flight) {
     const weak = stack.accel < 1.02 * pull(ground) * G0;
     return { ...out, problem: weak ? `${vehicle.name} is too weak to take off from ${place}: it starts at ${say(stack.accel / G0, 2)} g, and ${place} pulls with ${say(pull(ground), 2)} g.`
-      : `${vehicle.name} can't get to orbit from ${place}: its later stages are too weak to stay up.` };
+      : tooSlow(vehicle, stack, ground, place) };
   }
   Object.assign(out, { flight, dv: flight.dv / 1e3, days: flight.time / 86400 });
   if (out.dv > out.have) out.problem = `${vehicle.name} runs out of propellant before it gets to orbit. That takes ${say(out.dv)} km/s, and it has ${say(out.have)} km/s${out.reserve ? " besides what it keeps to land" : ""}.`;
@@ -123,6 +131,72 @@ export function ride(vehicle, ground, altitude, place) {
   const { launcher } = vehicle, { mass } = own(vehicle);
   if (mass > launcher.payload_t * 1.000001) return { problem: `${vehicle.name} weighs ${say(mass)} t with full tanks, more than the ${say(launcher.payload_t)} t that ${launcher.name} can carry.` };
   return lift(launcher, mass, ground, altitude, place);
+}
+
+const ORBIT = ground => Math.sqrt(ground.mu / ground.radius);
+/**
+ * A landing from a circular orbit that starts with full tanks, so that the ship touches down with whatever it has left.  Gives what land does, and
+ * may take more than the ship has.  setup: see land
+ */
+export function touchDown(stack, ground, setup) {
+  const all = 1e3 * stack.dv, speed = 1.1 * ORBIT(ground);
+  // how strong it is at the ground depends on what the landing took, so this tries again until that fits
+  for (const start of [Math.min(all, ground.air ? speed / 4 : speed), all]) {
+    for (let i = 0, dv = start, flight; i < 12; i++) {
+      const used = dv;
+      flight = land(ground, { ...setup, accel: stack.power(used)[0], back: left => stack.power(used - left) });
+      if (!flight) break;
+      if (Math.abs(flight.dv / used - 1) < 0.003) return flight;
+      dv = i > 5 ? (used + flight.dv) / 2 : flight.dv;     // in case a stage that runs empty makes it jump to and fro
+    }
+  }
+  return null;
+}
+
+/**
+ * A lander's flight from a circular orbit to the ground and back up, with its payload on board both ways.  Delta-v in km/s:
+ *   have: what it has in all.  down: { dv, days, drops: names of the stages dropped on the way }.  problem: why it can't land, if it can't
+ *   up: { dv, days, have, leaves: names of the stages left on the ground }, if it gets back to that orbit.  stuck: why not, if it doesn't
+ *   Both have `typical` too: dv in the typical case.  For up that is { dv, have }, as what landing took is gone from it
+ *   lacks, strands: why it can't land, or come back, in the typical case, if only the best case lets it
+ * altitude: m.  place: what to call the body.  latitude: see land
+ */
+export function sortie(vehicle, ground, altitude, place, latitude = 0) {
+  const stack = own(vehicle), name = vehicle.name, label = s => s.name || `stage ${stack.stages.indexOf(s) + 1}`, flight = touchDown(stack, ground, { altitude, latitude }), out = { have: stack.dv };
+  if (!flight) return { ...out, problem: `${name} can't land on ${place}: its engines are too weak to stop. ${place} pulls with ${say(pull(ground), 2)} g, and ${name} starts at ${say(stack.accel / G0, 2)} g.` };
+  const used = flight.dv, left = 1e3 * stack.dv - used;
+  const typical = typicalFlight("land", ground, flight), more = typical - used;     // what landing typically takes on top
+  out.down = { dv: used / 1e3, typical: typical / 1e3, days: flight.time / 86400, air: flight.air, drops: stack.dropped(0, used).map(label) };
+  if (left < 0) return { ...out, problem: `${name} can't land on ${place}: that takes ${say(used / 1e3)} km/s, and it has ${say(stack.dv)} km/s.` };
+  if (more > left) out.lacks = `${name} runs out of propellant before it lands.`;
+  // up again without the stage that did the landing, as it is dead weight by then, or with it if the rest can't do it alone
+  const first = stack.stages.findIndex((s, i) => used < s.from + s.dv || i === stack.stages.length - 1), light = stack.power(used)[1], ways = [];
+  const end = stack.stages[first].from + stack.stages[first].dv;
+  const go = (accel, power, have, lost, leaves) => {
+    const f = launch(ground, { accel, power, tries: 1, altitude, latitude });
+    ways.push({ have: have / 1e3, leaves, accel, ...(f && { dv: f.dv / 1e3, days: f.time / 86400, typical: { dv: typicalFlight("launch", ground, f) / 1e3, have: Math.max(0, have - lost) / 1e3 } }) });
+  };
+  const spare = w => w.dv ? w.have - w.dv : -Infinity;
+  if (first < stack.stages.length - 1) {
+    const rest = stackOf({ stages: vehicle.stages.slice(first + 1) }, vehicle.payload_t);
+    go(rest.accel, rest.power, 1e3 * rest.dv, Math.max(0, typical - end), [label(stack.stages[first])]);
+  }
+  if (!ways.length || spare(ways[0]) < 0) go(stack.power(used)[0], dv => { const [a, l] = stack.power(used + dv); return [a, l / light]; }, left, more, []);
+  const best = ways.reduce((a, b) => spare(b) > spare(a) ? b : a);
+  if (spare(best) >= 0) {
+    const { accel, ...up } = best, short = up.typical.dv - up.typical.have;
+    return { ...out, up, ...(!out.lacks && short > 0 && { strands: `Typically it falls ${say(short, 2)} km/s short of getting back up.` }) };
+  }
+  const strongest = Math.max(...ways.map(w => w.accel));
+  return { ...out, stuck: best.dv ? `${name} can't get back up: that takes ${say(best.dv)} km/s, and it has ${say(best.have)} km/s left after landing.`
+    : `${name} can't get back up: it is too weak to take off, at ${say(strongest / G0, 2)} g where ${place} pulls with ${say(pull(ground), 2)} g.` };
+}
+
+/** The same for what a ship's lander does, which may also be too heavy for the ship */
+export function visit(vehicle, ground, altitude, place) {
+  const { lander } = vehicle, { mass } = own(lander);
+  if (mass > vehicle.payload_t * 1.000001) return { problem: `${lander.name} weighs ${say(mass)} t with full tanks, more than the ${say(vehicle.payload_t)} t that ${vehicle.name} can carry.` };
+  return sortie(lander, ground, altitude, place);
 }
 
 /** The most that a vehicle can take to an orbit, t, or 0 if it can't even get there empty.  typical: whether to go by the typical case.  `pause` is awaited between flights, and ends the search if it gives true. */
@@ -165,8 +239,10 @@ const number = x => String(x).replace("+", "");
 const HEAD = 4, EACH = ["name", "drive", "count", "isp_s", "thrust_n", "dry_t", "propellant_t"], TEXTS = new Set(["name", "drive"]);
 
 const written = v => [pack(v.id), pack(v.name), number(v.payload_t), v.returns ? 1 : 0, ...v.stages.flatMap(s => EACH.map(k => TEXTS.has(k) ? pack(s[k]) : number(s[k])))].join("_");
-/** What goes into an address for a vehicle: vehicle, and launcher if it has one */
-export const inAddress = v => v ? { vehicle: written(v), ...(v.launcher && { launcher: written(v.launcher) }) } : {};
+/** The other vehicles that one may go with, which are left out of those in turn */
+export const OTHERS = ["launcher", "lander"];
+/** What goes into an address for a vehicle: vehicle, and launcher and lander if it has them */
+export const inAddress = v => v ? { vehicle: written(v), ...Object.fromEntries(OTHERS.filter(k => v[k]).map(k => [k, written(v[k])])) } : {};
 
 function read(text) {
   const parts = text?.split("_") ?? [], stages = [];
@@ -178,7 +254,7 @@ function read(text) {
 export function fromAddress(p) {
   try {
     const v = read(p.get("vehicle"));
-    return v && { ...v, launcher: read(p.get("launcher")) };
+    return v && { ...v, ...Object.fromEntries(OTHERS.map(k => [k, read(p.get(k))])) };
   } catch { return null; }
 }
 

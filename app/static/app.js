@@ -213,7 +213,8 @@ function showVehicle() {
   sum.replaceChildren();
   add(sum, "b", `${num(stack.dv)} km/s of delta-v`);
   sum.append(`${v.stages.length > 1 ? `${v.stages.length} stages` : "One stage"}, ${num(stack.mass)} t with full tanks and ${num(v.payload_t)} t of payload. Starts at ${num(stack.accel / 9.80665, 2)} g.`
-    + (v.launcher ? ` ${v.launcher.name} takes it to orbit when the trip takes off from a surface.` : ""));
+    + (v.launcher ? ` ${v.launcher.name} takes it to orbit when the trip takes off from a surface.` : "")
+    + (v.lander ? ` ${v.lander.name} goes down when the trip lands, and the ship stays in orbit.` : ""));
   $("edit-vehicle").href = "vehicles.html#" + new URLSearchParams(inAddress(v));
 }
 
@@ -343,7 +344,8 @@ function requestBody({ goal, arrive_by, found, neptune, typical, ...q }, ends = 
 async function typicalTime(q, signal) {
   if (q.goal || !trips.length) return;
   const ends = typicalEnds(legs(q)), tell = typical => { q.typical = typical; if (!signal.aborted && query === q) showTypical(); };
-  if (ends.up?.lacks) return tell({ problem: ends.up.lacks });
+  const lacks = ends.up?.lacks ?? ends.down?.lacks;
+  if (lacks) return tell({ problem: lacks });
   if (budget(q) - ends.dv <= budgets(q)[0]) return tell({ problem: "Too little delta-v is left for the trip." });
   tell({ working: true });
   try {
@@ -490,7 +492,7 @@ function results() {
     if (least(query)) return add($("answer"), "p", `${route}. Try another date or a stronger engine.`, "how");
     add($("answer"), "p", `${route} on ${num(budget(query))} km/s. Try ${query.ship ? "more propellant or a stronger engine" : "a larger budget"}`
       + (query.may_wait ? "." : ", or let the ship wait for a better date."), "how");
-    const { up, down } = legs(query), parts = [up && !up.by && `taking off takes ${num(up.dv)} km/s`, down && `landing takes ${num(down.dv)} km/s`].filter(Boolean);
+    const { up, down } = legs(query), parts = [up && !up.by && `taking off takes ${num(up.dv)} km/s`, down && !down.by && `landing takes ${num(down.dv)} km/s`].filter(Boolean);
     if (parts.length) note(`Of that, ${list(parts)}.`);
     if (query.ship && abilities(query.ship).start < 5e-5) note("Engines this weak often need to circle the Sun many times on the way. The planner can work out most such trips, but not all, so there may be one that it missed.", true);
     if (query.low_orbits) for (const [text, warn] of orbiting.notes(query, [query.origin, query.destination])) note(text, warn);
@@ -518,7 +520,7 @@ function results() {
   row(t.down ? "Touch down" : "Arrive", when(endsOn(t), fine));
   if (!least(query)) row("Delta-v used", `${num(t.dv_used_km_s)} of ${num(budget(query))} km/s`);
   if (t.up) row(t.up.by ? "Launcher's delta-v" : "For taking off", `${num(t.up.dv)} km/s`);
-  if (t.down) row("For landing", `${num(t.down.dv)} km/s`);
+  if (t.down) row(t.down.by ? "Lander's delta-v" : "For landing", `${num(t.down.dv)} km/s`);
   if (query.vehicle) {
     const stack = own(query.vehicle);
     row("Propellant used", `${num(stack.used(0, 1e3 * t.dv_used_km_s))} of ${num(query.vehicle.stages.reduce((sum, s) => sum + s.propellant_t, 0))} t`);
@@ -556,11 +558,15 @@ function results() {
     if (gone.length) add(at, "small", `Drops ${list(gone.map(s => s.name || `stage ${stack.stages.indexOf(s) + 1}`))}`);
   };
   const ol = add($("log"), "ol"), ground = (way, leg, id, day) => {
-    const a = add(add(ol, "li"), "a", way === "land" ? `Land on ${names[id]}` : `Take off from ${names[id]}${leg.by ? ` on ${leg.by}` : ""}`);
+    const a = add(add(ol, "li"), "a", way === "land" ? `Land on ${names[id]}${leg.by ? ` with ${leg.by}` : ""}` : `Take off from ${names[id]}${leg.by ? ` on ${leg.by}` : ""}`);
     a.href = surfaceAddress(query, way, id);
     add(a, "small", when(day, fine));
     add(a, "small", `${num(leg.dv)} km/s, ${duration(leg.days)} ${way === "land" ? "from" : "to"} orbit. See this flight`);
-    if (leg.by) a.insertBefore(Object.assign(document.createElement("small"), { textContent: leg.reserve ? `${leg.by} keeps ${num(leg.reserve)} t of propellant to land again` : `${query.vehicle.name} leaves it in orbit, with full tanks` }), a.lastChild);
+    if (leg.by && way === "land") {
+      const { back } = leg;
+      for (const text of [`${query.vehicle.name} stays in orbit`, leg.drops.length && `Drops ${list(leg.drops)}`, back ? `It can come back up: ${num(back.dv)} km/s, and it has ${num(back.have)} km/s left${back.leaves.length ? ` without ${list(back.leaves)}, which stays behind` : ""}` : leg.stuck, leg.strands])
+        if (text) a.insertBefore(Object.assign(document.createElement("small"), { textContent: text }), a.lastChild);
+    } else if (leg.by) a.insertBefore(Object.assign(document.createElement("small"), { textContent: leg.reserve ? `${leg.by} keeps ${num(leg.reserve)} t of propellant to land again` : `${query.vehicle.name} leaves it in orbit, with full tanks` }), a.lastChild);
     else drops(leg.dv, a);
   };
   if (t.up) ground("launch", t.up, query.origin, startsOn(t));
@@ -624,9 +630,10 @@ function results() {
   }
   if (t.center) note(`Dates and distances are around ${hub(t)}, with the pull of ${hub(t)} only. The Sun's pull is left out, and a moon's counts only for flybys of it and orbits around it. Moons are within about a degree of where they really are.`);
   for (const [text, warn] of orbiting.notes(query, ends)) note(text, warn);
+  const whose = [t.up && (t.up.by ? "the launcher's" : "the ship's own"), t.down && (t.down.by ? "the lander's" : "the ship's own")].filter((x, i, all) => x && all.indexOf(x) === i);
   if (goal !== GOALS.accel) note(`Everything else here is the best case. ${aboutTypical({ up: t.up, down: t.down && (t.down.air ? "air" : "ground"), trip: true })}`);
-  if (t.up || t.down) note(`${[t.up && "Taking off", t.down && "landing"].filter(Boolean).join(" and ").replace(/^l/, "L")} ${t.up && t.down ? "are" : "is"} counted with ${t.up?.by ? t.down ? "the launcher's and the ship's own engines" : "the launcher's engines" : "the ship's own engine"}, over the equator.`
-    + (t.down && groundOf(catalog, query.destination).air ? " From orbit, the air does much of the braking, so the ship needs a heat shield. Slowing down into the orbit is still up to the engine." : "") + (query.ship && t.down ? " It touches down with empty tanks." : ""));
+  if (t.up || t.down) note(`${[t.up && "Taking off", t.down && "landing"].filter(Boolean).join(" and ").replace(/^l/, "L")} ${t.up && t.down ? "are" : "is"} counted with ${list(whose)} ${whose.length > 1 || t.up?.by || t.down?.by ? "engines" : "engine"}, over the equator.`
+    + (t.down && groundOf(catalog, query.destination).air ? ` From orbit, the air does much of the braking, so the ${t.down.by ? "lander" : "ship"} needs a heat shield. Slowing down into the orbit is still up to the ${t.down.by ? "ship's own " : ""}engine.` : "") + (query.ship && t.down && !t.down.by ? " It touches down with empty tanks." : ""));
 }
 
 /** The page that shows a flight at one end of q, with the same ship */
