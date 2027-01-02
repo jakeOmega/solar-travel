@@ -38,7 +38,9 @@
       </div>
       <label>Max payload, t <input id="payload" inputmode="decimal" autocomplete="off" aria-describedby="payload-note"></label>
       <label>Gets to orbit <select id="launcher"><option value="">By itself, or starts there</option></select></label>
+      <label>Lands with <select id="lander"><option value="">Itself</option></select></label>
       <p class="hint wide" id="payload-note">What it carries on top of its stages: cargo, crew, or another vehicle with full tanks.</p>
+      <p class="hint wide" id="lander-note">A lander rides along as part of the payload. It goes down, and back up if it can, while the ship stays in orbit.</p>
       <label class="check wide"><input type="checkbox" id="returns"> <span>When it takes something to orbit, keep enough propellant to land again</span></label>
     </div>
     <button type="button" id="add-top" class="add">Add a stage on top</button>
@@ -50,10 +52,15 @@
 <aside id="results" aria-label="What it can do">
   <div id="answer"></div>
   <div id="table"></div>
-  <div id="orbit">
+  <div class="flight">
     <h2>Getting to orbit</h2>
     <label>From <select id="body"></select></label>
     <div id="ascent" role="status"></div>
+  </div>
+  <div class="flight">
+    <h2>Landing and coming back</h2>
+    <label>On <select id="ground"></select></label>
+    <div id="descent" role="status"></div>
   </div>
   <div id="notes"></div>
 </aside>

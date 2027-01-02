@@ -1,10 +1,11 @@
 // Ships made of stages.
 //
-// A vehicle is { id, name, payload_t, returns, stages, launcher }.
+// A vehicle is { id, name, payload_t, returns, stages, launcher, lander }.
 //   payload_t: the most it carries, which is also what it carries when nothing else is said.
 //   stages: the one that burns first comes first.  Each is { name, drive, count, isp_s, thrust_n, dry_t, propellant_t }, with dry_t
 //     everything that is left of it when it is empty, its engines included.  An empty stage is dropped, except for the last one.
 //   launcher: another vehicle that takes this one to orbit as its payload, or nothing.
+//   lander: another vehicle that this one carries as payload.  It lands and comes back up while this one stays in orbit.  Or nothing.
 //   returns: as a launcher, whether its last stage keeps enough propellant to land where it came from.
 //
 // Delta-v is counted as in the solver, where that of several stages adds up at any speed.
@@ -114,6 +115,64 @@ export function ride(vehicle, ground, altitude, place) {
   return lift(launcher, mass, ground, altitude, place);
 }
 
+const ORBIT = ground => Math.sqrt(ground.mu / ground.radius);
+/**
+ * A landing from a circular orbit that starts with full tanks, so that the ship touches down with whatever it has left.  Gives what land does, and
+ * may take more than the ship has.  setup: see land
+ */
+export function touchDown(stack, ground, setup) {
+  const all = 1e3 * stack.dv, speed = 1.1 * ORBIT(ground);
+  // how strong it is at the ground depends on what the landing took, so this tries again until that fits
+  for (const start of [Math.min(all, ground.air ? speed / 4 : speed), all]) {
+    for (let i = 0, dv = start, flight; i < 12; i++) {
+      const used = dv;
+      flight = land(ground, { ...setup, accel: stack.power(used)[0], back: left => stack.power(used - left) });
+      if (!flight) break;
+      if (Math.abs(flight.dv / used - 1) < 0.003) return flight;
+      dv = i > 5 ? (used + flight.dv) / 2 : flight.dv;     // in case a stage that runs empty makes it jump to and fro
+    }
+  }
+  return null;
+}
+
+/**
+ * A lander's flight from a circular orbit to the ground and back up, with its payload on board both ways.  Delta-v in km/s:
+ *   have: what it has in all.  down: { dv, days, drops: names of the stages dropped on the way }.  problem: why it can't land, if it can't
+ *   up: { dv, days, have, leaves: names of the stages left on the ground }, if it gets back to that orbit.  stuck: why not, if it doesn't
+ * altitude: m.  place: what to call the body.  latitude: see land
+ */
+export function sortie(vehicle, ground, altitude, place, latitude = 0) {
+  const stack = own(vehicle), name = vehicle.name, label = s => s.name || `stage ${stack.stages.indexOf(s) + 1}`, flight = touchDown(stack, ground, { altitude, latitude }), out = { have: stack.dv };
+  if (!flight) return { ...out, problem: `${name} can't land on ${place}: its engines are too weak to stop. ${place} pulls with ${say(pull(ground), 2)} g, and ${name} starts at ${say(stack.accel / G0, 2)} g.` };
+  const used = flight.dv, left = 1e3 * stack.dv - used;
+  out.down = { dv: used / 1e3, days: flight.time / 86400, drops: stack.dropped(0, used).map(label) };
+  if (left < 0) return { ...out, problem: `${name} can't land on ${place}: that takes ${say(used / 1e3)} km/s, and it has ${say(stack.dv)} km/s.` };
+  // up again without the stage that did the landing, as it is dead weight by then, or with it if the rest can't do it alone
+  const first = stack.stages.findIndex((s, i) => used < s.from + s.dv || i === stack.stages.length - 1), light = stack.power(used)[1], ways = [];
+  const go = (accel, power, have, leaves) => {
+    const f = launch(ground, { accel, power, tries: 1, altitude, latitude });
+    ways.push({ have: have / 1e3, leaves, accel, ...(f && { dv: f.dv / 1e3, days: f.time / 86400 }) });
+  };
+  const spare = w => w.dv ? w.have - w.dv : -Infinity;
+  if (first < stack.stages.length - 1) {
+    const rest = stackOf({ stages: vehicle.stages.slice(first + 1) }, vehicle.payload_t);
+    go(rest.accel, rest.power, 1e3 * rest.dv, [label(stack.stages[first])]);
+  }
+  if (!ways.length || spare(ways[0]) < 0) go(stack.power(used)[0], dv => { const [a, l] = stack.power(used + dv); return [a, l / light]; }, left, []);
+  const best = ways.reduce((a, b) => spare(b) > spare(a) ? b : a);
+  if (spare(best) >= 0) { const { accel, ...up } = best; return { ...out, up }; }
+  const strongest = Math.max(...ways.map(w => w.accel));
+  return { ...out, stuck: best.dv ? `${name} can't get back up: that takes ${say(best.dv)} km/s, and it has ${say(best.have)} km/s left after landing.`
+    : `${name} can't get back up: it is too weak to take off, at ${say(strongest / G0, 2)} g where ${place} pulls with ${say(pull(ground), 2)} g.` };
+}
+
+/** The same for what a ship's lander does, which may also be too heavy for the ship */
+export function visit(vehicle, ground, altitude, place) {
+  const { lander } = vehicle, { mass } = own(lander);
+  if (mass > vehicle.payload_t * 1.000001) return { problem: `${lander.name} weighs ${say(mass)} t with full tanks, more than the ${say(vehicle.payload_t)} t that ${vehicle.name} can carry.` };
+  return sortie(lander, ground, altitude, place);
+}
+
 /** The most that a vehicle can take to an orbit, t, or 0 if it can't even get there empty.  `pause` is awaited between flights, and ends the search if it gives true. */
 export async function mostPayload(vehicle, ground, altitude, pause = async () => false) {
   const spare = async cargo => {
@@ -153,8 +212,10 @@ const number = x => String(x).replace("+", "");
 const HEAD = 4, EACH = ["name", "drive", "count", "isp_s", "thrust_n", "dry_t", "propellant_t"], TEXTS = new Set(["name", "drive"]);
 
 const written = v => [pack(v.id), pack(v.name), number(v.payload_t), v.returns ? 1 : 0, ...v.stages.flatMap(s => EACH.map(k => TEXTS.has(k) ? pack(s[k]) : number(s[k])))].join("_");
-/** What goes into an address for a vehicle: vehicle, and launcher if it has one */
-export const inAddress = v => v ? { vehicle: written(v), ...(v.launcher && { launcher: written(v.launcher) }) } : {};
+/** The other vehicles that one may go with, which are left out of those in turn */
+export const OTHERS = ["launcher", "lander"];
+/** What goes into an address for a vehicle: vehicle, and launcher and lander if it has them */
+export const inAddress = v => v ? { vehicle: written(v), ...Object.fromEntries(OTHERS.filter(k => v[k]).map(k => [k, written(v[k])])) } : {};
 
 function read(text) {
   const parts = text?.split("_") ?? [], stages = [];
@@ -166,7 +227,7 @@ function read(text) {
 export function fromAddress(p) {
   try {
     const v = read(p.get("vehicle"));
-    return v && { ...v, launcher: read(p.get("launcher")) };
+    return v && { ...v, ...Object.fromEntries(OTHERS.map(k => [k, read(p.get(k))])) };
   } catch { return null; }
 }
 

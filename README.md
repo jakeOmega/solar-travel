@@ -207,7 +207,10 @@ the Rattle backend or the web version.
 - **Launchers:** any vehicle can take another one to orbit. Pick it under **Gets to orbit**. The other one, with full tanks, has to weigh no more than
   the launcher's max payload, and starts its trip with all its propellant. The launcher can keep enough propellant to land again, which costs it payload.
   Only its last stage lands.
-- **In the planner**, describe the ship by **Vehicle with stages**. Tick **Take off from Earth's surface** to start on the launcher. The trip log says where each
+- **Landers:** a ship can carry another vehicle that lands while it stays in orbit. Pick it under **Lands with**. With full tanks it has to fit in the ship's
+  max payload. **Landing and coming back** shows what the way down takes from any body's orbit, and whether the rest gets it back up. The stage that did the
+  landing stays on the ground if those above it can fly home alone. The Apollo lunar module, an example, lands and returns the way it did.
+- **In the planner**, describe the ship by **Vehicle with stages**. Tick **Take off from Earth's surface** to start on the launcher, and **Land on** to use the lander. The trip log says where each
   stage is dropped. `surface.html` shows the flight itself.
 - **How close it is:** a Falcon 9 with nothing recovered comes out at 25 to 28 t to a low orbit, where SpaceX says 22.8. Taking off and landing are worked out
   stage by stage (`app/static/vehicle.js`). Between orbits the solver flies one engine with the same total delta-v, first push and burn time as the stages,

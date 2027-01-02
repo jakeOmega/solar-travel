@@ -5,7 +5,7 @@ import { abilities } from "./static/common.js";
 import { EXAMPLES } from "./static/examples.js";
 import { between, legsOf, whole } from "./static/legs.js";
 import { groundOf } from "./static/surface-data.js";
-import { checked, fromAddress, inAddress, lift, mostPayload, own, problemIn, reserveFor, ride, stackOf, standIn } from "./static/vehicle.js";
+import { checked, fromAddress, inAddress, lift, mostPayload, own, problemIn, reserveFor, ride, sortie, stackOf, standIn, visit } from "./static/vehicle.js";
 
 const kept = new Map();
 globalThis.localStorage = { getItem: k => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) };
@@ -15,7 +15,7 @@ const body = (id, radius_km, gm_km3_s2, usual, more) => ({ id, name: id, radius_
 const catalog = { bodies: [body("earth", 6378.1, 398600.4, 302), body("mars", 3396.2, 42828.4, 204)], moons: [body("moon", 1737.4, 4902.8, 100, { period_days: 27.3217 })] };
 const at = id => groundOf(catalog, id), near = (a, b, share) => assert(Math.abs(a / b - 1) < share, `${a} is not ${b}`);
 const stage = (isp_s, thrust_n, dry_t, propellant_t, name = "") => ({ name, drive: "", count: 1, isp_s, thrust_n, dry_t, propellant_t });
-const [falcon, saturn, shuttle, mars] = EXAMPLES.map(v => garage.get(v.id));
+const [falcon, saturn, shuttle, mars, lem, lander] = EXAMPLES.map(v => garage.get(v.id));
 
 const tests = {
   "delta-v adds up over the stages, each carrying what is above it"() {
@@ -82,9 +82,37 @@ const tests = {
     const trip = whole({ depart_day: 0, arrive_day: 9, dv_used_km_s: 5, events: [], path: { day: [0, 9] } }, legs);
     assert.equal(trip.dv_used_km_s, 5); assert(trip.depart_day > 0);
     // landing does use it, and the last stage has to do it
-    const both = legsOf({ ...q, to_surface: true }, ends, 1);
-    near(abilities(between({ ...q }, both).ship).dv, stack.dv - both.down.dv, 1e-6);
+    const self = { ...q, vehicle: { ...mars, lander: null } }, both = legsOf({ ...self, to_surface: true }, ends, 1);
+    near(abilities(between(self, both).ship).dv, stack.dv - both.down.dv, 1e-6);
     assert(legsOf({ ...q, vehicle: { ...mars, launcher: null } }, ends, 1).weak);
+  },
+  "the Apollo lunar module lands on the Moon and gets back, with the margins it had"() {
+    const { down, up, have } = sortie(lem, at("moon"), 1e5, "the Moon");
+    // published: 2.5 km/s in the descent stage, which also covered hovering, and 2.22 in the ascent stage
+    assert(down.dv > 1.7 && down.dv < 2.1, `${down.dv}`); assert(up.dv > 1.7 && up.dv < 1.9, `${up.dv}`);
+    assert.deepEqual([down.drops, up.leaves], [[], ["Descent stage"]]); near(up.have, 2.22, 0.06); near(have, 4.72, 0.06);
+    assert.match(sortie(lem, at("earth"), 302e3, "Earth").problem, /too weak to stop/); assert.match(sortie(lander, at("earth"), 302e3, "Earth").stuck, /can't get back up/);
+    // with a stronger pull the landing empties the first stage, and the second one finishes it
+    const heavy = sortie(lem, at("mars"), 204e3, "Mars");
+    assert(heavy.down.dv < 4.4 && heavy.stuck);
+  },
+  "a lander touches down as heavy as it then is, and can come back up in one piece"() {
+    const s = own(lander), { down, up } = sortie(lander, at("mars"), 204e3, "Mars"), used = 1e3 * down.dv;
+    near(land(at("mars"), { accel: s.power(used)[0], back: left => s.power(used - left), altitude: 204e3 }).dv, used, 0.005);
+    assert(up.dv < up.have && !up.leaves.length); near(up.have, s.dv - down.dv, 1e-9);
+    // a stage that can't come back alone takes the one that landed along
+    const pair = { ...lander, stages: [stage(370, 1e6, 6, 36), stage(370, 2e5, 2, 3)] }, both = sortie(pair, at("mars"), 204e3, "Mars");
+    assert(both.up && !both.up.leaves.length);
+    assert.match(sortie({ ...lander, stages: [stage(370, 1e5, 8, 39)] }, at("mars"), 204e3, "Mars").problem, /too weak to stop/);
+    assert.match(sortie({ ...lander, stages: [stage(370, 1e6, 8, 1)] }, at("moon"), 1e5, "the Moon").problem, /it has/);
+  },
+  "a ship with a lander stays in orbit and lands for free"() {
+    const ends = [[at("earth"), 302, "Earth"], [at("mars"), 204, "Mars"]], stack = own(mars), q = { vehicle: mars, ship: standIn(stack), from_surface: true, to_surface: true };
+    const legs = legsOf(q, ends, 1);
+    assert.equal(legs.down.by, lander.name); assert.equal(legs.dv, 0); assert(legs.down.dv > 0.5 && legs.down.back.dv > 3 && legs.down.days > 0);
+    near(abilities(between(q, legs).ship).dv, stack.dv, 1e-6);
+    assert.match(legsOf({ ...q, vehicle: { ...mars, payload_t: 40 } }, ends, 1).weak.text, /Mars lander weighs 50 t with full tanks, more than the 40 t/);
+    assert(visit(mars, at("mars"), 204e3, "Mars").up);
   },
   "a launcher refuses what is too heavy, and keeps what it needs to land"() {
     const heavy = { ...mars, launcher: { ...shuttle, payload_t: 100 } };
@@ -99,9 +127,9 @@ const tests = {
   },
   "an address holds all of a vehicle in plain characters"() {
     const odd = { ...mars, name: "Ünïcode _ 50% & co. ~-", stages: [stage(1e-7 + 300, 1.5e11, 1e-4, 2.5e9, "a_b.c"), ...mars.stages] }, p = new URLSearchParams(inAddress(odd));
-    assert.match(p.toString(), /^vehicle=[\w.-]+&launcher=[\w.-]+$/);
+    assert.match(p.toString(), /^vehicle=[\w.-]+&launcher=[\w.-]+&lander=[\w.-]+$/);
     assert.deepEqual(inAddress(fromAddress(p)), inAddress(odd));
-    assert.equal(fromAddress(p).name, odd.name); assert.equal(fromAddress(p).launcher.returns, true);
+    assert.equal(fromAddress(p).name, odd.name); assert.equal(fromAddress(p).launcher.returns, true); assert.equal(fromAddress(p).lander.name, lander.name);
     for (const text of ["", "x", "a_b_1_0_c__1_x_5_6_7", "%_b_1_0_c__1_300_5_6_7", "a_b_1_0_c__1_300_5_6"]) assert.equal(fromAddress(new URLSearchParams({ vehicle: text })), null);
     assert.equal(checked({ ...mars, stages: [] }), null); assert.equal(checked(null), null); assert.equal(checked({ ...mars, payload_t: "5" }), null);
     assert.match(problemIn({ ...mars, stages: [stage(5, 1, 1, 1)] }), /specific impulse/);
@@ -112,7 +140,7 @@ const tests = {
     assert(!ride(mars, at("earth"), 302e3, "Earth").problem);
   },
   "saved vehicles follow changes to their launcher, and outlive it"() {
-    const tug = { id: "tug", name: "Tug", payload_t: 300, returns: false, stages: shuttle.stages, launcher: null }, ship = { ...mars, id: "ship", name: "Ship", launcher: tug };
+    const tug = { id: "tug", name: "Tug", payload_t: 300, returns: false, stages: shuttle.stages, launcher: null }, ship = { ...mars, id: "ship", name: "Ship", launcher: tug, lander: null };
     garage.save(ship);                             // brings its launcher along
     assert.deepEqual(garage.saved().map(v => v.id), ["tug", "ship"]);
     assert(garage.same(garage.get("ship"), ship));
@@ -123,10 +151,19 @@ const tests = {
     garage.save({ ...tug, payload_t: 5 });
     assert.equal(garage.fromFile(file), 1);        // the other tug comes in beside this one
     assert.equal(garage.saved().length, 3); assert.equal(garage.get("tug").payload_t, 5);
-    assert.deepEqual(garage.remove("tug"), ["Ship"]);
+    assert.deepEqual(garage.remove("tug"), { launcher: ["Ship"], lander: [] });
     assert.equal(garage.get("ship").launcher, null);
     kept.clear();
     assert.equal(garage.fromFile(file), 2); assert.equal(garage.get("ship").launcher.name, "New tug");
+    // and the same for a lander
+    const boat = { ...lander, id: "boat", name: "Boat" };
+    garage.save({ ...mars, id: "carrier", name: "Carrier", lander: boat });
+    garage.save({ ...boat, name: "New boat" });
+    assert.equal(garage.get("carrier").lander.name, "New boat"); assert.equal(garage.get("carrier").launcher.name, shuttle.name);
+    const second = garage.toFile();
+    assert.equal(garage.fromFile(second), 0);
+    assert.deepEqual(garage.remove("boat"), { launcher: [], lander: ["Carrier"] });
+    assert.equal(garage.get("carrier").lander, null); assert.equal(garage.fromFile(second), 2);
     for (const text of ["", "{}", "[]", '{"vehicles":[1]}']) assert.equal(garage.fromFile(text), null);
     kept.set("solar-travel vehicles", "junk"); assert.deepEqual(garage.saved(), []);
   },

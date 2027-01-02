@@ -6,7 +6,7 @@ import { player } from "./playback.js";
 import { fitSlider } from "./sliders.js";
 import { DAY_UNSURE, groundOf } from "./surface-data.js";
 import { get, offer } from "./garage.js";
-import { fromAddress as vehicleIn, inAddress, own, reserveFor, stackOf } from "./vehicle.js";
+import { fromAddress as vehicleIn, inAddress, own, reserveFor, sortie, stackOf, touchDown } from "./vehicle.js";
 
 const $ = id => document.getElementById(id);
 const typed = id => parseFloat($(id).value.replace(/,/g, "")), exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 });
@@ -24,8 +24,9 @@ const BOXES = {
 };
 const byVehicle = () => $("mode").value === "vehicle";
 const chosenVehicle = () => $("vehicle").value === "link" ? linked : get($("vehicle").value);
-/** What flies: when it takes off, a vehicle's launcher with the vehicle on top, and otherwise the vehicle itself.  { vehicle, cargo, on: whether it is a launcher } */
-const flyer = (v, way) => way === "launch" && v.launcher ? { vehicle: v.launcher, cargo: own(v).mass, on: true } : { vehicle: v, cargo: v.payload_t, on: false };
+/** What flies: a vehicle's launcher with the vehicle on top, its lander, or the vehicle itself.  { vehicle, cargo, as: "launcher", "lander" or nothing } */
+const flyer = (v, way) => way === "launch" && v.launcher ? { vehicle: v.launcher, cargo: own(v).mass, as: "launcher" }
+  : way === "land" && v.lander ? { vehicle: v.lander, cargo: v.lander.payload_t, as: "lander" } : { vehicle: v, cargo: v.payload_t };
 const SHIP = ["isp", "thrust", "dry", "ratio"];
 let linked = null;                    // the vehicle in the address the page was opened with
 let catalog, names, grounds, query, flight = null, near = true, now = 0, turn = 0;
@@ -55,7 +56,8 @@ function flightFor(q, ground, way) {
   const altitude = (ground.id === q.body ? q.orbit_km : ground.orbit.usual) * 1e3, latitude = ground.id === q.body ? q.latitude : 0;
   const ship = { altitude, latitude, most: (q.most_kpa ?? USUAL.most / 1e3) * 1e3, load: (q.load_t_m2 ?? USUAL.load / 1e3) * 1e3, shield: q.shield_kg_m2 ?? USUAL.shield };
   if (q.vehicle) {
-    const { vehicle, cargo } = flyer(q.vehicle, way), stack = stackFor(q, ground, way, vehicle, cargo, ship);
+    const { vehicle, cargo, as } = flyer(q.vehicle, way), stack = stackFor(q, ground, way, vehicle, cargo, ship);
+    if (as === "lander") return { ...ship, accel: stack.accel, full: stack };
     return way === "land" ? { ...ship, accel: stack.end, back: stack.back } : { ...ship, accel: stack.accel, power: stack.power, tries: 1 };
   }
   if (!q.isp_s) return { ...ship, accel: q.accel_g * G0 };
@@ -67,14 +69,17 @@ function flightFor(q, ground, way) {
 function stackFor(q, ground, way, vehicle, cargo, { altitude, latitude }) {
   return way === "launch" && vehicle.returns ? stackOf(vehicle, cargo, reserveFor(vehicle, ground, altitude, latitude)?.reserve ?? 0) : stackOf(vehicle, cargo);
 }
-const fly = (q, ground, way) => (way === "land" ? land : launch)(ground, flightFor(q, ground, way));
+function fly(q, ground, way) {
+  const { full, ...ship } = flightFor(q, ground, way);
+  return full ? touchDown(full, ground, ship) : (way === "land" ? land : launch)(ground, ship);
+}
 
 function showForm() {
   const ground = grounds.get($("body").value), up = $("way").value === "launch", byShip = $("mode").value === "ship";
   $("by-numbers").hidden = byShip || byVehicle(); $("by-ship").hidden = !byShip; $("by-vehicle").hidden = !byVehicle();
   if (byVehicle()) {
-    const v = chosenVehicle(), { vehicle, on } = flyer(v, $("way").value), sum = $("vehicle-sum");
-    sum.textContent = on ? `${vehicle.name} takes off with ${v.name} as its payload, ${num(own(v).mass)} t.` : `${v.stages.length > 1 ? `${v.stages.length} stages` : "One stage"}, ${num(own(v).mass)} t with full tanks.`;
+    const v = chosenVehicle(), { vehicle, as } = flyer(v, $("way").value), sum = $("vehicle-sum");
+    sum.textContent = as === "launcher" ? `${vehicle.name} takes off with ${v.name} as its payload, ${num(own(v).mass)} t.` : as ? `${vehicle.name} goes down, ${num(own(vehicle).mass)} t with full tanks. ${v.name} stays in orbit.` : `${v.stages.length > 1 ? `${v.stages.length} stages` : "One stage"}, ${num(own(v).mass)} t with full tanks.`;
     $("edit-vehicle").href = "vehicles.html#" + new URLSearchParams({ ...inAddress(v), body: ground.id });
   }
   $("in-air").hidden = !ground.air; $("going-up").hidden = !up; $("going-down").hidden = up;
@@ -158,15 +163,16 @@ const note = (text, warn) => add($("notes"), "p", text, warn ? "warn" : "");
 
 function results() {
   for (const id of ["answer", "parts", "notes", "everywhere"]) $(id).replaceChildren();
-  const q = query, ground = grounds.get(q.body), name = names[q.body], up = q.way === "launch", f = flight, flying = q.vehicle && flyer(q.vehicle, q.way);
+  const q = query, ground = grounds.get(q.body), name = names[q.body], up = q.way === "launch", f = flight, flying = q.vehicle && flyer(q.vehicle, q.way), lander = flying?.as === "lander";
   const setup = flying && flightFor(q, ground, q.way), stack = flying && stackFor(q, ground, q.way, flying.vehicle, flying.cargo, setup);
   // what the ship has, in the same terms for an engine and for stages
+  const has = stack ? 1e3 * stack.dv : 0, from = up || lander ? 0 : has - f?.dv, to = up || lander ? f?.dv : has;     // the delta-v that the stages use, from and to
   const can = q.isp_s ? abilities(q) : stack ? { dv: stack.dv, start: stack.accel / G0, end: stack.end / G0 } : null;
   const pull = ground.mu / ground.radius ** 2, { accel } = setup || flightFor(q, ground, q.way), where = `${num(q.orbit_km)} km up`;
   if (!f) {
     add($("answer"), "p", up ? "Can't take off" : "Can't land", "big");
     const weak = accel <= 1.02 * pull;
-    add($("answer"), "p", weak ? `${capital(name)} pulls with ${num(pull / G0)} g, and this ship ${up ? "starts" : "touches down"} at ${num(accel / G0, 2)} g.${can && up && can.end * G0 > pull ? " With less propellant it would be light enough to lift off." : ` It needs a stronger engine, or a separate ${up ? "launcher" : "lander"}.`}`
+    add($("answer"), "p", weak ? `${capital(name)} pulls with ${num(pull / G0)} g, and this ship ${up || lander ? "starts" : "touches down"} at ${num(accel / G0, 2)} g.${can && up && can.end * G0 > pull ? " With less propellant it would be light enough to lift off." : ` It needs a stronger engine, or a separate ${up ? "launcher" : lander ? "kind of lander" : "lander"}.`}`
       : `This engine is stronger than ${name}'s pull only at the end, when the tanks are nearly empty. It needs more thrust.`, "how");
     return;
   }
@@ -186,16 +192,21 @@ function results() {
   }
   if (!up && !falls) dl.children[2].textContent = "Last burn";
   if (can) {
-    const full = q.dry_t * (1 + q.propellant_ratio), used = stack ? up ? stack.used(0, f.dv) : stack.used(1e3 * stack.dv - f.dv, 1e3 * stack.dv) : up ? full * -Math.expm1(-f.dv / 1e3 / can.ve) : q.dry_t * Math.expm1(f.dv / 1e3 / can.ve);
-    row("The ship has", `${num(can.dv)} km/s`);
-    row(f.dv / 1e3 <= can.dv ? up ? "Left in orbit" : "Left over" : "Short by", `${num(Math.abs(can.dv - f.dv / 1e3))} km/s`);
+    const full = q.dry_t * (1 + q.propellant_ratio), used = stack ? stack.used(from, to) : up ? full * -Math.expm1(-f.dv / 1e3 / can.ve) : q.dry_t * Math.expm1(f.dv / 1e3 / can.ve);
+    row(lander ? "The lander has" : "The ship has", `${num(can.dv)} km/s`);
+    row(f.dv / 1e3 <= can.dv ? up ? "Left in orbit" : lander ? "Left on the ground" : "Left over" : "Short by", `${num(Math.abs(can.dv - f.dv / 1e3))} km/s`);
     if (f.dv / 1e3 <= can.dv || !up) row("Propellant needed", `${num(used)} of ${num(stack ? flying.vehicle.stages.reduce((t, s) => t + s.propellant_t, 0) : q.dry_t * q.propellant_ratio)} t`);
     const kept = stack && up && flying.vehicle.returns && reserveFor(flying.vehicle, ground, setup.altitude, setup.latitude);
     if (kept) row("Kept to land again", `${num(kept.reserve)} t`);
-    if (stack) for (const s of stack.dropped(up ? 0 : 1e3 * stack.dv - f.dv, up ? f.dv : 1e3 * stack.dv)) {
-      const at = f.path.find(p => p.dv >= s.from + s.dv - (up ? 0 : 1e3 * stack.dv - f.dv));
+    if (stack) for (const s of stack.dropped(from, to)) {
+      const at = f.path.find(p => p.dv >= s.from + s.dv - from);
       if (at) row(`Drops ${s.name || `stage ${stack.stages.indexOf(s) + 1}`}`, `${length(at.height)} up`);
     }
+  }
+  const trip = lander && f.dv <= has && sortie(flying.vehicle, ground, setup.altitude, name, setup.latitude);
+  if (trip?.up) {
+    row("Getting back up takes", `${num(trip.up.dv)} km/s`);
+    if (trip.up.leaves.length) row(`It has, without ${trip.up.leaves[0]}`, `${num(trip.up.have)} km/s`);
   }
   add($("parts"), "h2", "Where it goes");
   const parts = add($("parts"), "dl"), part = (a, v) => row(a, v < 0 ? `−${small(-v)}` : small(v), parts);
@@ -210,13 +221,16 @@ function results() {
   }
 
   if (can && up && f.dv / 1e3 > can.dv) note("This ship runs out of propellant before it reaches orbit. Give it more propellant, a better engine or less payload.", true);
-  if (can && !up && f.dv / 1e3 > can.dv) note("This ship doesn't carry enough propellant to land.", true);
+  if (can && !up && f.dv / 1e3 > can.dv) note(`This ${lander ? "lander" : "ship"} doesn't carry enough propellant to land.`, true);
   if (!up && ground.air && !f.air) note("The engine is too weak to stop a falling ship in time, so it brakes all the way down from orbit. The help it gets from the air isn't counted.", true);
   if (stack && up && flying.cargo > flying.vehicle.payload_t * 1.000001) note(`${flying.vehicle.name} can carry ${num(flying.vehicle.payload_t)} t at most, and this payload weighs ${num(flying.cargo)} t.`, true);
   if (stack && up && flying.vehicle.returns && !reserveFor(flying.vehicle, ground, setup.altitude, setup.latitude)) note(`${flying.vehicle.name} can't land here again: its last stage is too weak to stop, or holds too little propellant. So nothing is kept for that.`, true);
   if (stack) note("Specific impulse and thrust are the engines' figures for vacuum. Each stage is dropped once it is empty, and the last one stays with the payload.");
   else if (can) note("One ship does it all, without dropping stages. Specific impulse and thrust are the engine's figures for vacuum. Thrust stays constant while the ship gets lighter, so it accelerates harder as it burns, unless the air holds it back.");
-  if (can && !up) note("The ship lands with its tanks empty. Landing with propellant left takes more.");
+  if (trip?.stuck) note(trip.stuck, true);
+  if (lander && own(flying.vehicle).mass > q.vehicle.payload_t * 1.000001) note(`${flying.vehicle.name} weighs ${num(own(flying.vehicle).mass)} t with full tanks, more than the ${num(q.vehicle.payload_t)} t that ${q.vehicle.name} can carry.`, true);
+  if (lander) note(`${flying.vehicle.name} sets off with full tanks while ${q.vehicle.name} stays in orbit. It lands with the propellant for the way back still on board.`);
+  else if (can && !up) note("The ship lands with its tanks empty. Landing with propellant left takes more.");
   if (up && f.press > 1) note("The ship uses no lift, and stays slow enough in thin air to need no heat shield.");
   if (q.body === "venus" && up) note("Venus's air is 53 times as dense as Earth's at the ground. Climbing through it slowly takes as much delta-v as the orbit itself. Most engines would hardly work in air that thick.");
   if (falls) note("The heat shield does most of the braking for free. This is a plain fall, with no lift and no parachutes, and then one burn at full thrust that ends at the ground.");

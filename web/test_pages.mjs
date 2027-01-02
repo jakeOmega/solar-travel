@@ -135,8 +135,9 @@ const tests = {
     const v = await visit("#vehicles", "document.querySelector('#ascent dl')");
     const text = id => v.inner().evaluate(id => document.querySelector(id).textContent, id);
     assert.match(await text("#ascent"), /Nuclear shuttle takes it to/);
+    await v.until("/lands and gets back to that orbit/.test(document.querySelector('#descent').textContent)");
     await v.inner().fill("#name", "Test ship");
-    await v.inner().fill("#payload", "50");
+    await v.inner().fill("#payload", "55");
     await v.inner().click("#save");
     assert.match(await text("#state"), /^Saved$/);
     await v.page.reload();                       // it is kept, and the address still names it
@@ -159,6 +160,12 @@ const tests = {
     assert.match(await text("#log"), /Drops Departure stage/);
     await v.inner().click("#log a");
     await v.until("/^8.\\d+ km.s$/.test(document.querySelector('.big')?.textContent) && /Kept to land again/.test(document.querySelector('#answer').textContent)");
+    // the ship carries a lander, which a trip that lands uses
+    await v.inner().selectOption("#way", "land");
+    await v.inner().selectOption("#body", "mars");
+    await v.until("/Getting back up takes/.test(document.querySelector('#answer').textContent)");
+    await v.inner().click("#to-planner");
+    await v.until("/Land on Mars with Mars lander.*stays in orbit.*can come back up/.test(document.querySelector('#log')?.textContent)");
     return v;
   },
   phone: () => visit("", big, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }),

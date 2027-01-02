@@ -5,7 +5,7 @@ import { DRIVES, GROUPS } from "./drives.js";
 import { EXAMPLES } from "./examples.js";
 import { fromFile, get, isExample, newId, offer, remove, same, save, saved, toFile } from "./garage.js";
 import { groundOf } from "./surface-data.js";
-import { LIMITS, fromAddress, inAddress, lift, mostPayload, own, problemIn, ride } from "./vehicle.js";
+import { LIMITS, OTHERS, fromAddress, inAddress, lift, mostPayload, own, problemIn, ride, sortie, visit } from "./vehicle.js";
 
 const $ = id => document.getElementById(id);
 const exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 }), typed = input => input.value.trim() ? +input.value.replace(/,/g, "") : NaN;
@@ -29,11 +29,12 @@ function fill() {
   $("name").value = v.name;
   $("payload").value = exact(v.payload_t);
   $("returns").checked = v.returns;
-  offer($("launcher"), v.launcher);
-  for (const o of [...$("launcher").options]) if (o.value === v.id) o.remove();
-  // one that differs from what is saved counts as the saved one here, since that is what will be used
-  const at = v.launcher && (get(v.launcher.id) ? v.launcher.id : "link");
-  $("launcher").value = at ?? "";
+  for (const k of OTHERS) {
+    offer($(k), v[k]);
+    for (const o of [...$(k).options]) if (o.value === v.id) o.remove();
+    // one that differs from what is saved counts as the saved one here, since that is what will be used
+    $(k).value = v[k] ? get(v[k].id) ? v[k].id : "link" : "";
+  }
   $("stages").replaceChildren(...v.stages.map(card).reverse());
   $("add-top").disabled = $("add-bottom").disabled = v.stages.length >= LIMITS.stages;
   changed();
@@ -141,17 +142,16 @@ function changed(delay = 0) {
   $("save").disabled = $("copy").disabled = !!problem;
   status(problem ?? "", !!problem);
   if (problem) return;
-  const params = new URLSearchParams({ ...inAddress(v), body: $("body").value });
+  const params = new URLSearchParams({ ...inAddress(v), body: $("body").value, ground: $("ground").value });
   history.replaceState(null, "", "#" + params);
-  const trip = { ...inAddress(v), low_orbits: true, origin: $("body").value, destination: $("body").value === "earth" ? "mars" : "earth" };
+  const from = $("body").value, to = $("ground").value, trip = { ...inAddress(v), low_orbits: true, origin: from, destination: to !== from ? to : from === "earth" ? "mars" : "earth" };
   showState();
   showLists();
   draw();
   sums();
   $("to-planner").href = "./#" + new URLSearchParams(trip);
   $("to-ground").href = "surface.html#" + new URLSearchParams({ ...inAddress(v), way: "launch", body: $("body").value });
-  $("ascent").replaceChildren();
-  add($("ascent"), "p", "Working it out…");
+  for (const id of ["ascent", "descent"]) { $(id).replaceChildren(); add($(id), "p", "Working it out…"); }
   timer = setTimeout(() => tryOut(trip), Math.max(delay, 30));
 }
 
@@ -176,9 +176,37 @@ function sums() {
   });
   const say = (text, warn) => add($("notes"), "p", text, warn ? "warn" : ""), example = EXAMPLES.find(e => e.id === v.id);
   if (example) say(example.note);
+  if (v.lander) say(`${v.lander.name} is part of the payload, so its own engines and propellant aren't in the delta-v above.`);
   if (v.stages.length > 1) say("Each stage burns until it is empty and is then dropped. The top one stays with the payload.");
   say("Specific impulse and thrust are for vacuum. In thick air a real first stage does a little worse.");
   if (v.returns && v.stages.length > 1) say("Only the top stage comes back to land. The stages below it are dropped for good.");
+}
+
+/** Whether it, or its lander, gets to the ground and back up */
+function tryDown(trip) {
+  const ground = grounds.get($("ground").value), altitude = ground.orbit.usual * 1e3, place = names[ground.id], box = $("descent"), on = v.lander, name = (on ?? v).name;
+  const { problem, down, up, stuck, have } = on ? visit(v, ground, altitude, place) : sortie(v, ground, altitude, place);
+  box.replaceChildren();
+  if (problem) {
+    add(box, "p", problem, on ? "warn" : "");
+    if (!on) add(box, "p", "That doesn't matter if it stays in orbit. It could carry a lander, which you choose under Lands with.", "hint");
+  } else {
+    add(box, "p", `${name} leaves an orbit ${num(ground.orbit.usual)} km above ${place} with full tanks, lands${up ? " and gets back to that orbit" : ""}.`);
+    if (stuck) add(box, "p", stuck, on ? "warn" : "");
+    if (on && trip.destination === ground.id) { trip.to_surface = true; $("to-planner").href = "./#" + new URLSearchParams(trip); }
+  }
+  if (down) {
+    const dl = add(box, "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
+    row("It has", `${num(have)} km/s`);
+    row("Landing takes", `${num(down.dv)} km/s`);
+    if (down.drops.length) row("Drops on the way", list(down.drops));
+    if (up) {
+      if (up.leaves.length) row("Stays on the ground", list(up.leaves));
+      row("Left for going up", `${num(up.have)} km/s`);
+      row("Going up takes", `${num(up.dv)} km/s`);
+    }
+  }
+  if (!problem) Object.assign(add(box, "a", "See it land"), { href: "surface.html#" + new URLSearchParams({ ...inAddress(v), way: "land", body: ground.id }) });
 }
 
 /** Whether it gets to orbit, and with how much */
@@ -205,6 +233,9 @@ async function tryOut(trip) {
     row("Time", duration(trip1.days));
     if (trip1.landing) row("Kept to land again", `${tons(trip1.reserve)}, ${num(trip1.landing.dv, 2)} km/s`);
   }
+  await new Promise(done => setTimeout(done));
+  if (mine !== turn) return;
+  tryDown(trip);
   if (on) return;
   const line = add(box, "p", "Looking for the most it can lift…", "hint");
   const most = await mostPayload(v, ground, altitude, async () => { await new Promise(done => setTimeout(done)); return mine !== turn; });
@@ -233,8 +264,11 @@ function draw() {
     return e;
   };
   const parts = [...(v.launcher?.stages ?? []).map((s, i) => ({ s, name: title(s, i), below: true })), ...v.stages.map((s, i) => ({ s, name: title(s, i) }))];
+  // the lander stands on the ship as part of its payload
+  const aboard = v.lander && own(v.lander).mass <= v.payload_t * 1.000001 ? own(v.lander).mass : 0, rest = aboard > 0.999 * v.payload_t ? 0 : v.payload_t - aboard;
+  if (aboard) parts.push(...v.lander.stages.map((s, i) => ({ s, name: title(s, i), lander: true })));
   // three times as tall as wide, where nothing above is wider
-  const TALL = 2.2, sizes = parts.map(({ s }) => Math.cbrt(s.dry_t + s.propellant_t)), cargo = Math.cbrt(v.payload_t) * 0.9, gap = 0.35;
+  const TALL = 2.2, sizes = parts.map(({ s }) => Math.cbrt(s.dry_t + s.propellant_t)), cargo = Math.cbrt(rest) * 0.9, gap = 0.35;
   const room = H - 50, biggest = Math.max(...sizes), tall = sizes.reduce((t, w) => t + w * (TALL + gap), 0) + cargo * 1.4;
   const k = Math.min(room / tall, 0.42 * W / biggest), x = 0.06 * W + k * biggest / 2;
   let y = (H + k * tall) / 2;
@@ -246,20 +280,20 @@ function draw() {
   };
   let used = Infinity;                   // so that labels of small stages don't cover each other
   const place = y => used = Math.min(y, used - 34);
-  parts.forEach(({ s, name, below }, i) => {
-    const w = Math.max(6, k * sizes[i]), h = k * sizes[i] * TALL, bell = k * sizes[i] * gap, g = make("g", { class: below ? "below" : "" });
+  parts.forEach(({ s, name, below, lander }, i) => {
+    const w = Math.max(6, k * sizes[i]), h = k * sizes[i] * TALL, bell = k * sizes[i] * gap, g = make("g", { class: below ? "below" : lander ? "lander" : "" });
     const bells = Math.min(5, s.count), each = w / Math.max(2.2, bells);
     for (let j = 0; j < bells; j++) { const c = x + (j - (bells - 1) / 2) * each, a = each * 0.2, b = each * 0.42; make("path", { class: "bell", d: `M${c - a} ${y - bell}L${c + a} ${y - bell}L${c + b} ${y}L${c - b} ${y}Z` }, null, g); }
     y -= bell + h;
     const full = h * s.propellant_t / (s.propellant_t + s.dry_t);
     make("rect", { class: "shell", x: x - w / 2, y, width: w, height: h, rx: Math.min(4, w / 8) }, null, g);
     make("rect", { class: "fuel", x: x - w / 2 + 1.5, y: y + 1.5, width: Math.max(1, w - 3), height: Math.max(1, full - 3) }, null, g);
-    label(name, `${tons(s.dry_t + s.propellant_t)}${below && !i ? ", launcher" : ""}`, place(y + h / 2));
+    label(name, `${tons(s.dry_t + s.propellant_t)}${below && !i ? ", launcher" : lander && !parts[i - 1].lander ? ", lander" : ""}`, place(y + h / 2));
   });
-  if (v.payload_t) {
+  if (rest) {
     const w = Math.max(6, k * cargo), h = Math.max(8, k * cargo * 1.4);
     make("path", { class: "cargo", d: `M${x - w / 2} ${y}Q${x - w / 2} ${y - h * 0.6} ${x} ${y - h}Q${x + w / 2} ${y - h * 0.6} ${x + w / 2} ${y}Z` });
-    label("Payload", tons(v.payload_t), place(y - h / 3));
+    label(aboard ? "Other payload" : "Payload", tons(rest), place(y - h / 3));
   }
 }
 
@@ -294,11 +328,11 @@ function listen() {
   $("editor").addEventListener("submit", e => { e.preventDefault(); if (!$("save").disabled) keep(); });
   $("copy").onclick = () => keep(true);
   $("delete").onclick = () => {
-    const riders = remove(v.id);
+    const { launcher: riders, lander: carriers } = remove(v.id), lost = (who, what) => who.length ? ` ${list(who)} now ${who.length > 1 ? "have" : "has"} no ${what}.` : "";
     fill();
-    status(`Deleted ${v.name}. It is still open here, so Save brings it back.${riders.length ? ` ${list(riders)} rode on it and now ${riders.length > 1 ? "have" : "has"} no launcher.` : ""}`);
+    status(`Deleted ${v.name}. It is still open here, so Save brings it back.${lost(riders, "launcher")}${lost(carriers, "lander")}`);
   };
-  $("new").onclick = () => { v = { id: newId(), name: "New vehicle", payload_t: 5, returns: false, launcher: null, stages: [newStage()] }; fill(); $("name").select(); };
+  $("new").onclick = () => { v = { id: newId(), name: "New vehicle", payload_t: 5, returns: false, launcher: null, lander: null, stages: [newStage()] }; fill(); $("name").select(); };
   $("name").addEventListener("input", () => { v.name = $("name").value.trim(); changed(400); });
   $("payload").addEventListener("input", () => {
     v.payload_t = typed($("payload"));
@@ -306,8 +340,8 @@ function listen() {
     changed(500);
   });
   $("returns").addEventListener("change", () => { v.returns = $("returns").checked; changed(); });
-  $("launcher").addEventListener("change", () => { if ($("launcher").value !== "link") v.launcher = $("launcher").value ? structuredClone(get($("launcher").value)) : null; changed(); });
-  $("body").addEventListener("change", () => changed());
+  for (const k of OTHERS) $(k).addEventListener("change", () => { if ($(k).value !== "link") v[k] = $(k).value ? structuredClone(get($(k).value)) : null; changed(); });
+  for (const id of ["body", "ground"]) $(id).addEventListener("change", () => changed());
   $("add-top").onclick = () => { v.stages.push(newStage()); fill(); };
   $("add-bottom").onclick = () => { v.stages.unshift(newStage()); fill(); };
   $("export").onclick = toDisk;
@@ -328,17 +362,20 @@ try {
   catalog = await getJSON("/api/catalog");
   names = namesOf(catalog);
   const moons = moonsOf(catalog).filter(m => groundOf(catalog, m.id));
-  offerPlaces($("body"), { ...catalog, moons, distant: [] });
-  for (const o of [...$("body").options]) if (!groundOf(catalog, o.value)) o.remove();
-  for (const g of [...$("body").querySelectorAll("optgroup")]) if (!g.children.length) g.remove();
+  for (const menu of [$("body"), $("ground")]) {
+    offerPlaces(menu, { ...catalog, moons, distant: [] });
+    for (const o of [...menu.options]) if (!groundOf(catalog, o.value)) o.remove();
+    for (const g of [...menu.querySelectorAll("optgroup")]) if (!g.children.length) g.remove();
+  }
   grounds = new Map([...$("body").options].map(o => [o.value, groundOf(catalog, o.value)]));
   if (!grounds.size) throw new Error("old");
   const p = new URLSearchParams(location.hash.slice(1));
   $("body").value = grounds.has(p.get("body")) ? p.get("body") : "earth";
+  $("ground").value = grounds.has(p.get("ground")) ? p.get("ground") : "mars";
   v = fromAddress(p) ?? get(saved().at(-1)?.id ?? "example-mars");
   v = structuredClone(v);
-  // what is saved now counts for a launcher, rather than what it was when the link was made
-  if (v.launcher) v.launcher = structuredClone(get(v.launcher.id)) ?? v.launcher;
+  // what is saved now counts for a launcher or lander, rather than what it was when the link was made
+  for (const k of OTHERS) if (v[k]) { const now = get(v[k].id); if (now) v[k] = structuredClone({ ...now, launcher: null, lander: null }); }
   listen();
   fill();
 } catch (e) {
