@@ -3,7 +3,7 @@
 import { G0, land, launch } from "./ascent.js";
 import { abilities, num } from "./common.js";
 import { groundOf } from "./surface-data.js";
-import { inAddress, own, ride, standIn, visit } from "./vehicle.js";
+import { inAddress, lift, own, ride, standIn, visit } from "./vehicle.js";
 
 const GRID = 0.05, known = new Map();
 /**
@@ -26,7 +26,7 @@ function flight(way, ground, accel, exhaust, altitude, rough) {
   return { dv: a.dv + share * (b.dv - a.dv), days: a.days + share * (b.days - a.days) };
 }
 
-/** A flight of a vehicle with stages, or of its launcher with the vehicle on top, or of its lander.  It gives { dv, days }, { problem }, or null if the vehicle's own engines are too weak. */
+/** A flight of a vehicle with stages, or of its launcher with the vehicle on top, or of its lander.  It gives { dv, days }, { problem }, or null if its own engines are too weak to land. */
 function staged(way, v, ground, altitude, name) {
   const key = [way, ground.id, altitude, ...Object.values(inAddress(v))].join();
   if (!known.has(key)) {
@@ -35,9 +35,12 @@ function staged(way, v, ground, altitude, name) {
     else if (way === "land" && v.lander) {
       const { down, problem, up, stuck } = visit(v, ground, at, name);
       known.set(key, problem ? { problem } : { ...down, back: up, stuck });
-    } else {
-      const f = way === "land" ? land(ground, { accel: stack.end, back: stack.back, altitude: at }) : launch(ground, { accel: stack.accel, power: stack.power, tries: 1, altitude: at });
+    } else if (way === "land") {
+      const f = land(ground, { accel: stack.end, back: stack.back, altitude: at });
       known.set(key, f && { dv: f.dv / 1e3, days: f.time / 86400 });
+    } else {
+      const { problem, dv, days } = lift({ ...v, returns: false }, v.payload_t, ground, at, name);
+      known.set(key, problem ? { problem: `${problem} Give it a launcher in the builder, or start in orbit.` } : { dv, days });
     }
   }
   return known.get(key);
@@ -54,8 +57,8 @@ export function legsOf(q, ends, least = 0, rough = false) {
   const can = q.ship && abilities(q.ship), exhaust = can ? can.ve * 1e3 : Infinity, out = {};
   const ask = (way, [ground, altitude, name]) => {
     if (q.vehicle) {
-      const f = staged(way, q.vehicle, ground, altitude, name), by = way === "launch" ? q.vehicle.launcher : q.vehicle.lander, { end, accel } = own(q.vehicle);
-      if (!f) out.weak ??= { way, text: `${q.vehicle.name} can't ${way === "land" ? "land on" : "take off from"} ${name} with its own engines. ${name} pulls with ${num(ground.mu / ground.radius ** 2 / G0, 2)} g, and the vehicle ${way === "land" ? "touches down" : "starts"} at ${num((way === "land" ? end : accel) / G0, 2)} g.${way === "land" ? " Give it a lander in the builder, or stop in orbit." : " Give it a launcher in the builder, or start in orbit."}` };
+      const f = staged(way, q.vehicle, ground, altitude, name), by = way === "launch" ? q.vehicle.launcher : q.vehicle.lander, { end } = own(q.vehicle);
+      if (!f) out.weak ??= { way, text: `${q.vehicle.name} can't land on ${name} with its own engines. ${name} pulls with ${num(ground.mu / ground.radius ** 2 / G0, 2)} g, and the vehicle touches down at ${num(end / G0, 2)} g. Give it a lander in the builder, or stop in orbit.` };
       else if (f.problem) out.weak ??= { way, text: f.problem };
       else return by ? { ...f, by: by.name } : f;
       return null;

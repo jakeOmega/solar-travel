@@ -81,6 +81,13 @@ export function reserveFor(vehicle, ground, altitude, latitude) {
   return kept && fits(vehicle, kept) ? kept : null;
 }
 
+/** Why a vehicle that does lift off finds no way to orbit: a later stage that falls back before it is fast enough */
+function tooSlow(vehicle, stack, ground, place) {
+  const later = stack.stages.slice(1).filter(s => s.dv > 0), slow = later.reduce((a, b) => b.accel < a.accel ? b : a, later[0] ?? stack.stages[0]), i = stack.stages.indexOf(slow);
+  return `${vehicle.name} can't get to orbit from ${place}. ${i ? `${slow.name || `Stage ${i + 1}`} starts at ${say(slow.accel / G0, 2)} g, which could do from a faster start, but here it falls back before it is fast enough to stay up. More delta-v in the stages below it would help, or more thrust or less mass in this one.`
+    : `It climbs too slowly at ${say(slow.accel / G0, 2)} g to get fast enough to stay up.`}`;
+}
+
 /**
  * A flight of a launcher to a circular orbit, with something as payload.  Delta-v in km/s:
  *   dv: what the flight takes.  have: what the launcher has for it.  reserve: propellant it keeps, t, to land with landing.dv
@@ -101,7 +108,7 @@ export function lift(vehicle, cargo, ground, altitude, place, more = {}) {
   if (!flight) {
     const weak = stack.accel < 1.02 * pull(ground) * G0;
     return { ...out, problem: weak ? `${vehicle.name} is too weak to take off from ${place}: it starts at ${say(stack.accel / G0, 2)} g, and ${place} pulls with ${say(pull(ground), 2)} g.`
-      : `${vehicle.name} can't get to orbit from ${place}: its later stages are too weak to stay up.` };
+      : tooSlow(vehicle, stack, ground, place) };
   }
   Object.assign(out, { flight, dv: flight.dv / 1e3, days: flight.time / 86400 });
   if (out.dv > out.have) out.problem = `${vehicle.name} runs out of propellant before it gets to orbit. That takes ${say(out.dv)} km/s, and it has ${say(out.have)} km/s${out.reserve ? " besides what it keeps to land" : ""}.`;

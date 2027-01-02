@@ -6,7 +6,7 @@ import { player } from "./playback.js";
 import { fitSlider } from "./sliders.js";
 import { DAY_UNSURE, groundOf } from "./surface-data.js";
 import { get, offer } from "./garage.js";
-import { fromAddress as vehicleIn, inAddress, own, reserveFor, sortie, stackOf, touchDown } from "./vehicle.js";
+import { fromAddress as vehicleIn, inAddress, lift, own, reserveFor, sortie, stackOf, touchDown } from "./vehicle.js";
 
 const $ = id => document.getElementById(id);
 const typed = id => parseFloat($(id).value.replace(/,/g, "")), exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 });
@@ -173,6 +173,7 @@ function results() {
     add($("answer"), "p", up ? "Can't take off" : "Can't land", "big");
     const weak = accel <= 1.02 * pull;
     add($("answer"), "p", weak ? `${capital(name)} pulls with ${num(pull / G0)} g, and this ship ${up || lander ? "starts" : "touches down"} at ${num(accel / G0, 2)} g.${can && up && can.end * G0 > pull ? " With less propellant it would be light enough to lift off." : ` It needs a stronger engine, or a separate ${up ? "launcher" : lander ? "kind of lander" : "lander"}.`}`
+      : stack && up ? lift({ ...flying.vehicle, returns: false }, flying.cargo, ground, setup.altitude, capital(name), { latitude: setup.latitude, most: setup.most, load: setup.load }).problem
       : `This engine is stronger than ${name}'s pull only at the end, when the tanks are nearly empty. It needs more thrust.`, "how");
     return;
   }

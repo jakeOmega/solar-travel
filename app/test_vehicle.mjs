@@ -15,7 +15,7 @@ const body = (id, radius_km, gm_km3_s2, usual, more) => ({ id, name: id, radius_
 const catalog = { bodies: [body("earth", 6378.1, 398600.4, 302), body("mars", 3396.2, 42828.4, 204)], moons: [body("moon", 1737.4, 4902.8, 100, { period_days: 27.3217 })] };
 const at = id => groundOf(catalog, id), near = (a, b, share) => assert(Math.abs(a / b - 1) < share, `${a} is not ${b}`);
 const stage = (isp_s, thrust_n, dry_t, propellant_t, name = "") => ({ name, drive: "", count: 1, isp_s, thrust_n, dry_t, propellant_t });
-const [falcon, saturn, shuttle, mars, lem, lander] = EXAMPLES.map(v => garage.get(v.id));
+const [falcon, saturn, atlas, shuttle, mars, lem, lander] = EXAMPLES.map(v => garage.get(v.id));
 
 const tests = {
   "delta-v adds up over the stages, each carrying what is above it"() {
@@ -41,12 +41,27 @@ const tests = {
   async "real rockets lift about what they are said to"() {
     // best case: nothing kept in reserve, and a little lighter at launch than on the day
     const most = await mostPayload(falcon, at("earth"), 2e5);
-    assert(most > 22.8 && most < 28, `Falcon 9: ${most}`);
+    assert(most > 22.8 && most < 29, `Falcon 9: ${most}`);
     // 140 t less the empty third stage and what it kept to go on to the Moon is 118 t or so; that stage may burn all it has here
     const moon = await mostPayload(saturn, at("earth"), 185e3);
-    assert(moon > 118 && moon < 140, `Saturn V: ${moon}`);
+    assert(moon > 118 && moon < 155, `Saturn V: ${moon}`);
+    const centaur = await mostPayload(atlas, at("earth"), 185e3);
+    assert(centaur > 9.8 && centaur < 15, `Atlas V 401: ${centaur}`);
     const { flight } = lift(falcon, 22.8, at("earth"), 2e5, "Earth");
     assert(flight.burn > 450 && flight.burn < 565, `${flight.burn}`);
+  },
+  "an upper stage below 1 g gets to orbit if the first one gives it enough"() {
+    // one or two RS-25s with 4.4 or 6.5 km/s, below a second stage that starts at 0.28 g and never gets to 1 g
+    const rocket = (n, upper = 1) => ({ name: "Rocket", payload_t: 11.5, returns: false, stages: [stage(452.3, n * 2279000, 20, n * 100.7), stage(465.5, 110100 * upper, 3, 25.5, "Top")] });
+    const two = lift(rocket(2), 11.5, at("earth"), 302e3, "Earth");
+    assert(!two.problem && two.dv > 8.3 && two.dv < 8.9 && two.have > 10.9, `${two.dv}`);
+    near(two.flight.path.at(-1).height, 302e3, 1e-6); near(two.flight.path.at(-1).dv, two.flight.dv, 1e-9);
+    assert(two.flight.path.every((p, i, all) => !i || p.t >= all[i - 1].t && p.angle >= all[i - 1].angle && p.height > -1));
+    // more thrust on top needs less, and a far weaker one can't do it
+    assert(lift(rocket(2, 3), 11.5, at("earth"), 302e3, "Earth").dv < two.dv);
+    assert.match(lift(rocket(1, 0.5), 11.5, at("earth"), 302e3, "Earth").problem, /Top starts at 0.14 g.*falls back/);
+    const q = { vehicle: rocket(1, 0.5), from_surface: true };
+    assert.match(legsOf({ ...q, ship: standIn(own(q.vehicle)) }, [[at("earth"), 302, "Earth"]], 1).weak.text, /falls back/);
   },
   async "the most it lifts is just that"() {
     const most = await mostPayload(falcon, at("earth"), 302e3);

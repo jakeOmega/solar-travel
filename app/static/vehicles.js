@@ -219,7 +219,7 @@ async function tryOut(trip) {
   const where = `a circular orbit ${num(ground.orbit.usual)} km above ${place}`;
   if (trip1.problem) {
     add(box, "p", trip1.problem, on ? "warn" : "");
-    if (!on) add(box, "p", "That doesn't matter if it starts in orbit. Otherwise choose a launcher under Gets to orbit, or add a stage below.", "hint");
+    if (!on) add(box, "p", "That doesn't matter if it starts in orbit. Otherwise choose a launcher under Gets to orbit, or change the stages.", "hint");
   } else {
     add(box, "p", on ? `${on.name} takes it to ${where}, with its tanks still full.` : `It gets to ${where} with its full payload.`);
     trip.from_surface = true;

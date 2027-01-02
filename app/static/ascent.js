@@ -186,6 +186,95 @@ function fly(at, { accel, power, most, load }, steer, keep) {
   return { total: dv * (1 + badness) + near * 0.05 * badness, badness, dv, drag, burn: cut.t, last: dv - cut.dv, time: t, peak, press, path };
 }
 
+// A ship whose later stages are weaker than gravity can't do that, as it would fall back while it rounds the orbit off.  It climbs steeply on its
+// strong stage, and the weak one pushes mostly forward all the way to orbit while the ship rises, and maybe sinks a little, until it is fast enough.
+// The steering is the sine of the climb at these shares of the speed of a low orbit, and last the share of the air pressure.
+const MARKS = [0, 0.06, 0.15, 0.3, 0.5, 0.75, 1, 1.3];
+
+/** Flies one launch that way, and ends with one or two small burns into the circular orbit.  Gives what fly does. */
+function push(at, { accel, power, most, load }, steer, keep) {
+  const { mu, radius, spin, target, air, top } = at, near = Math.sqrt(mu / radius), pull = mu / radius ** 2, limit = most * Math.min(1, Math.max(0.02, steer.at(-1)));
+  let r = radius, angle = 0, up = 0, round = spin * radius, t = 0, dv = 0, drag = 0, peak = 0, press = 0, held = 0, deep = 0;
+  const clear = Math.min(5e3, 0.01 * radius), safe = Math.min(target, Math.max(top, radius + clear)), path = keep && [];
+  const sine = x => {
+    let i = 1;
+    while (i < MARKS.length - 1 && MARKS[i] < x) i++;
+    return Math.max(-1, Math.min(1, steer[i - 1] + (steer[i] - steer[i - 1]) * Math.min(1, (x - MARKS[i - 1]) / (MARKS[i] - MARKS[i - 1]))));
+  };
+  const forces = (r, up, round, dv) => {
+    const [full, light] = power(dv), weight = mu / (r * r) - round * round / r, along = round - spin * r, fast = Math.hypot(up, along);
+    let [rho, depth] = density(air, r - radius), thrust = full;
+    const slow = rho ? 0.5 * rho * fast * fast * light / load : 0;
+    if (rho > 0) {
+      const pressed = Math.sqrt(2 * limit / rho), hot = Math.cbrt(HEAT / GRAVES / Math.sqrt(rho)), fastest = Math.min(pressed, hot);
+      if (hot < pressed) depth *= 3;
+      thrust = Math.max(0, Math.min(full, slow + weight * (fast > 1 ? up / fast : 1) + (fastest - fast) / 2 + fastest * up / (2 * depth)));
+    }
+    const sin = sine((dv - held) / near), cos = Math.sqrt(1 - sin * sin);
+    return [thrust * sin - weight - (fast && slow * up / fast), thrust * cos - up * round / r - (fast && slow * along / fast), thrust, slow, rho * fast * fast / 2, full];
+  };
+  /** What two instant burns take from an orbit to the circular one: [in all, at its top, at its bottom or so] */
+  const tidy = ({ low, high }) => {
+    const speed = (r, other) => Math.sqrt(2 * mu * other / (r * (r + other))), first = Math.abs(speed(high, target) - speed(high, low)), second = Math.abs(at.speed - speed(target, high));
+    return [first + second, first, second];
+  };
+  const save = on => path?.push({ t, height: r - radius, angle, ground: angle - spin * t, up, round, air: Math.hypot(up, round - spin * r), dv, on });
+  let best = null, closest = null;
+  save(true);
+  for (let steps = 0; steps < 3000; steps++) {
+    const a = forces(r, up, round, dv), fast = Math.hypot(up, round - spin * r);
+    let step = Math.min(0.01 * near / Math.max(a[2], pull * 0.2), a[4] > 1 ? 1.5 : Infinity, 0.02 * Math.sqrt(radius / pull));
+    if (r > radius && air && r < top) step = Math.min(step, Math.max(0.05, 3e3 / Math.max(fast, 1)));
+    const h = step / 2, b = forces(r + h * up, up + h * a[0], round + h * a[1], dv + h * a[2]);
+    angle += step * (round + h * a[1]) / r; r += step * (up + h * a[0]); up += step * b[0]; round += step * b[1]; dv += step * b[2]; drag += step * b[3]; t += step;
+    if (b[2] < 0.999 * b[5]) held += step * Math.min(b[2], pull);
+    peak = Math.max(peak, b[2]); press = Math.max(press, b[4]);
+    save(true);
+    const least = Math.min(clear, CLEAR * (angle - spin * t) * radius);
+    deep = Math.max(deep, (least - (r - radius)) / clear);
+    const orbit = reach(mu, r, up, round);
+    if (orbit.high < Infinity) {
+      const short = Math.max(0, safe - orbit.low) / radius, total = dv + tidy(orbit)[0];
+      if (!closest || short < closest.short) closest = { short, total };
+      if (!short && r >= safe && !(total >= best?.total)) best = { total, r, angle, up, round, t, dv, drag, orbit, peak, press, points: path?.length };
+    }
+    // past the best moment, lost, or back on the ground
+    if (r < radius || dv - held > 2.2 * near || best && dv > best.total || orbit.high === Infinity) break;
+  }
+  if (!best) return { total: (near + (closest?.total ?? 3 * near)) * (3 + deep + 10 * (closest?.short ?? 1)), badness: 1 };
+  const badness = Math.max(0, deep), { orbit } = best, [, first, second] = tidy(orbit);
+  ({ r, angle, up, round, t, dv, drag, peak, press } = best);
+  const out = { total: best.total * (1 + badness), badness, dv: best.total, drag, burn: t, last: first + second, peak, press };
+  if (!keep) return out;
+  path.length = best.points;
+  path.at(-1).on = false;
+  /** Coasts along an ellipse from one true anomaly to another. */
+  const coast = ({ p, e }, from, to) => {
+    const mean = Math.sqrt(mu / (p / (1 - e * e)) ** 3), t0 = t, a0 = angle;
+    const since = f => { const E = 2 * Math.atan2(Math.sqrt(1 - e) * Math.sin(f / 2), Math.sqrt(1 + e) * Math.cos(f / 2)); return ((f > Math.PI ? E + 2 * Math.PI : E) - e * Math.sin(E)) / mean; };
+    for (let i = 1; i <= 120; i++) {
+      const f = from + (to - from) * i / 120;
+      r = p / (1 + e * Math.cos(f)); angle = a0 + f - from; t = t0 + since(f) - since(from); up = Math.sqrt(mu / p) * e * Math.sin(f); round = Math.sqrt(mu * p) / r;
+      save(false);
+    }
+  };
+  const burn = (by, speed) => { path.at(-1).on = true; const long = by / power(dv)[0]; t += long; angle += long * round / r; dv += by; up = 0; round = speed; save(false); };
+  const from = Math.atan2(up * Math.sqrt(orbit.p / mu), orbit.p / r - 1);
+  // what is too small to see is left out of the path
+  if (first + second > 0.5) {
+    coast(orbit, from < 0 ? from + 2 * Math.PI : from, from < 0 ? 3 * Math.PI : Math.PI);
+    const speed = Math.sqrt(2 * mu * target / (r * (r + target)));
+    burn(first, speed);
+    if (Math.abs(r / target - 1) > 1e-5) {
+      const then = reach(mu, r, 0, speed), rising = r < target;
+      coast(then, rising ? 0 : Math.PI, rising ? Math.PI : 2 * Math.PI);
+    }
+    burn(second, at.speed);
+  }
+  r = target; up = 0; round = at.speed; dv = best.total; save(false);
+  return { ...out, time: t, path };
+}
+
 /** Lowers f by moving a simplex of points (Nelder and Mead). */
 function descend(f, start, size, rounds) {
   let all = [start, ...start.map((_, i) => start.map((x, k) => k === i ? x + size[i] : x))].map(x => ({ x, y: f(x) }));
@@ -206,6 +295,15 @@ function descend(f, start, size, rounds) {
 /** Whether an engine lifts the ship off the ground.  It needs something to spare. */
 export const lifts = (ground, accel, latitude = 0) => accel > 1.02 * (ground.mu / ground.radius ** 2 - (ground.spin * Math.cos(latitude * Math.PI / 180)) ** 2 * ground.radius);
 
+const WEAK = 1.2;
+/** The weakest push on the way up to about the speed of a low orbit, m/s² */
+function weakest(power, { mu, radius }) {
+  const speed = Math.sqrt(mu / radius);
+  let least = Infinity;
+  for (let x = 0; x <= 1.1; x += 0.02) least = Math.min(least, power(x * speed)[0]);
+  return least;
+}
+const CLIMBS = [[1, 0.97, 0.6, 0.45, 0.25, 0.2, 0.1, 0, 1], [1, 0.98, 0.78, 0.75, 0.7, 0.6, 0.55, 0.4, 1.2], [1, 1, 0.65, 0.5, 0.35, 0.43, 0.42, 0.5, 1.1], [1, 0.9, 0.5, 0.25, 0.15, 0.12, 0, 0, 1]];
 const STARTS = [[1, 0.5, 0.25, 0.08, 0, 0, 1], [1, 1, 0.6, 0.25, 0.05, 0, 1], [0.15, 0.08, 0.03, 0, 0, 0, 1], [0.9, 0.3, 0.05, 0, 0, 0, 0.6]];
 
 /**
@@ -225,7 +323,16 @@ export function launch(ground, { accel, exhaust = Infinity, power = steady(accel
   let best = descend(cost, tried[0].x, size.map(s => 0.4 * s), 80);
   // with stages the best way up is harder to find, so this looks again around what it has
   for (let i = 0; i < tries; i++) best = descend(cost, best.x, size.map(s => (i % 2 ? -0.5 : 0.5) * s), 80);
-  const out = fly(at, ship, best.x, true);
+  let out = fly(at, ship, best.x, true);
+  // stages that are weaker than gravity may do better without a stop on the way
+  if (weakest(power, at) < WEAK * ground.mu / ground.radius ** 2) {
+    const cost = x => push(at, ship, x).total, size = [0.1, 0.1, 0.2, 0.2, 0.15, 0.15, 0.1, 0.1, ground.air ? -0.2 : 0.01];
+    const all = CLIMBS.map(x => descend(cost, x, size, 120)).sort((a, b) => a.y - b.y);
+    let top = all[0];
+    for (let i = 0; i < 3; i++) top = descend(cost, top.x, size.map(s => (i % 2 ? -0.4 : 0.4) * s), 120);
+    const other = push(at, ship, top.x, true);
+    if (other.badness <= 0.05 && (out.badness > 0.05 || other.dv < out.dv)) out = other;
+  }
   if (out.badness > 0.05) return null;
   const { dv, drag, time, burn, last, peak, press, path } = out;
   return { dv, drag, time, burn, last, peak, press, path, orbit: at.speed, turn: at.spin * ground.radius };

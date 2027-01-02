@@ -1,7 +1,7 @@
 # solar-travel
 
 Plans trips between bodies in the Solar System, from a date and a ship: either a delta-v budget and
-an acceleration limit, or an engine (your own or one of 29 real, proposed and fictional drives) and its
+an acceleration limit, or an engine (your own or one of 37 real, proposed and fictional drives) and its
 propellant. It covers the planets, nine dwarf planets and likely candidates, four asteroids, the Sun's
 gravity lens focus at 550 AU, and six nearby stars.
 
@@ -212,7 +212,8 @@ the Rattle backend or the web version.
   landing stays on the ground if those above it can fly home alone. The Apollo lunar module, an example, lands and returns the way it did.
 - **In the planner**, describe the ship by **Vehicle with stages**. Tick **Take off from Earth's surface** to start on the launcher, and **Land on** to use the lander. The trip log says where each
   stage is dropped. `surface.html` shows the flight itself.
-- **How close it is:** a Falcon 9 with nothing recovered comes out at 25 to 28 t to a low orbit, where SpaceX says 22.8. Taking off and landing are worked out
+- **How close it is:** a Falcon 9 with nothing recovered comes out at 28 t to a low orbit, where SpaceX says 22.8, an Atlas V 401
+  without its fairing at 14 t instead of 9.8, and a Saturn V at 150 t instead of 140. These are best cases: the steering is perfect, every stage runs dry, and engines push as hard at sea level as in vacuum. Taking off and landing are worked out
   stage by stage (`app/static/vehicle.js`). Between orbits the solver flies one engine with the same total delta-v, first push and burn time as the stages,
   which makes little difference unless burns fill much of the trip and the stages are very unlike each other.
 - Left out: boosters that burn beside another stage, lower stages that fly back, and thrust lost to air.
