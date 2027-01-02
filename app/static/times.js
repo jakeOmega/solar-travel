@@ -9,6 +9,7 @@ import { Orbits, orbitParams, passes } from "./orbits.js";
 import { openRoute } from "./route.js";
 import { Store } from "./store.js";
 import { fitSlider } from "./sliders.js";
+import { aboutTypical, typicalTrip } from "./typical.js";
 
 const $ = id => document.getElementById(id);
 const YEAR = 365.25;
@@ -49,6 +50,7 @@ function readForm() {
     if (bad) return { problem: `${f.name} must be from ${num(lo)} to ${num(hi)}.` };
     q[f.key] = Math.min(hi, Math.max(lo, v)) * f.per;
   }
+  if (isDv() && $("typical").checked) q.typical = true;
   const wrong = orbiting.read(q);
   if (wrong) return { problem: wrong };
   if (by === "dv") q.within_days = catalog.limits.any_days;
@@ -120,13 +122,15 @@ function address() {
 
 // ---- solving ----
 
+/** The request for a trip.  What is added to the answer later is none of the solver's business. */
+const ask = ({ typical, ...q }, a, b) => orbiting.ask(q, a, b);
 /** What a trip is kept under, or null if it is quick enough to solve again. */
-const lasting = (q, a, b) => q.within_days && q.flybys ? JSON.stringify(orbiting.ask(q, a, b)) : null;
+const lasting = (q, a, b) => q.within_days && q.flybys ? JSON.stringify(ask(q, a, b)) : null;
 
 async function solvePair(q, origin, destination, signal) {
   const name = lasting(q, origin, destination), [before] = name ? await store.recall([name]) : [];
   if (before) return before;
-  const r = await fetch("/api/trips", { method: "POST", body: JSON.stringify(orbiting.ask(q, origin, destination)), signal });
+  const r = await fetch("/api/trips", { method: "POST", body: JSON.stringify(ask(q, origin, destination)), signal });
   if (!r.ok) throw new Error((await r.json()).error);
   let best = null, error = null;
   for await (const m of lines(r.body)) {
@@ -144,7 +148,7 @@ const same = (a, b) => ["date", "dv_km_s", "accel_g", "may_wait", "within_days",
 
 /** Whether the trips on the map stand with settings q, and only what is added for the ground at their ends changes. */
 const onlyGround = q => query && !request && !$("mapbox").classList.contains("stale") && same(q, query) && picked().join() === ids.join()
-  && ["from_surface", "to_surface"].some(k => q[k] !== query[k]);
+  && ["from_surface", "to_surface", "typical"].some(k => q[k] !== query[k]);
 function reground(q) {
   use(q);
   recount();
@@ -237,8 +241,10 @@ function groundDv(a, b) {
   const up = flights.up.get(a), down = flights.down.get(b);
   return up === null || down === null ? null : (up ?? 0) + (down ?? 0);
 }
+/** What the way between counts as on a map of delta-v, km/s */
+const between = t => query.typical ? typicalTrip(t.dv_used_km_s) : t.dv_used_km_s;
 /** What a trip from a to b counts as on the map: days or km/s, or null if it can't be flown */
-const sizeOf = (t, a, b) => isDv() ? groundDv(a, b) === null ? null : t.dv_used_km_s + groundDv(a, b) : t.arrive_day - ($("count").value === "underway" ? t.depart_day : 0);
+const sizeOf = (t, a, b) => isDv() ? groundDv(a, b) === null ? null : between(t) + groundDv(a, b) : t.arrive_day - ($("count").value === "underway" ? t.depart_day : 0);
 const say = x => isDv() ? `${num(x)} km/s` : duration(x);
 /** The size of the trip from a to b, or null when none was found. */
 function oneWay(a, b, from = trips) {
@@ -535,7 +541,7 @@ function route({ via, depart_day, arrive_day, kind }) {
 }
 /** Opens the trip from a to b that the map's number comes from in the planner, with the same rules. */
 function showRoute(a, b) {
-  const answer = trips.get(key(a, b)), { trip } = answer, { within_days, may_wait, flybys, flyby_patience, flyby_burn_km_s, ...rest } = query;
+  const answer = trips.get(key(a, b)), { trip } = answer, { within_days, may_wait, flybys, flyby_patience, flyby_burn_km_s, typical, ...rest } = query;
   // the animation also uses trips found for other dates
   const q = { ...rest, origin: a, destination: b, date: trip.from ?? shownDate };
   if (!isDv()) q.may_wait = may_wait;
@@ -544,13 +550,13 @@ function showRoute(a, b) {
     Object.assign(q, { goal: now ? "least-now" : "least", flybys: pass }, by === "deadline" && { within_days }, now && pass && { flyby_patience, flyby_burn_km_s });
   }
   strip.pause();
-  openRoute(new URLSearchParams(q), `${names[a]} to ${names[b]}`, `${say(sizeOf(trip, a, b))} on the map for ${new Date(shownDate).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}`);
+  openRoute(new URLSearchParams(q), `${names[a]} to ${names[b]}`, `${say(sizeOf(trip, a, b))} on the map${typical ? ", as the typical case," : ""} for ${new Date(shownDate).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}`);
 }
 /** How the delta-v of a trip divides between the ground at its ends and the way between, in words.  Nothing if it never touches the ground. */
 function split(trip, a, b) {
   const up = flights.up.get(a), down = flights.down.get(b);
   if (up == null && down == null) return "";
-  return `${listed([up != null && `${num(up)} to take off`, `${num(trip.dv_used_km_s)} from orbit to orbit`, down != null && `${num(down)} to land`].filter(Boolean))}. `;
+  return `${listed([up != null && `${num(up)} to take off`, `${num(between(trip))} from orbit to orbit`, down != null && `${num(down)} to land`].filter(Boolean))}. `;
 }
 /** Shows one trip of the table above the map. */
 function showTrip(a, b) {
@@ -675,6 +681,8 @@ function results() {
   }
   for (const [text, warn] of orbiting.notes(query, ids)) note(text, warn);
   groundNotes();
+  if (query.typical) note(aboutTypical({ up: flights.up.size, down: flights.down.size && "ground", trip: true }) + (flights.down.size ? " Landing through air gets 4% and 30 seconds of hovering instead of the 20%." : ""));
+  else if (isDv()) note("Every figure is the best case. Tick the box for the typical case to add a margin for real flights.");
   if (isDv() && ids.some(id => isDistant(id) && id !== "lens-focus")) note("Delta-v to and from stars is rough. Trips that slow are not always solved, so a cheaper one may exist.", true);
   const slow = isDv() ? 0 : all.filter(t => t.arrive_day > 15 * YEAR).length;
   const starry = ids.some(id => isDistant(id) && id !== "lens-focus");
@@ -716,7 +724,7 @@ function groundNotes() {
   const { up, down } = flights, sites = ids.filter(id => up.has(id) || down.has(id)), ways = groundWays();
   if (!sites.length) return;
   const text = ways.map(([, , way]) => way === "land" ? "land on the ground" : "take off from the ground");
-  note(`Trips ${listed(text)}, by way of those orbits. Each flight between ground and orbit is the best case for a ship without stages${down.size ? ", with a heat shield where there is air" : ""}.`);
+  note(`Trips ${listed(text)}, by way of those orbits. Each flight between ground and orbit is for a ship without stages${down.size ? ", with a heat shield where there is air" : ""}.`);
   const none = ids.filter(id => !sites.includes(id));
   if (none.length) note(`There is no ground to use at ${listed(none.map(id => id === "sun" ? "the Sun" : names[id]))}, so trips there stay in space.`);
   for (const [m, , way] of ways) {
@@ -777,7 +785,7 @@ async function recount(keepView = false) {
 }
 
 /** Settings without the ground at the ends: the same trips serve with it and without. */
-const inSpace = ({ from_surface, to_surface, ...q }) => q;
+const inSpace = ({ from_surface, to_surface, typical, ...q }) => q;
 /** That the trips shown start or end on the ground, in a title */
 const onGround = ({ from_surface, to_surface }) => from_surface ? to_surface ? ", surface to surface" : ", with takeoff" : to_surface ? ", with landing" : "";
 
@@ -813,7 +821,7 @@ function listen() {
     changed();
   });
   for (const id of ["leave-now", "exact", "flybys"]) $(id).addEventListener("change", refresh);
-  for (const id of ["date", "may-wait", "flybys", "leave-now", "patience", "flyby-burn", "every-pair"]) $(id).addEventListener("change", () => changed());
+  for (const id of ["date", "may-wait", "flybys", "leave-now", "patience", "flyby-burn", "every-pair", "typical"]) $(id).addEventListener("change", () => changed());
   for (const id of ["count", "cost", "exact", "ways"]) $(id).addEventListener("change", () => {
     // which trips get flybys may have changed
     if ((id === "exact" || id === "ways") && atOnce() && $("flybys").checked && !everyPair()) changed(); else recount();
@@ -881,6 +889,7 @@ function fromAddress() {
   $("every-pair").checked = p.get("every_pair") === "true";
   $("leave-now").checked = isDv() && !q.may_wait;
   $("flybys").checked = q.flybys;
+  $("typical").checked = p.get("typical") === "true";
   refresh();
   setCenter(null);
   $("date").value = q.date;
@@ -921,7 +930,7 @@ try {
     recall: jobs => jobs.length && jobs[0][0].within_days && jobs[0][0].flybys ? store.recall(jobs.map(([q, a, b]) => lasting({ ...q, flybys: mayPass(q, a, b) }, a, b) ?? "")) : [],
     pace, begin, ended() { if (cut) changed(); },
     title: () => !isDv() ? `Travel time on ${num(query.dv_km_s)} km/s, ${num(query.accel_g)} g`
-      : `Minimum delta-v${atOnce() ? { out: ` from ${names[center]}`, back: ` to ${names[center]}`, both: "" }[ways()] + ", leaving on the date" : ""}${onGround(query)}`,
+      : `Minimum delta-v${atOnce() ? { out: ` from ${names[center]}`, back: ` to ${names[center]}`, both: "" }[ways()] + ", leaving on the date" : ""}${query.typical ? ", typical case" : ""}${onGround(query)}`,
     scale: () => $("ring-key").textContent,
     aim: from => (a, b) => target(a, b, from),
     saved: address, say, what: () => isDv() ? "minimum delta-v" : "travel time",

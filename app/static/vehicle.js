@@ -9,6 +9,7 @@
 //
 // Delta-v is counted as in the solver, where that of several stages adds up at any speed.
 import { G0, land, launch } from "./ascent.js";
+import { typicalFlight } from "./typical.js";
 
 /** The most any exhaust can have, which is light's, and the least that the solver takes, s */
 const ISP = [100, 30570322];
@@ -68,10 +69,12 @@ export function standIn(stack, from = 0, to = stack.dv) {
 const pull = ground => ground.mu / ground.radius ** 2 / G0;
 const say = (x, n = 3) => x.toLocaleString("en", Math.abs(x) >= 10 ** (n - 1) ? { maximumFractionDigits: 0 } : { maximumSignificantDigits: n });
 
-/** What the last stage of a vehicle needs to land by itself from a circular orbit: { reserve: propellant, t, landing }, or null if its engines are too weak */
+/** What the last stage of a vehicle needs to land by itself from a circular orbit: { reserve: propellant, t, landing }, or null if its engines are too weak.  typical: the same in the typical case */
 const landAgain = (vehicle, ground, altitude, latitude) => {
   const last = vehicle.stages.at(-1), { end, stages: [{ ve }] } = stackOf({ stages: [last] }, 0), down = land(ground, { accel: end, exhaust: ve, altitude, latitude });
-  return down && { reserve: last.dry_t * Math.expm1(down.dv / ve), landing: { dv: down.dv / 1e3, days: down.time / 86400 } };
+  if (!down) return null;
+  const keep = dv => ({ reserve: last.dry_t * Math.expm1(dv / ve), landing: { dv: dv / 1e3, days: down.time / 86400 } });
+  return { ...keep(down.dv), typical: keep(typicalFlight("land", ground, down)) };
 };
 const fits = (vehicle, kept) => kept.reserve < 0.999 * vehicle.stages.at(-1).propellant_t;
 /** The same, or null too if that stage doesn't hold as much */
@@ -85,6 +88,7 @@ export function reserveFor(vehicle, ground, altitude, latitude) {
  *   dv: what the flight takes.  have: what the launcher has for it.  reserve: propellant it keeps, t, to land with landing.dv
  *   flight, stack: see launch and stackOf
  *   problem: why it can't do it, if it can't
+ *   typical: dv, have, reserve, landing and problem in the typical case, for the same path.  Only if it gets to orbit at all.  See typical.js
  * cargo: t.  altitude: m.  place: what to call the body
  */
 export function lift(vehicle, cargo, ground, altitude, place, more = {}) {
@@ -95,6 +99,8 @@ export function lift(vehicle, cargo, ground, altitude, place, more = {}) {
     if (!fits(vehicle, kept)) return { ...out, problem: `${vehicle.name} can't land again: its last stage would need ${say(kept.reserve)} t of propellant for that, and holds ${say(last.propellant_t)} t.` };
     Object.assign(out, kept);
   }
+  const { typical: kept } = out;
+  delete out.typical;
   const stack = out.stack = stackOf(vehicle, cargo, out.reserve), flight = launch(ground, { accel: stack.accel, power: stack.power, tries: 1, altitude, ...more });
   out.have = stack.dv;
   if (!flight) {
@@ -104,6 +110,11 @@ export function lift(vehicle, cargo, ground, altitude, place, more = {}) {
   }
   Object.assign(out, { flight, dv: flight.dv / 1e3, days: flight.time / 86400 });
   if (out.dv > out.have) out.problem = `${vehicle.name} runs out of propellant before it gets to orbit. That takes ${say(out.dv)} km/s, and it has ${say(out.have)} km/s${out.reserve ? " besides what it keeps to land" : ""}.`;
+  const typical = out.typical = { reserve: 0, ...kept, dv: typicalFlight("launch", ground, flight) / 1e3 };
+  // no less than nothing, if it can't even hold that much
+  typical.have = typical.reserve ? stackOf(vehicle, cargo, Math.min(typical.reserve, 0.999 * last.propellant_t)).dv : out.have;
+  if (kept && !fits(vehicle, kept)) typical.problem = `${vehicle.name} holds too little propellant to land again.`;
+  else if (typical.dv > typical.have) typical.problem = `${vehicle.name} falls ${say(typical.dv - typical.have, 2)} km/s short of orbit.`;
   return out;
 }
 
@@ -114,12 +125,13 @@ export function ride(vehicle, ground, altitude, place) {
   return lift(launcher, mass, ground, altitude, place);
 }
 
-/** The most that a vehicle can take to an orbit, t, or 0 if it can't even get there empty.  `pause` is awaited between flights, and ends the search if it gives true. */
-export async function mostPayload(vehicle, ground, altitude, pause = async () => false) {
+/** The most that a vehicle can take to an orbit, t, or 0 if it can't even get there empty.  typical: whether to go by the typical case.  `pause` is awaited between flights, and ends the search if it gives true. */
+export async function mostPayload(vehicle, ground, altitude, pause = async () => false, typical = false) {
   const spare = async cargo => {
     if (await pause()) return null;
-    const { problem, have, dv, flight } = lift(vehicle, cargo, ground, altitude, "");
-    return flight ? have - dv : problem ? -Infinity : null;
+    const all = lift(vehicle, cargo, ground, altitude, ""), { have, dv, problem } = typical && all.typical || all;
+    if (!all.flight) return all.problem ? -Infinity : null;
+    return typical && problem ? Math.min(have - dv, -1e-9) : have - dv;
   };
   let lo = 0, left = await spare(0);
   if (left === null) return null;

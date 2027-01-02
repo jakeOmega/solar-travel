@@ -5,6 +5,7 @@ import { DRIVES, GROUPS } from "./drives.js";
 import { EXAMPLES } from "./examples.js";
 import { fromFile, get, isExample, newId, offer, remove, same, save, saved, toFile } from "./garage.js";
 import { groundOf } from "./surface-data.js";
+import { aboutTypical } from "./typical.js";
 import { LIMITS, fromAddress, inAddress, lift, mostPayload, own, problemIn, ride } from "./vehicle.js";
 
 const $ = id => document.getElementById(id);
@@ -189,31 +190,42 @@ async function tryOut(trip) {
   const on = v.launcher, trip1 = on ? ride(v, ground, altitude, place) : lift(v, v.payload_t, ground, altitude, place), by = on ?? v;
   box.replaceChildren();
   const where = `a circular orbit ${num(ground.orbit.usual)} km above ${place}`;
+  const typical = trip1.typical;
   if (trip1.problem) {
     add(box, "p", trip1.problem, on ? "warn" : "");
     if (!on) add(box, "p", "That doesn't matter if it starts in orbit. Otherwise choose a launcher under Gets to orbit, or add a stage below.", "hint");
   } else {
     add(box, "p", on ? `${on.name} takes it to ${where}, with its tanks still full.` : `It gets to ${where} with its full payload.`);
+    if (typical.problem) add(box, "p", `That holds only in the best case. Typically, ${typical.problem}`, "warn");
     trip.from_surface = true;
     $("to-planner").href = "./#" + new URLSearchParams(trip);
   }
   if (trip1.dv) {
-    const dl = add(box, "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
-    row("Delta-v to orbit", `${num(trip1.dv)} km/s`);
-    row(on ? "The launcher has" : "It has", `${num(trip1.have)} km/s`);
-    if (!trip1.problem) row("Left in orbit", `${num(trip1.have - trip1.dv)} km/s`);
-    row("Time", duration(trip1.days));
-    if (trip1.landing) row("Kept to land again", `${tons(trip1.reserve)}, ${num(trip1.landing.dv, 2)} km/s`);
+    const table = add(box, "table"), head = add(add(table, "thead"), "tr"), rows = add(table, "tbody"), both = [trip1, typical];
+    for (const text of ["", "Best case", "Typical"]) add(head, "th", text).scope = "col";
+    const line = (label, show) => { const tr = add(rows, "tr"); add(tr, "th", label).scope = "row"; for (const c of both) add(tr, "td", show(c)); };
+    line("Delta-v to orbit, km/s", c => num(c.dv));
+    line(on ? "The launcher has" : "It has", c => num(c.have));
+    line("Left in orbit", c => c.have < c.dv ? "none" : num(c.have - c.dv));
+    if (trip1.landing) line("Kept to land again, t", c => num(c.reserve));
+    const dl = add(box, "dl");
+    add(dl, "dt", "Time to orbit"); add(dl, "dd", duration(trip1.days));
+    add(box, "p", aboutTypical({ up: true, down: trip1.landing && (ground.air ? "air" : "ground") }), "hint");
   }
   if (on) return;
   const line = add(box, "p", "Looking for the most it can lift…", "hint");
-  const most = await mostPayload(v, ground, altitude, async () => { await new Promise(done => setTimeout(done)); return mine !== turn; });
+  const pause = async () => { await new Promise(done => setTimeout(done)); return mine !== turn; };
+  const best = await mostPayload(v, ground, altitude, pause);
+  if (best === null || mine !== turn) return;
+  if (!best) return line.textContent = `It can't get to orbit from ${place} even without payload.`;
+  line.textContent = `The most it can lift there is ${tons(best)} in the best case. Working out the typical case…`;
+  const most = await mostPayload(v, ground, altitude, pause, true);
   if (most === null || mine !== turn) return;
-  if (!most) return line.textContent = `It can't get to orbit from ${place} even without payload.`;
   line.className = "";
-  line.textContent = `The most it can take there is about ${tons(most)}${by.returns ? ", and still land" : ""}.`;
+  line.textContent = `The most it can take there${by.returns ? ", and still land," : ""} is ${most ? `typically about ${tons(most)}, and ${tons(best)} in the best case` : `${tons(best)} in the best case. Typically it can't get there even without payload`}.`;
+  if (!most) return;
   if (Math.abs(v.payload_t / most - 1) < 0.01) return;
-  const b = add(box, "button", "Set as max payload");
+  const b = add(box, "button", "Set the typical one as max payload");
   b.type = "button";
   b.onclick = () => { v.payload_t = most; $("payload").value = exact(most); $("payload").setAttribute("aria-invalid", false); changed(); };
 }

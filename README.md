@@ -186,7 +186,7 @@ It shows the delta-v and where that goes, the path to scale, and the same ship a
 - **Landing without air** is the same flight backward, for a ship that lands with empty tanks.
 - **Landing through air** is a short burn out of orbit, a fall behind a heat shield without lift or parachutes, and a last burn that ends at
   the ground. An engine too weak to stop that fall in time brakes all the way from orbit.
-- These are best cases. With a good chemical engine, Earth takes about 8.6 km/s, or 9.1 before the ground's 0.46 km/s. Real rockets need some 5 to 10% more.
+- These are best cases. With a good chemical engine, Earth takes about 8.6 km/s, or 9.1 before the ground's 0.46 km/s. The page shows the [typical case](#best-and-typical-cases) next to them.
 - **In the planner**, tick **Take off from Earth's surface** or **Land on Mars**, or whatever the two ends are. The trip then goes by way of the orbits it
   counts anyway. What the two flights need comes out of the ship's budget, and their time counts. Landing propellant is carried all the way.
   The ship's own engine has to lift it, so weak engines can't do this.
@@ -195,6 +195,22 @@ It shows the delta-v and where that goes, the path to scale, and the same ship a
 - The pages do these sums themselves (`app/static/ascent.js`, `app/static/legs.js`), so a backend needs nothing extra beyond the sizes, masses and
   orbits in its catalog. The Python version doesn't send those, so it lacks this.
 - Phobos, which has no lasting orbits, and the giant planets, which have no ground, are left out.
+
+## Best and typical cases
+
+The main numbers are best cases: perfect steering, no surprises and empty tanks at the end. The planner, the page for taking off and landing and the one for
+vehicles also show a typical case. The map by minimum delta-v has a box that switches to it. `app/static/typical.js` holds the margins it adds to the delta-v:
+
+| Part | Margin | Where it comes from |
+|---|---|---|
+| Taking off | 4% | Falcon 9, Zenit 2 and Antares 230 have 3.4, 5.0 and 3.2% more than the best case with their published payloads. Apollo's planners counted on 3.6% more at the Moon. |
+| Landing on the engine all the way | 20% | Apollo's plan took 21% more than the best case ([NASA TN D-6846](https://ntrs.nasa.gov/citations/19720018205)) |
+| Landing through air | 4%, and 30 s of hovering | Apollo's allowances for picking a spot and hovering. Not checked against a real landing. |
+| Between orbits | 5% | A usual margin for course corrections and a reserve, not a measured one |
+
+- For the soonest arrival, the planner solves the trip a second time with what the margins leave of the budget, and carries the reserve to the end.
+  For the least delta-v or propellant it adds the margins to the best trip. A search for the lowest acceleration has no typical case.
+- The maps by travel time, the race, the launch windows and the grand tour show best cases only. A 5% smaller budget gives about the typical case there.
 
 ## Build vehicles with stages
 
@@ -209,7 +225,8 @@ the Rattle backend or the web version.
   Only its last stage lands.
 - **In the planner**, describe the ship by **Vehicle with stages**. Tick **Take off from Earth's surface** to start on the launcher. The trip log says where each
   stage is dropped. `surface.html` shows the flight itself.
-- **How close it is:** a Falcon 9 with nothing recovered comes out at 25 to 28 t to a low orbit, where SpaceX says 22.8. Taking off and landing are worked out
+- **How close it is:** a Falcon 9 with nothing recovered lifts 25.7 t to a 200 km orbit in the best case and typically 22.9 t, where SpaceX says 22.8.
+  Upper stages that start below about 0.7 g come out worse than real ones, which climb higher first: Atlas V 401, Delta IV Medium and Saturn IB do. Taking off and landing are worked out
   stage by stage (`app/static/vehicle.js`). Between orbits the solver flies one engine with the same total delta-v, first push and burn time as the stages,
   which makes little difference unless burns fill much of the trip and the stages are very unlike each other.
 - Left out: boosters that burn beside another stage, lower stages that fly back, and thrust lost to air.
