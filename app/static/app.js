@@ -1,11 +1,13 @@
 import { findLowest, roundUp, safeArrival, soonestArrival } from "./arrive.js";
 import { AU_KM, abilities, add, budgetsFor, capital, centerOf, distance, duration, getJSON, kilometers, lines, list, moonPasses, moonPassesNote, moonsOf, namesOf, num, offerPlaces, orbitsFor, skyFor, standing } from "./common.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
+import { between, endsOn, legsOf, startsOn, whole } from "./legs.js";
 import { SkyMap, around, bodyAt, locate } from "./map.js";
 import { OnboardPanel, fromSun } from "./onboard.js";
 import { momentsOf, player } from "./playback.js";
 import { Orbits, arrivalSpeed, orbitParams, passes } from "./orbits.js";
 import { fitSlider } from "./sliders.js";
+import { groundOf } from "./surface-data.js";
 
 const $ = id => document.getElementById(id);
 const DAY_MS = 86400000, C_KM_S = 299792.458;
@@ -76,6 +78,12 @@ function fitBudget() {
   if (typed("dv") > 0) $("dv-slide").value = Math.log10(typed("dv"));
 }
 
+/** Taking off and landing, if the trip in q includes them: see legs.js */
+const legs = q => legsOf(isLeast(q.goal) ? { ...q, dv_km_s: null } : q, [q.origin, q.destination].map(id => {
+  const ground = (q.from_surface || q.to_surface) && groundOf(catalog, id);
+  return ground && [ground, orbiting.altitude(q, id), names[id]];
+}), budgets(q)[0], !!GOALS[q.goal]);
+
 const budget = q => q.ship ? abilities(q.ship).dv : q.dv_km_s;
 
 /** The request with one input set to x. */
@@ -126,6 +134,10 @@ function readForm() {
   if (q.origin === q.destination) return { problem: "Pick two different bodies." };
   const wrong = orbiting.read(q);
   if (wrong) return { problem: wrong };
+  const { weak, short } = legs(q);
+  // a search for the acceleration or the propellant can put that right, except for a landing, which is with empty tanks
+  if (weak && goal !== "accel" && !(goal === "ratio" && weak.way === "launch")) return { problem: weak.text };
+  if (short && (!goal || goal === "accel")) return { problem: short };
   if (isLeast(goal)) Object.assign(q, { goal }, rules, goal === LEAST_NOW && { may_wait: false });
   else if (goal) {
     Object.assign(q, { goal, arrive_by: $("arrive-by").value });
@@ -219,12 +231,14 @@ async function search(q) {
   say();
   try {
     const [lo, hi] = searchRange(q, q.goal), by = deadline(q), guesses = new Map();
-    const ask = async body => {
-      const r = await fetch("/api/trips", { method: "POST", body, signal });
+    const ask = async q => {
+      const ends = legs(q);
+      if (ends.weak || ends.short && !q.found?.least) { await new Promise(done => setTimeout(done)); return []; }
+      const r = await fetch("/api/trips", { method: "POST", body: requestBody(q), signal });
       if (!r.ok) throw new Error((await r.json()).error);
       const all = [];
       for await (const { trip, error } of lines(r.body)) {
-        if (trip) all.push(trip);
+        if (trip) all.push(whole(trip, ends));
         if (error) failed++;                     // one failed solve is not the end of the search
       }
       tried++;
@@ -234,7 +248,7 @@ async function search(q) {
     let found = await findLowest({
       lo, hi, by, start: cheap?.x,
       solve: async x => {
-        const all = await ask(requestBody(withValue(q, q.goal, x)));
+        const all = await ask(withValue(q, q.goal, x));
         guesses.set(x, soonestArrival(all));
         // trips that guess where moons are need less than real ones, so a search for the least would end on those
         return soonestArrival(all.filter(t => !t.moon_guess));
@@ -242,7 +256,7 @@ async function search(q) {
     });
     if (cheap && found.lowest === cheap.x) found.least = cheap.least;
     if (found.lowest === null && [...guesses.values()].some(day => day !== null && day <= by)) {
-      found = await findLowest({ lo, hi, by, solve: async x => guesses.has(x) ? guesses.get(x) : soonestArrival(await ask(requestBody(withValue(q, q.goal, x)))) });
+      found = await findLowest({ lo, hi, by, solve: async x => guesses.has(x) ? guesses.get(x) : soonestArrival(await ask(withValue(q, q.goal, x))) });
       found.guess = true;
     }
     clearInterval(clock);
@@ -276,7 +290,7 @@ async function cheapest(q, by, lo, hi, ask) {
   for (let i = 0; i < 4; i++) {
     const least = { within_days: by, accel_g: ratio ? abilities(withValue(q, "ratio", x).ship).start : q.accel_g };
     let all;
-    try { all = await ask(requestBody({ ...q, found: { least } })); } catch (e) {
+    try { all = await ask({ ...withValue(q, q.goal, x), found: { least } }); } catch (e) {
       if (signalled(e)) throw e;
       return best;                               // too short a time for that search, or an engine too weak
     }
@@ -297,14 +311,15 @@ const signalled = e => e.name === "AbortError";
 
 /** The request itself, without what only the page uses. */
 function requestBody({ goal, arrive_by, found, neptune, ...q }) {
-  const ask = orbiting.ask(q, q.origin, q.destination);
+  const ends = legs({ ...q, goal }), ask = between(orbiting.ask(q, q.origin, q.destination), ends);
+  const sooner = days => days >= catalog.limits.any_days ? days : Math.max(days - ends.days, Math.min(days, center(q) ? 0.1 : catalog.limits.within_days[0]));
   if (found?.least) {
     const { dv_km_s, ship, ...rest } = ask;
-    return JSON.stringify({ ...rest, ...found.least });
+    return JSON.stringify({ ...rest, ...found.least, within_days: sooner(found.least.within_days) });
   }
   if (!isLeast(goal)) return JSON.stringify(ask);
   const { dv_km_s, may_wait, ...rest } = ask;
-  return JSON.stringify({ within_days: catalog.limits.any_days, ...rest, ...(goal === LEAST_NOW && { may_wait: false }) });
+  return JSON.stringify({ ...rest, within_days: sooner(rest.within_days ?? catalog.limits.any_days), ...(goal === LEAST_NOW && { may_wait: false }) });
 }
 /** Whether q asks for the least delta-v, on any date or its own */
 const least = q => isLeast(q.goal);
@@ -325,6 +340,8 @@ async function solve(q) {
   $("to-race").href = "race.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, may_wait, ...ends });
   $("to-launch").href = "launch.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, ...(accel_g && { accel_g }), ...ends });
   $("to-reach").href = "reach.html" + location.hash;
+  const site = [q.origin, q.destination].find(id => groundOf(catalog, id));
+  $("to-ground").href = site ? surfaceAddress(q, site === q.origin ? "launch" : "land", site) : "surface.html";
   $("to-launch").hidden = [q.origin, q.destination].some(id => isDistant(id) || id === "sun" || moon(id));     // that chart knows only what circles the Sun
   $("to-reach").hidden = !!moon(q.origin);
   $("results").classList.add("stale");
@@ -344,8 +361,10 @@ async function solve(q) {
     const rings = await orbitsFor(catalog, q.date, [q.origin, q.destination], signal, center(q));
     const r = await fetch("/api/trips", { method: "POST", body: requestBody(q), signal });
     if (!r.ok) throw new Error((await r.json()).error);
+    const ends = legs(q);
     for await (const msg of lines(r.body)) {
       if (msg.error) throw new Error(msg.error);
+      if (msg.trip) msg.trip = whole(msg.trip, ends);
       if (msg.trip?.moon_guess && q.found && !q.found.guess) continue;
       const days = Math.max(1, msg.trip?.arrive_day ?? 1);
       // until the first answer, `trips` are those of the query before
@@ -358,7 +377,7 @@ async function solve(q) {
       if (msg.trip) {
         trips = standing([...trips, msg.trip]);
         picked &&= trips.includes(shown);
-        trips.sort((a, b) => least(q) ? a.dv_used_km_s - b.dv_used_km_s : a.arrive_day - b.arrive_day);
+        trips.sort((a, b) => least(q) ? a.dv_used_km_s - b.dv_used_km_s : endsOn(a) - endsOn(b));
         searching = trips[0].moon_guess ? "Found a trip. Working out where the moons will be…" : `Found a trip. Looking for a ${least(q) ? "cheaper" : "faster"} one…`;
         if (picked) results(); else show(trips[0]);
       } else {
@@ -443,17 +462,19 @@ function results() {
   }
   const fine = short(t);
   add($("answer"), "p", goal ? goal.show(query.goal === "ratio" ? query.ship.propellant_ratio : query[NUMBERS[query.goal][0]])
-    : least(query) ? `${num(t.dv_used_km_s)} km/s` : duration(t.arrive_day - t.depart_day), "big");
+    : least(query) ? `${num(t.dv_used_km_s)} km/s` : duration(endsOn(t) - startsOn(t)), "big");
   add($("answer"), "p", goal ? `${goal.lowest[0].toUpperCase() + goal.lowest.slice(1)} found that reaches ${names[query.destination]} by ${by}. ${how(t)}.`
     : `${least(query) ? `Lowest delta-v found for ${route}` : route}. ${how(t)}.`, "how");
   if (pending()) add($("answer"), "p", pending(), "pending");
   else if (triesFlybys(query) && !trips.some(o => o.via.length)) add($("answer"), "p", "No cheaper route with flybys was found.", "how");
   const dl = add($("answer"), "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
-  if (goal || least(query)) row("Trip length", duration(t.arrive_day - t.depart_day));
-  row("Leave", when(t.depart_day, fine));
-  if (t.depart_day >= 1) row("Wait first", duration(t.depart_day));
-  row("Arrive", when(t.arrive_day, fine));
+  if (goal || least(query)) row("Trip length", duration(endsOn(t) - startsOn(t)));
+  row(t.up ? "Lift off" : "Leave", when(startsOn(t), fine));
+  if (startsOn(t) >= 1) row("Wait first", duration(startsOn(t)));
+  row(t.down ? "Touch down" : "Arrive", when(endsOn(t), fine));
   if (!least(query)) row("Delta-v used", `${num(t.dv_used_km_s)} of ${num(budget(query))} km/s`);
+  if (t.up) row("For taking off", `${num(t.up.dv)} km/s`);
+  if (t.down) row("For landing", `${num(t.down.dv)} km/s`);
   if (query.ship) {
     const { dry_t, propellant_ratio } = query.ship, full = dry_t * propellant_ratio;
     const used = dry_t * (1 + propellant_ratio) * -Math.expm1(-t.dv_used_km_s / abilities(query.ship).ve);
@@ -473,14 +494,20 @@ function results() {
       const b = add($("others"), "button");
       b.type = "button";
       b.setAttribute("aria-pressed", o === t);
-      add(b, "span", how(o)); add(b, "span", duration(o.arrive_day - o.depart_day));
-      add(b, "small", `Leaves ${when(o.depart_day)}, arrives ${when(o.arrive_day)}`);
+      add(b, "span", how(o)); add(b, "span", duration(endsOn(o) - startsOn(o)));
+      add(b, "small", `Leaves ${when(startsOn(o))}, arrives ${when(endsOn(o))}`);
       b.onclick = () => { picked = true; show(o); };
     }
   }
 
   add($("log"), "h2", "Trip log");
-  const ol = add($("log"), "ol");
+  const ol = add($("log"), "ol"), ground = (way, leg, id, day) => {
+    const a = add(add(ol, "li"), "a", way === "land" ? `Land on ${names[id]}` : `Take off from ${names[id]}`);
+    a.href = surfaceAddress(query, way, id);
+    add(a, "small", when(day, fine));
+    add(a, "small", `${num(leg.dv)} km/s, ${duration(leg.days)} ${way === "land" ? "from" : "to"} orbit. See this flight`);
+  };
+  if (t.up) ground("launch", t.up, query.origin, startsOn(t));
   for (const e of t.events) {
     const b = add(add(ol, "li"), "button"), body = names[e.body];
     b.type = "button";
@@ -495,6 +522,7 @@ function results() {
     if (e.moon_dates?.length) add(b, "small", e.moon_dates.map((day, i) => `${i + 1}. ${names[e.moons[i]]}, ${when(day)}`).join("; "));
     b.onclick = () => { stop(); setDay(e.day); };
   }
+  if (t.down) ground("land", t.down, query.destination, endsOn(t));
 
   const others = t.center ? "moons" : "planets";
   const burning = t.events.reduce((s, e) => s + e.burn_days, 0) / (t.arrive_day - t.depart_day);
@@ -538,6 +566,14 @@ function results() {
   }
   if (t.center) note(`Dates and distances are around ${hub(t)}, with the pull of ${hub(t)} only. The Sun's pull is left out, and a moon's counts only for flybys of it and orbits around it. Moons are within about a degree of where they really are.`);
   for (const [text, warn] of orbiting.notes(query, ends)) note(text, warn);
+  if (t.up || t.down) note(`${[t.up && "Taking off", t.down && "landing"].filter(Boolean).join(" and ").replace(/^l/, "L")} ${t.up && t.down ? "are" : "is"} counted with the ship's own engine, over the equator and in the best case.`
+    + (t.down && groundOf(catalog, query.destination).air ? " From orbit, the air does much of the braking, so the ship needs a heat shield. Slowing down into the orbit is still up to the engine." : "") + (query.ship && t.down ? " It touches down with empty tanks." : ""));
+}
+
+/** The page that shows a flight at one end of q, with the same ship */
+function surfaceAddress(q, way, id) {
+  const ship = q.ship ? { ...q.ship, ...($("drive").value && { drive: $("drive").value }) } : { accel_g: q.accel_g };
+  return "surface.html#" + new URLSearchParams({ way, body: id, orbit_km: orbiting.altitude(q, id), ...ship });
 }
 
 /** Puts a distant place next to the planets: on a scale one can picture, and by the time this ship takes. */
@@ -648,7 +684,7 @@ function setDay(d) {
   if (pending()) add(box, "div", pending(), "pending");
   $("time").setAttribute("aria-valuetext", when(d, fine));
   const r = Math.hypot(...map.shipAt(d));
-  if (d < t.depart_day) add(box, "span", `Waiting at ${names[query.origin]}`);
+  if (d < t.depart_day) add(box, "span", `${t.up && d > startsOn(t) ? "Taking off from" : "Waiting at"} ${names[query.origin]}`);
   else {
     const p = t.path, [i, f] = locate(p.day, d);
     const v = p.speed_km_s[i] + f * (p.speed_km_s[i + 1] - p.speed_km_s[i]);
@@ -775,7 +811,7 @@ try {
   for (const [id, [key]] of Object.entries(NUMBERS)) fitSlider($(id + "-slide"), catalog.limits[key]);
   if (catalog.limits.ship) fitSlider($("ratio-slide"), catalog.limits.ship.propellant_ratio);
   else $("mode-row").hidden = true;            // a backend that only takes delta-v and acceleration
-  orbiting = new Orbits($("orbit-options"), catalog, { few: true, shown: () => [$("origin").value, $("destination").value], changed });
+  orbiting = new Orbits($("orbit-options"), catalog, { few: true, surfaces: true, shown: () => [$("origin").value, $("destination").value], changed });
   listen();
   orbiting.fill(new URLSearchParams(location.hash.slice(1)));
   fillForm(fromAddress());

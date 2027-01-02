@@ -174,6 +174,26 @@ bodies really are.
 - Distances from the Sun are squeezed so that Mercury and Eris fit on one map. **True scale** turns that off.
 - The slider runs faster toward the end, because first arrivals can be days apart and last ones years apart.
 
+## Take off and land
+
+http://localhost:8000/surface.html works out the flight between the ground and a circular orbit, in either direction, for every
+body that has both: 37 planets, dwarf planets, asteroids and moons. Give it an acceleration, or an engine and its propellant.
+It shows the delta-v and where that goes, the path to scale, and the same ship at all the other bodies.
+
+- **Taking off:** the ship burns until its path reaches up to the orbit, coasts there and burns again. The page tries many ways to
+  steer and throttle and keeps the one that takes the least. It counts gravity, the speed the turning ground gives, and air drag. In air, the
+  ship stays below a pressure you can set, and slow enough to need no heat shield.
+- **Landing without air** is the same flight backward, for a ship that lands with empty tanks.
+- **Landing through air** is a short burn out of orbit, a fall behind a heat shield without lift or parachutes, and a last burn that ends at
+  the ground. An engine too weak to stop that fall in time brakes all the way from orbit.
+- These are best cases. With a good chemical engine, Earth takes about 8.6 km/s, or 9.1 before the ground's 0.46 km/s. Real rockets need some 5 to 10% more.
+- **In the planner**, tick **Take off from Earth's surface** or **Land on Mars**, or whatever the two ends are. The trip then goes by way of the orbits it
+  counts anyway. What the two flights need comes out of the ship's budget, and their time counts. Landing propellant is carried all the way.
+  The ship's own engine has to lift it, so weak engines can't do this.
+- The page does these sums itself (`app/static/ascent.js`, `app/static/legs.js`), so a backend needs nothing extra beyond the sizes, masses and
+  orbits in its catalog. The Python version doesn't send those, so it lacks this.
+- Phobos, which has no lasting orbits, and the giant planets, which have no ground, are left out.
+
 ## Draw the travel-time map
 
 http://localhost:8000/times.html solves the trips between every two bodies you tick, both ways, then
@@ -274,6 +294,7 @@ These need the Python version's setup. `backend/README.md` has the checks on the
     .venv/bin/python app/test_app.py
     node app/test_fit.mjs
     node app/test_arrive.mjs
+    node app/test_ascent.mjs
     node app/test_missions.mjs
     node app/test_series.mjs
     node app/test_gif.mjs
@@ -310,5 +331,5 @@ page but the real missions, starts and ends them in circular orbits instead. It 
   burn, and gains from doing it deep in the body's gravity. A weak one spirals out over many turns, which costs more delta-v
   and can take months.
 - From a high orbit, a strong ship may first drop close to the body and burn there. The time to fall counts.
-- Taking off, landing and turning into the orbit's plane are left out. So are Saturn's rings, for altitudes you set.
+- Turning into the orbit's plane is left out. Taking off and landing are too, except in the planner, which can [count them](#take-off-and-land). So are Saturn's rings, for altitudes you set.
 - The real missions page leaves this out, because its figures for the missions are for speeds far from each planet.

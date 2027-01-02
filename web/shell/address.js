@@ -3,7 +3,7 @@
 // other character as a hyphen and its two hex digits.
 
 const NAMES = { planner: "planner.html", map: "times.html", tour: "tour.html", race: "race.html", launch: "launch.html",
-  reach: "reach.html", missions: "missions.html" };
+  reach: "reach.html", missions: "missions.html", surface: "surface.html" };
 export const FILES = new Set(Object.values(NAMES));
 
 export function encode(file, hash) {
