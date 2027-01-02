@@ -14,6 +14,7 @@
 #everywhere td:first-child { padding: 4px 2px; }
 #everywhere td button { border: 0; background: none; min-height: 28px; padding: 3px 4px; width: 100%; text-align: right; }
 #everywhere td button:hover, #everywhere td button[aria-pressed=true] { background: var(--press); }
+#everywhere small { display: inline-block; min-width: 42px; margin-left: 6px; color: var(--soft); font-size: 12.5px; }
 #everywhere p { font-size: 13px; color: var(--soft); margin: 0 0 8px; }
 @media (max-width: 720px) { #charts { grid-template-columns: 1fr; } }
 #results dd { white-space: nowrap; }

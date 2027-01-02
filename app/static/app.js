@@ -1,13 +1,14 @@
 import { findLowest, roundUp, safeArrival, soonestArrival } from "./arrive.js";
 import { AU_KM, abilities, add, budgetsFor, capital, centerOf, distance, duration, getJSON, kilometers, lines, list, moonPasses, moonPassesNote, moonsOf, namesOf, num, offerPlaces, orbitsFor, skyFor, standing } from "./common.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
-import { between, endsOn, legsOf, startsOn, whole } from "./legs.js";
+import { between, endsOn, legsOf, startsOn, typicalDv, typicalEnds, whole } from "./legs.js";
 import { SkyMap, around, bodyAt, locate } from "./map.js";
 import { OnboardPanel, fromSun } from "./onboard.js";
 import { momentsOf, player } from "./playback.js";
 import { Orbits, arrivalSpeed, orbitParams, passes } from "./orbits.js";
 import { fitSlider } from "./sliders.js";
 import { groundOf } from "./surface-data.js";
+import { aboutTypical } from "./typical.js";
 import { get, offer } from "./garage.js";
 import { fromAddress as vehicleIn, inAddress, own, standIn } from "./vehicle.js";
 
@@ -327,8 +328,8 @@ async function cheapest(q, by, lo, hi, ask) {
 const signalled = e => e.name === "AbortError";
 
 /** The request itself, without what only the page uses. */
-function requestBody({ goal, arrive_by, found, neptune, ...q }) {
-  const ends = legs({ ...q, goal }), { vehicle, ...ask } = between(orbiting.ask(q, q.origin, q.destination), ends);
+function requestBody({ goal, arrive_by, found, neptune, typical, ...q }, ends = legs({ ...q, goal })) {
+  const { vehicle, ...ask } = between(orbiting.ask(q, q.origin, q.destination), ends);
   const sooner = days => days >= catalog.limits.any_days ? days : Math.max(days - ends.days, Math.min(days, center(q) ? 0.1 : catalog.limits.within_days[0]));
   if (found?.least) {
     const { dv_km_s, ship, ...rest } = ask;
@@ -338,6 +339,26 @@ function requestBody({ goal, arrive_by, found, neptune, ...q }) {
   const { dv_km_s, may_wait, ...rest } = ask;
   return JSON.stringify({ ...rest, within_days: sooner(rest.within_days ?? catalog.limits.any_days), ...(goal === LEAST_NOW && { may_wait: false }) });
 }
+/** Solves the trip once more with what the typical case leaves of the budget, and shows when that arrives. */
+async function typicalTime(q, signal) {
+  if (q.goal || !trips.length) return;
+  const ends = typicalEnds(legs(q)), tell = typical => { q.typical = typical; if (!signal.aborted && query === q) showTypical(); };
+  if (ends.up?.lacks) return tell({ problem: ends.up.lacks });
+  if (budget(q) - ends.dv <= budgets(q)[0]) return tell({ problem: "Too little delta-v is left for the trip." });
+  tell({ working: true });
+  try {
+    const r = await fetch("/api/trips", { method: "POST", body: requestBody(q, ends), signal });
+    if (!r.ok) throw new Error();
+    let found = [];
+    for await (const { trip, error } of lines(r.body)) {
+      if (error) throw new Error(error);
+      if (trip) found = standing([...found, whole(trip, ends)]);
+    }
+    found.sort((a, b) => endsOn(a) - endsOn(b));
+    tell(found.length ? { trip: found[0] } : { problem: "The solver finds no trip with what is left." });
+  } catch { tell(null); }
+}
+
 /** Whether q asks for the least delta-v, on any date or its own */
 const least = q => isLeast(q.goal);
 
@@ -402,6 +423,7 @@ async function solve(q) {
         if (!trips.length) show(null);
         clearInterval(clock);
         finish();
+        typicalTime(q, signal);
         compare(q, signal).catch(() => {});      // only an extra
         status(q.found ? `Found after solving ${q.found.tried} trips.` : trips.length ? `Solved in ${num(msg.seconds, 2)} s.` : "");
       }
@@ -484,7 +506,9 @@ function results() {
   add($("answer"), "p", goal ? goal.show(query.goal === "ratio" ? query.ship.propellant_ratio : query[NUMBERS[query.goal][0]])
     : least(query) ? `${num(t.dv_used_km_s)} km/s` : duration(endsOn(t) - startsOn(t)), "big");
   add($("answer"), "p", goal ? `${goal.lowest[0].toUpperCase() + goal.lowest.slice(1)} found that reaches ${names[query.destination]} by ${by}. ${how(t)}.`
-    : `${least(query) ? `Lowest delta-v found for ${route}` : route}. ${how(t)}.`, "how");
+    : `${least(query) ? `Lowest delta-v found for ${route}` : route}. ${how(t)}. Best case.`, "how");
+  add($("answer"), "p", null, "typical").hidden = true;
+  showTypical();
   if (pending()) add($("answer"), "p", pending(), "pending");
   else if (triesFlybys(query) && !trips.some(o => o.via.length)) add($("answer"), "p", "No cheaper route with flybys was found.", "how");
   const dl = add($("answer"), "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
@@ -600,7 +624,8 @@ function results() {
   }
   if (t.center) note(`Dates and distances are around ${hub(t)}, with the pull of ${hub(t)} only. The Sun's pull is left out, and a moon's counts only for flybys of it and orbits around it. Moons are within about a degree of where they really are.`);
   for (const [text, warn] of orbiting.notes(query, ends)) note(text, warn);
-  if (t.up || t.down) note(`${[t.up && "Taking off", t.down && "landing"].filter(Boolean).join(" and ").replace(/^l/, "L")} ${t.up && t.down ? "are" : "is"} counted with ${t.up?.by ? t.down ? "the launcher's and the ship's own engines" : "the launcher's engines" : "the ship's own engine"}, over the equator and in the best case.`
+  if (goal !== GOALS.accel) note(`Everything else here is the best case. ${aboutTypical({ up: t.up, down: t.down && (t.down.air ? "air" : "ground"), trip: true })}`);
+  if (t.up || t.down) note(`${[t.up && "Taking off", t.down && "landing"].filter(Boolean).join(" and ").replace(/^l/, "L")} ${t.up && t.down ? "are" : "is"} counted with ${t.up?.by ? t.down ? "the launcher's and the ship's own engines" : "the launcher's engines" : "the ship's own engine"}, over the equator.`
     + (t.down && groundOf(catalog, query.destination).air ? " From orbit, the air does much of the braking, so the ship needs a heat shield. Slowing down into the orbit is still up to the engine." : "") + (query.ship && t.down ? " It touches down with empty tanks." : ""));
 }
 
@@ -608,6 +633,28 @@ function results() {
 function surfaceAddress(q, way, id) {
   const ship = q.vehicle ? inAddress(q.vehicle) : q.ship ? { ...q.ship, ...($("drive").value && { drive: $("drive").value }) } : { accel_g: q.accel_g };
   return "surface.html#" + new URLSearchParams({ way, body: id, orbit_km: orbiting.altitude(q, id), ...ship });
+}
+
+/** What the trip on show, which is the best case, comes to in the typical case */
+function showTypical() {
+  const box = $("answer").querySelector(".typical"), t = shown, goal = query.goal, { typical } = query;
+  if (!box || !t) return;
+  box.replaceChildren();
+  const say = (value, more) => { box.append("Typically about "); add(box, "b", value); if (more) add(box, "span", more); };
+  if (goal === "accel") add(box, "span", "This is the best case. The typical one isn't worked out for acceleration.");
+  else if (goal) {
+    // the search stops at a value a little over what its trip uses
+    const all = typicalDv({ ...t, dv_used_km_s: isLeast(goal) ? t.dv_used_km_s : budget(query) });
+    if (goal === "ratio") say(`${num(Math.expm1(all / abilities(query.ship).ve))} : 1`);
+    else say(`${num(all)} km/s`);
+  } else if (t === trips[0] && typical?.working) add(box, "span", "Working out the typical case…");
+  else if (t === trips[0] && typical?.problem) add(box, "span", `This works only in the best case. Typically: ${typical.problem}`);
+  else if (t === trips[0] && typical?.trip) {
+    // the solver can do a little better with less, by luck
+    const late = typical.trip, [a, b] = endsOn(late) > endsOn(t) ? [startsOn(late), endsOn(late)] : [startsOn(t), endsOn(t)];
+    say(duration(b - a), `Arrives ${when(b, b - a < 30 ? b - a < 0.1 ? "seconds" : true : false)}.`);
+  }
+  box.hidden = !box.childNodes.length;
 }
 
 /** Puts a distant place next to the planets: on a scale one can picture, and by the time this ship takes. */
@@ -808,7 +855,7 @@ function listen() {
 
 /** The trip as an address, so that it can be bookmarked. */
 function address(q) {
-  const { ship, vehicle, found, neptune, ...rest } = q;
+  const { ship, vehicle, found, neptune, typical, ...rest } = q;
   if (vehicle) return new URLSearchParams({ ...rest, ...inAddress(vehicle) });
   return new URLSearchParams({ ...rest, ...ship, ...(ship && $("drive").value && { drive: $("drive").value }) });
 }

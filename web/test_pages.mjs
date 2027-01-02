@@ -43,6 +43,8 @@ const tests = {
     const v = await visit("#planner-origin-3dearth-26destination-3dsaturn-26date-3d2026-2d12-2d24-26dv-5fkm-5fs-3d14-26accel-5fg-3d3", big);
     assert.equal(await v.inner().evaluate(() => document.querySelector("#destination").value), "saturn");
     await v.until("!/ing/.test(document.querySelector('#status').textContent)");
+    // the typical case takes longer
+    await v.until("/^Typically about .*(days|years).*Arrives/.test(document.querySelector('.typical').textContent)");
     // a change shows in the address, and a click on a page link goes there
     await v.inner().selectOption("#destination", "mars");
     await v.page.waitForFunction(() => location.hash.includes("destination-3dmars"));
@@ -120,6 +122,7 @@ const tests = {
     await v.inner().selectOption("#body", "earth");
     await v.until("/^8\\.\\d+ km.s$/.test(document.querySelector('.big').textContent)");
     await v.page.waitForFunction(() => location.hash.includes("body-3dearth"));
+    assert.match(await v.inner().evaluate(() => document.querySelector(".typical").textContent), /^Typically about 8\.\d+ km\/s$/);
     await v.inner().click("#whole");
     await v.until("[...document.querySelectorAll('#everywhere td button')].length === 74");
     // on to a trip that takes off here and lands there
@@ -134,7 +137,7 @@ const tests = {
   vehicles: async () => {
     const v = await visit("#vehicles", "document.querySelector('#ascent dl')");
     const text = id => v.inner().evaluate(id => document.querySelector(id).textContent, id);
-    assert.match(await text("#ascent"), /Nuclear shuttle takes it to/);
+    assert.match(await text("#ascent"), /Nuclear shuttle takes it to.*Best case.*Typical.*Kept to land again/);
     await v.inner().fill("#name", "Test ship");
     await v.inner().fill("#payload", "50");
     await v.inner().click("#save");
@@ -180,6 +183,10 @@ const tests = {
     await v.inner().uncheck("#to-surface");
     await v.until("!/surface/.test(location.hash)");
     assert.equal(await cell(), space);
+    await v.inner().check("#typical");
+    await v.until("/typical=true/.test(location.hash)");
+    assert(Math.abs(await cell() / space - 1.05) < 0.005, `${space}, then ${await cell()}`);
+    await v.inner().uncheck("#typical");
     await v.inner().fill("#orbit-all", "35,786");
     await v.until("/orbit_km=35786/.test(location.hash) && /All \\d+ trips solved/.test(" + status + ")");
     assert.match(await v.inner().evaluate(() => document.querySelector("#notes").textContent), /circular orbits 35,786 km up/);
