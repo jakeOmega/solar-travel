@@ -1,5 +1,5 @@
 // The page for flights between the ground and orbit.  ascent.js does the sums, here in the browser.
-import { G0, USUAL, land, launch } from "./ascent.js";
+import { G0, USUAL, firstPush, land, launch } from "./ascent.js";
 import { abilities, add, capital, duration, getJSON, moonsOf, namesOf, num, offerPlaces } from "./common.js";
 import { DRIVES, GROUPS, aboutDrive } from "./drives.js";
 import { player } from "./playback.js";
@@ -59,7 +59,7 @@ function flightFor(q, ground, way) {
   if (q.vehicle) {
     const { vehicle, cargo, as } = flyer(q.vehicle, way), stack = stackFor(q, ground, way, vehicle, cargo, ship);
     if (as === "lander") return { ...ship, accel: stack.accel, full: stack };
-    return way === "land" ? { ...ship, accel: stack.end, back: stack.back } : { ...ship, accel: stack.accel, power: stack.power, tries: 1 };
+    return way === "land" ? { ...ship, accel: stack.end, back: stack.back } : { ...ship, accel: stack.accel, power: stack.power, jets: stack.jets(ground), tries: 1 };
   }
   if (!q.isp_s) return { ...ship, accel: q.accel_g * G0 };
   const can = abilities(q);
@@ -175,8 +175,8 @@ function results() {
   const pull = ground.mu / ground.radius ** 2, { accel } = setup || flightFor(q, ground, q.way), where = `${num(q.orbit_km)} km up`;
   if (!f) {
     add($("answer"), "p", up ? "Can't take off" : "Can't land", "big");
-    const weak = accel <= 1.02 * pull;
-    add($("answer"), "p", weak ? `${capital(name)} pulls with ${num(pull / G0)} g, and this ship ${up || lander ? "starts" : "touches down"} at ${num(accel / G0, 2)} g.${can && up && can.end * G0 > pull ? " With less propellant it would be light enough to lift off." : ` It needs a stronger engine, or a separate ${up ? "launcher" : lander ? "kind of lander" : "lander"}.`}`
+    const push = setup && up ? firstPush(ground, accel, setup.jets) : accel, weak = push <= 1.02 * pull;
+    add($("answer"), "p", weak ? `${capital(name)} pulls with ${num(pull / G0)} g, and this ship ${up || lander ? "starts" : "touches down"} at ${num(push / G0, 2)} g.${can && up && can.end * G0 > pull ? " With less propellant it would be light enough to lift off." : ` It needs a stronger engine, or a separate ${up ? "launcher" : lander ? "kind of lander" : "lander"}.`}`
       : stack && up ? lift({ ...flying.vehicle, returns: false }, flying.cargo, ground, setup.altitude, capital(name), { latitude: setup.latitude, most: setup.most, load: setup.load }).problem
       : `This engine is stronger than ${name}'s pull only at the end, when the tanks are nearly empty. It needs more thrust.`, "how");
     return;
@@ -191,6 +191,7 @@ function results() {
   if (!falls) {
     row("First burn", time(up ? f.burn : f.time - f.path.findLast(p => !p.on && p.dv < 0.9 * f.dv).t));
     row("Top acceleration", `${num(f.peak / G0, 2)} g`);
+    if (f.alone) row("Rocket starts", f.alone.t > 1 ? `${length(f.alone.height)} up, at ${small(f.alone.speed)}` : "on the ground");
     if (f.press > 1) row("Most air pressure", `${num(f.press / 1e3)} kPa`);
   } else {
     row("Strongest braking by air", `${num(f.felt / G0, 2)} g`);
@@ -227,7 +228,9 @@ function results() {
     part("Speed of the orbit", f.orbit);
     part(up ? "Given by the ground's turning" : "Kept by the turning ground", -f.turn);
     if (f.drag > 0.5) part("Air drag", f.drag);
-    part("Gravity and steering", f.dv - f.orbit + f.turn - f.drag);
+    const flown = f.gone ?? f.dv;
+    part("Gravity and steering", flown - f.orbit + f.turn - f.drag);
+    if (flown > f.dv + 1) part("Saved by breathing air", f.dv - flown);
   }
 
   if (can && up && f.dv / 1e3 > can.dv) note("This ship runs out of propellant before it reaches orbit. Give it more propellant, a better engine or less payload.", true);
@@ -235,13 +238,14 @@ function results() {
   if (!up && ground.air && !f.air) note("The engine is too weak to stop a falling ship in time, so it brakes all the way down from orbit. The help it gets from the air isn't counted.", true);
   if (stack && up && flying.cargo > flying.vehicle.payload_t * 1.000001) note(`${flying.vehicle.name} can carry ${num(flying.vehicle.payload_t)} t at most, and this payload weighs ${num(flying.cargo)} t.`, true);
   if (stack && up && flying.vehicle.returns && !reserveFor(flying.vehicle, ground, setup.altitude, setup.latitude)) note(`${flying.vehicle.name} can't land here again: its last stage is too weak to stop, or holds too little propellant. So nothing is kept for that.`, true);
+  if (stack && flying.vehicle.stages.some(s => s.jet)) note(!up ? "Its air-breathing engines aren't used for landing." : setup.jets ? "Air-breathing engines run as long as the air gives them enough to work with, and stay on board after that. Delta-v is that of the rocket with the propellant used, so what air gives for free isn't in it." : `Its air-breathing engines don't work on ${name}, where ${ground.air ? "the air has no oxygen" : "there is no air"}.`);
   if (stack) note("Specific impulse and thrust are the engines' figures for vacuum. Each stage is dropped once it is empty, and the last one stays with the payload.");
   else if (can) note("One ship does it all, without dropping stages. Specific impulse and thrust are the engine's figures for vacuum. Thrust stays constant while the ship gets lighter, so it accelerates harder as it burns, unless the air holds it back.");
   for (const text of [trip?.stuck, trip?.strands]) if (text) note(text, true);
   if (lander && own(flying.vehicle).mass > q.vehicle.payload_t * 1.000001) note(`${flying.vehicle.name} weighs ${num(own(flying.vehicle).mass)} t with full tanks, more than the ${num(q.vehicle.payload_t)} t that ${q.vehicle.name} can carry.`, true);
   if (lander) note(`${flying.vehicle.name} sets off with full tanks while ${q.vehicle.name} stays in orbit. It lands with the propellant for the way back still on board.`);
   else if (can && !up) note("The ship lands with its tanks empty. Landing with propellant left takes more.");
-  if (up && f.press > 1) note("The ship uses no lift, and stays slow enough in thin air to need no heat shield.");
+  if (up && f.press > 1) note(f.gone != null ? "The ship uses no lift. It goes faster in thin air than a plain rocket would, so its skin has to stand some heat." : "The ship uses no lift, and stays slow enough in thin air to need no heat shield.");
   if (q.body === "venus" && up) note("Venus's air is 53 times as dense as Earth's at the ground. Climbing through it slowly takes as much delta-v as the orbit itself. Most engines would hardly work in air that thick.");
   if (falls) note("The heat shield does most of the braking for free. This is a plain fall, with no lift and no parachutes, and then one burn at full thrust that ends at the ground.");
   if (q.body === "mars" && ground.air) note("Mars's air changes with the season and the weather. These figures are for a typical day.");

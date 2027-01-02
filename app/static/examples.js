@@ -4,7 +4,7 @@
 // with thrust and specific impulse in vacuum.  The fairing and the ring between stages count as part of a stage that they leave with.
 // A Mars ship, its launcher and its lander are made up, with drives from drives.js.
 
-const stage = (name, isp_s, thrust_n, dry_t, propellant_t, drive = "", count = 1) => ({ name, drive, count, isp_s, thrust_n, dry_t, propellant_t });
+const stage = (name, isp_s, thrust_n, dry_t, propellant_t, drive = "", count = 1, jet) => ({ name, drive, count, isp_s, thrust_n, dry_t, propellant_t, ...(jet && { jet }) });
 
 export const EXAMPLES = [
   { id: "example-falcon", name: "Falcon 9, nothing recovered", payload_t: 22.8, returns: false, note: "Full Thrust version. Its first stage includes the fairing.",
@@ -15,6 +15,8 @@ export const EXAMPLES = [
     stages: [stage("Common core booster", 338, 4150000, 21.054, 284.089, "rd180"), stage("Centaur", 450.5, 99200, 2.247, 20.83, "rl10a")] },
   { id: "example-shuttle", name: "Nuclear shuttle", payload_t: 300, returns: true, note: "Made up, with an engine from a game. One stage that takes a ship to orbit and comes back.",
     stages: [stage("Shuttle", 5100, 15e6, 250, 200, "firestar", 3)] },
+  { id: "example-air", name: "Air-breathing shuttle", payload_t: 14, returns: false, note: "Made up. One stage that climbs on nuclear jets, starts its hydrogen rockets when the air gets thin, and carries the jets along to orbit.",
+    stages: [stage("Shuttle", 452.3, 4558000, 45, 240, "rs25", 2, { drive: "nuclear-jet", count: 2, thrust_n: 4e6, isp_s: 0, top: 2400, ram: false, oxygen: false, turns: false })] },
   { id: "example-mars", name: "Mars ship", payload_t: 60, returns: false, launcher: "example-shuttle", lander: "example-mars-lander",
     note: "Made up, with nuclear engines from a real study. It rides to orbit on the nuclear shuttle, and its payload is a lander and 10 t of other things.",
     stages: [stage("Departure stage", 925, 667200, 30, 110, "nerva", 2), stage("Ship", 925, 667200, 30, 50, "nerva", 2)] },

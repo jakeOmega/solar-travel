@@ -1,6 +1,6 @@
 // Checks on vehicles with stages. Run: node app/test_vehicle.mjs
 import assert from "node:assert/strict";
-import { G0, land, launch } from "./static/ascent.js";
+import { G0, breath, land, launch } from "./static/ascent.js";
 import { abilities } from "./static/common.js";
 import { EXAMPLES } from "./static/examples.js";
 import { between, legsOf, typicalDv, typicalEnds, whole } from "./static/legs.js";
@@ -15,9 +15,44 @@ const body = (id, radius_km, gm_km3_s2, usual, more) => ({ id, name: id, radius_
 const catalog = { bodies: [body("earth", 6378.1, 398600.4, 302), body("mars", 3396.2, 42828.4, 204)], moons: [body("moon", 1737.4, 4902.8, 100, { period_days: 27.3217 })] };
 const at = id => groundOf(catalog, id), near = (a, b, share) => assert(Math.abs(a / b - 1) < share, `${a} is not ${b}`);
 const stage = (isp_s, thrust_n, dry_t, propellant_t, name = "") => ({ name, drive: "", count: 1, isp_s, thrust_n, dry_t, propellant_t });
-const [falcon, saturn, atlas, shuttle, mars, lem, lander] = EXAMPLES.map(v => garage.get(v.id));
+const [falcon, saturn, atlas, shuttle, breather, mars, lem, lander] = EXAMPLES.map(v => garage.get(v.id));
 
 const tests = {
+  "engines that breathe air fade as it thins and as speed nears their limit"() {
+    const jet = { top: 2400 }, ram = { top: 1750, ram: true };
+    near(breath(jet, 1.225, 0), 1, 1e-9); near(breath(jet, 0.1225, 0), 0.1, 1e-9);
+    assert(breath(jet, 0.1, 800) > 3 * breath(jet, 0.1, 0));
+    for (const e of [jet, ram]) { assert.equal(breath(e, 1.225, e.top), 0); assert(breath(e, 65, 300) <= 1); }
+    assert.equal(breath(ram, 1.225, 0), 0);
+    near(breath(ram, 1.225, 900), 1, 0.05);
+  },
+  "a shuttle with jets and rockets in one stage reaches orbit on propellant that wouldn't do for the rockets alone"() {
+    const up = v => lift(v, v.payload_t, at("earth"), 302e3, "Earth"), plain = structuredClone(breather);
+    delete plain.stages[0].jet;
+    const both = up(breather), alone = up(plain), { flight } = both;
+    assert(!both.problem && !both.typical.problem, both.problem ?? both.typical.problem);
+    assert.match(alone.problem, /runs out of propellant/);
+    // the rockets start well up, where the air is thin, and then do nearly all of the work
+    assert(flight.alone.height > 1e4 && flight.alone.height < 4e4 && flight.alone.speed > 300 && flight.alone.speed < 2400, JSON.stringify(flight.alone));
+    assert(flight.gone > flight.dv + 1000);
+    near(flight.path.at(-1).height, 302e3, 1e-6); near(flight.path.at(-1).dv, flight.dv, 1e-9);
+    // without air they are dead weight, and so are fuel burners without oxygen
+    const moon = lift(breather, 14, at("moon"), 1e5, "the Moon");
+    assert(!moon.flight.alone); near(moon.dv, lift(plain, 14, at("moon"), 1e5, "the Moon").dv, 1e-9);
+    const stack = v => stackOf(v, 0), burner = structuredClone(breather);
+    Object.assign(burner.stages[0].jet, { isp_s: 3600, oxygen: true });
+    assert(stack(burner).jets(at("earth")) && !stack(burner).jets(at("mars")) && stack(breather).jets(at("mars")));
+    near(stack(burner).jets(at("earth"))(0).uses, 452.3 / 3600, 1e-9);
+    assert(up(burner).dv > both.dv);
+  },
+  "air-breathing engines survive links and files, and bad ones are refused"() {
+    const v = structuredClone({ ...breather, stages: [falcon.stages[0], ...breather.stages] }), back = fromAddress(new URLSearchParams(new URLSearchParams(inAddress(v)).toString()));
+    assert.deepEqual(back, { ...checked(v), launcher: null, lander: null });
+    assert(!("jet" in back.stages[0]) && back.stages[1].jet.top === 2400);
+    for (const [change, text] of [[{ top: 1 }, /top speed/], [{ isp_s: 5 }, /or 0/], [{ thrust_n: NaN }, /thrust in air/]]) assert.match(problemIn({ ...v, stages: [{ ...v.stages[1], jet: { ...v.stages[1].jet, ...change } }] }), text);
+    const { vehicle } = inAddress(v);
+    for (const broken of [vehicle.slice(0, -5), vehicle + "_9", vehicle.replace("_-_1_", "_-_7_")]) assert.equal(fromAddress(new URLSearchParams({ vehicle: broken })), null);
+  },
   "delta-v adds up over the stages, each carrying what is above it"() {
     const s = own({ payload_t: 10, stages: [stage(300, 4e6, 10, 200), stage(400, 5e5, 5, 50)] });
     near(s.dv, (300 * Math.log(275 / 75) + 400 * Math.log(65 / 15)) * G0 / 1e3, 1e-12);
