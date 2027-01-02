@@ -1,5 +1,5 @@
 // The page that builds vehicles out of stages, saves them and tries them out.
-import { G0 } from "./ascent.js";
+import { G0, aboutHeld } from "./ascent.js";
 import { add, duration, getJSON, list, moonsOf, namesOf, num, offerPlaces } from "./common.js";
 import { DRIVES, GROUPS } from "./drives.js";
 import { EXAMPLES } from "./examples.js";
@@ -7,7 +7,7 @@ import { fromFile, get, isExample, newId, offer, remove, same, save, saved, toFi
 import { JETS, JET_GROUPS } from "./jets.js";
 import { groundOf } from "./surface-data.js";
 import { aboutTypical } from "./typical.js";
-import { JET_ISP, LIMITS, OTHERS, USUAL_HEAT, fromAddress, inAddress, lift, mostPayload, own, problemIn, ride, sortie, visit } from "./vehicle.js";
+import { JET_ISP, LIMITS, OTHERS, USUAL_HEAT, USUAL_PRESS, fromAddress, inAddress, lift, mostPayload, own, problemIn, ride, sortie, visit } from "./vehicle.js";
 
 const $ = id => document.getElementById(id);
 const exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 }), typed = input => input.value.trim() ? +input.value.replace(/,/g, "") : NaN;
@@ -33,6 +33,8 @@ function newStage() {
 function fill() {
   $("name").value = v.name;
   $("payload").value = exact(v.payload_t);
+  $("press").value = exact(v.press_kpa ??= USUAL_PRESS);
+  for (const id of ["payload", "press"]) $(id).setAttribute("aria-invalid", false);
   $("returns").checked = v.returns;
   for (const k of OTHERS) {
     offer($(k), v[k]);
@@ -312,15 +314,17 @@ async function tryOut(trip) {
     add(dl, "dt", "Time to orbit"); add(dl, "dd", duration(trip1.days));
     if (breathed) {
       add(dl, "dt", "Saved by breathing air"); add(dl, "dd", `${num(breathed)} km/s`);
-      add(dl, "dt", "Rocket starts"); add(dl, "dd", alone?.t > 1 ? `${num(alone.height / 1e3)} km up, at ${num(alone.speed, 2)} m/s` : "on the ground");
+      add(dl, "dt", "Rocket starts"); add(dl, "dd", !alone ? "only above the air" : alone.t > 1 ? `${num(alone.height / 1e3)} km up, at ${num(alone.speed, 2)} m/s` : "on the ground");
     }
-    const held = trip1.held();
-    if (held > 0.1) add(box, "p", `Heat from the air holds it back more than its engines do. If it could take ten times as much heat, it would need ${num(held, 2)} km/s less.`);
+    add(box, "p", "", "limit");
     add(box, "p", aboutTypical({ up: true, down: trip1.landing && (ground.air ? "air" : "ground") }), "hint");
   }
   await new Promise(done => setTimeout(done));
   if (mine !== turn) return;
   tryDown(trip);
+  await new Promise(done => setTimeout(done));
+  if (mine !== turn) return;
+  if (trip1.dv) box.querySelector(".limit").textContent = aboutHeld(trip1.held());
   if (on) return;
   const line = add(box, "p", "Looking for the most it can lift…", "hint");
   const pause = async () => { await new Promise(done => setTimeout(done)); return mine !== turn; };
@@ -426,9 +430,9 @@ function listen() {
   };
   $("new").onclick = () => { v = { id: newId(), name: "New vehicle", payload_t: 5, returns: false, launcher: null, lander: null, stages: [newStage()] }; fill(); $("name").select(); };
   $("name").addEventListener("input", () => { v.name = $("name").value.trim(); changed(400); });
-  $("payload").addEventListener("input", () => {
-    v.payload_t = typed($("payload"));
-    $("payload").setAttribute("aria-invalid", !(v.payload_t >= LIMITS.payload_t[0] && v.payload_t <= LIMITS.payload_t[1]));
+  for (const [id, key] of [["payload", "payload_t"], ["press", "press_kpa"]]) $(id).addEventListener("input", () => {
+    v[key] = typed($(id));
+    $(id).setAttribute("aria-invalid", !(v[key] >= LIMITS[key][0] && v[key] <= LIMITS[key][1]));
     changed(500);
   });
   $("returns").addEventListener("change", () => { v.returns = $("returns").checked; changed(); });

@@ -63,14 +63,37 @@ const tests = {
     // a ramjet can't do that, nor jets too weak for the whole ship
     for (const jet of [{ ram: true }, { ram: false, thrust_n: 1e6 }]) { Object.assign(s.jet, jet); assert.match(lift(v, 5, g, 302e3, "Earth").problem, /too weak to take off/); }
   },
+  "jets that are fast enough fling a ship with a weak rocket out of the air, sooner if it takes more pressure"() {
+    const v = structuredClone(breather), [s] = v.stages;
+    Object.assign(v, { payload_t: 5 }); Object.assign(s, { thrust_n: 330300, dry_t: 35 }); Object.assign(s.jet, { thrust_n: 1e7, top: 30000, heat: 5000 });
+    const up = () => lift(v, 5, at("earth"), 302e3, "Earth");
+    assert(own(v).accel < 0.13 * G0);
+    // jets that go on past the speed of an orbit leave the rocket next to nothing, at any pressure from the usual one up
+    for (const kpa of [35, 45, 60, 100]) {
+      v.press_kpa = kpa;
+      const { dv, problem, flight } = up();
+      assert(!problem && dv < 0.2 && flight.gone > 8000 && flight.press < 1.02e3 * kpa, `${kpa} ${problem} ${dv} ${flight?.press}`);
+    }
+    // jets that stop well before that throw it out of the air, and the rocket does the rest
+    Object.assign(s.jet, { top: 8000, heat: 20000 });
+    const { dv, problem, flight } = up();
+    assert(!problem && dv < 2 && flight.alone.speed > 3500 && flight.press > 5e4, `${problem} ${dv} ${JSON.stringify(flight?.alone)}`);
+    v.press_kpa = 10;
+    assert.match(up().problem, /rocket is too weak to take over/);
+    // it is kept, and a link without it means the usual
+    v.press_kpa = 100;
+    assert.equal(fromAddress(new URLSearchParams(inAddress(v))).press_kpa, 100);
+    assert.equal(fromAddress(new URLSearchParams(inAddress(breather))).press_kpa, 35);
+    assert.match(problemIn({ ...v, press_kpa: 0 }), /Air pressure/);
+  },
   "a fast air-breather is held back by heat, and the page's picks go faster the more of it the ship takes"() {
     const jet = JETS.find(j => j.id === "antimatter-jet"), v = structuredClone(breather), up = () => lift(v, v.payload_t, at("earth"), 302e3, "Earth");
     Object.assign(v.stages[0].jet, { thrust_n: 1e7, top: jet.top });
     const cool = up();
     v.stages[0].jet.heat = jet.heat;
     const hot = up();
-    assert(cool.held() > 1, `${cool.held()}`);
-    assert(hot.dv < cool.dv - 1 && hot.held() < cool.held() / 2, `${hot.dv} ${cool.dv} ${hot.held()}`);
+    assert(cool.held().heat > 1000, `${cool.held().heat}`);
+    assert(hot.dv < cool.dv - 1 && hot.held().heat < cool.held().heat / 2, `${hot.dv} ${cool.dv} ${hot.held().heat}`);
     assert(JETS.every(j => !problemIn({ payload_t: 1, stages: [{ ...v.stages[0], jet: { ...j, heat: j.heat ?? 200 } }] })));
   },
   "air-breathing engines survive links and files, and bad ones are refused"() {
