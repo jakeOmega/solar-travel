@@ -3,8 +3,10 @@
 //
 // A page's settings carry the first as stop, which is there only if it is false, and the second as low_orbits, which is
 // there only if it is on, orbit_km for an altitude at every body, and orbit_each for single ones, such as
-// "mars=400&earth=35786".
-import { add, centerOf, list, moonsOf, num } from "./common.js";
+// "mars=400&earth=35786".  In the planner it also has from_surface and to_surface, which are there only if they are on: then the
+// trip starts on the ground, or ends there, by way of those orbits.  See legs.js.
+import { add, centerOf, list, moonsOf, namesOf, num } from "./common.js";
+import { groundOf } from "./surface-data.js";
 
 const $ = id => document.getElementById(id);
 const say = x => x.toLocaleString("en");
@@ -15,9 +17,10 @@ const own = q => new URLSearchParams(q.orbit_each ?? "");
 export class Orbits {
   /**
    * Builds the controls in `box`.  shown() lists the bodies to offer altitudes for.  With `few` of them, such as the two
-   * ends of a trip, there is no box for all at once.  A page whose trips have to stop says `stops`.
+   * ends of a trip, there is no box for all at once.  A page whose trips have to stop says `stops`, and one whose trips can
+   * start and end on the ground says `surfaces`.
    */
-  constructor(box, catalog, { shown, few, stops, changed }) {
+  constructor(box, catalog, { shown, few, stops, surfaces, changed }) {
     Object.assign(this, { few, catalog });
     this.ends = () => shown(false);
     this.shown = () => { const ids = shown(this.pass.checked); return few && this.pass.checked ? ids.slice(0, 1) : ids; };
@@ -54,6 +57,16 @@ export class Orbits {
       each = add(this.more, "div", null, "each");
     }
     this.rows = new Map([...this.bodies.values()].map(b => [b.id, row(each, "orbit-" + b.id, few ? `Altitude at ${b.name}` : b.name)]));
+    this.names = namesOf(catalog);
+    this.grounds = ["from-surface", "to-surface"].map(id => {
+      const label = add(box, "label", null, "check"), input = add(label, "input");
+      input.type = "checkbox"; input.id = id;
+      label.hidden = true;
+      // the ship goes by way of the orbit, so that counts too
+      input.addEventListener("change", () => { if (input.checked) tick.checked = true; this.refresh(); changed(); });
+      return { input, label, words: add(label, "span"), offered: !!surfaces };
+    });
+    tick.addEventListener("change", () => { if (!tick.checked) for (const { input } of this.grounds) input.checked = false; });
     for (const option of [pass, tick]) option.addEventListener("change", () => { this.refresh(); changed(); });
     this.box.addEventListener("input", () => changed(900));
     this.refresh();
@@ -79,6 +92,11 @@ export class Orbits {
       line.hidden = !(this.tick.checked && shown.includes(id)) && close?.id !== id;
       if (this.few) line.style.order = shown.indexOf(id);
     }
+    const ends = this.few ? this.ends() : [];
+    this.grounds.forEach(({ label, words, offered }, i) => {
+      label.hidden = !offered || i === 1 && this.pass.checked || !groundOf(this.catalog, ends[i]);
+      words.textContent = `${i ? "Land on" : "Take off from"} ${this.names[ends[i]]}${i ? "" : "'s surface"}`;
+    });
   }
 
   /** The altitude at a body with settings q, km: its own, or the one for every body brought within its range. */
@@ -100,6 +118,7 @@ export class Orbits {
     const close = this.few && this.close(q.origin, q.destination);
     if (!this.tick.checked && !close || !this.bodies.size) return;
     if (this.tick.checked) q.low_orbits = true;
+    this.grounds.forEach(({ label, input }, i) => { if (!label.hidden && input.checked && q.low_orbits) q[i ? "to_surface" : "from_surface"] = true; });
     const typed = input => { const text = input.value.replace(/,/g, "").trim(); return text ? +text : null; };
     const all = this.all && typed(this.all), bad = all != null && !(all > 0), each = new URLSearchParams(), shown = [...this.tick.checked ? this.shown() : [], ...close ? [close.id] : []];
     this.all?.setAttribute("aria-invalid", bad);
@@ -123,6 +142,7 @@ export class Orbits {
     const q = { orbit_each: p.get("orbit_each"), orbit_km: +p.get("orbit_km") > 0 ? +p.get("orbit_km") : 0 }, mine = own(q);
     this.pass.checked = p.get("stop") === "false" && !this.pass.parentElement.hidden;
     this.tick.checked = p.get("low_orbits") === "true";
+    ["from_surface", "to_surface"].forEach((key, i) => { if (this.grounds[i].input.checked = p.get(key) === "true") this.tick.checked = true; });
     if (this.all) {
       this.all.value = q.orbit_km ? say(q.orbit_km) : "";
       this.more.open = mine.size > 0;
@@ -134,7 +154,7 @@ export class Orbits {
   }
 
   /** The request for one trip with settings q. */
-  ask({ low_orbits, orbit_km, orbit_each, ...q }, origin, destination) {
+  ask({ low_orbits, orbit_km, orbit_each, from_surface, to_surface, ...q }, origin, destination) {
     const out = { ...q, origin, destination };
     const close = this.close(origin, destination);
     if (close) out[(close.id === origin ? "origin" : "destination") + "_orbit_km"] = this.altitude({ orbit_km, orbit_each }, close.id);
@@ -166,11 +186,17 @@ export class Orbits {
       : listed ? `Trips ${end} in circular orbits at these altitudes: ${listed}.` : "There is nothing to orbit where this trip starts.")
       + arrival
       + (ids.includes("sun") ? " The altitude doesn't apply at the Sun." : "")
-      + ` From a high orbit, a ship may first drop close to the body and burn there if that helps. ${pass ? "Taking off and turning out of the orbit's plane aren't counted." : "Taking off, landing and turning into the orbit's plane aren't counted."}`]];
+      + ` From a high orbit, a ship may first drop close to the body and burn there if that helps. ${left(pass, q)}`]];
     const moved = q.orbit_km ? others.filter(id => !own(q).has(id)) : [];
     if (moved.length) out.push([`${num(q.orbit_km)} km is too low, or too far out to last, at ${list(moved.map(name))}, so the nearest altitude that works is used there.`, true]);
     return out;
   }
+}
+
+/** What a trip between orbits leaves out */
+function left(pass, { from_surface, to_surface }) {
+  const all = [!from_surface && "taking off", !pass && !to_surface && "landing", `turning ${pass ? "out of" : "into"} the orbit's plane`].filter(Boolean), text = list(all);
+  return `${text[0].toUpperCase()}${text.slice(1)} ${all.length > 1 ? "aren't" : "isn't"} counted.`;
 }
 
 /** The part of an address, or of a link to another page, that holds these settings. */

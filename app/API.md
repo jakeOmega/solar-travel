@@ -24,6 +24,8 @@ Errors are `{"error": "message"}` with status 400 for a bad request and 404 for 
              "gm_km3_s2": 22032}]}
 ```
 
+`gm_km3_s2` and `orbit_km` are optional. Without them the page for taking off and landing (`surface.html`) and those options in the planner are missing.
+
 Bodies are listed outward from the Sun. `group` is `planet`, `dwarf` (which includes likely
 candidates) or `asteroid`. `major` marks the eight planets and Pluto, for anything that should not
 grow with the list. The page takes the ends of its sliders and the range of its

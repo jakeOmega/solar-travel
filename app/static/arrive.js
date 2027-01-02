@@ -75,7 +75,8 @@ export function soonestArrival(trips) {
  * Once burns fill over a fifth of the trip, that correction is no longer good enough.
  */
 export function safeArrival(trip) {
-  if (trip.model !== "impulsive") return trip.arrive_day;
+  const landed = trip.arrive_day + (trip.down?.days ?? 0);
+  if (trip.model !== "impulsive") return landed;
   const burning = trip.events.reduce((s, e) => s + e.burn_days, 0);
-  return burning > 0.2 * (trip.arrive_day - trip.depart_day) ? null : trip.arrive_day + burning / 2;
+  return burning > 0.2 * (trip.arrive_day - trip.depart_day) ? null : landed + burning / 2;
 }

@@ -112,6 +112,25 @@ const tests = {
     assert(Math.abs(parseFloat(await text(".big")) - 5.6) < 0.2, await text(".big"));
     return v;
   },
+  surface: async () => {
+    const v = await visit("#surface-way-3dland-26body-3dmars", "/km.s$/.test(document.querySelector('.big')?.textContent)");
+    const text = id => v.inner().evaluate(id => document.querySelector(id).textContent, id);
+    assert.match(await text("#parts"), /Dropping out of orbit.*Stopping at the ground/);
+    await v.inner().selectOption("#way", "launch");
+    await v.inner().selectOption("#body", "earth");
+    await v.until("/^8\\.\\d+ km.s$/.test(document.querySelector('.big').textContent)");
+    await v.page.waitForFunction(() => location.hash.includes("body-3dearth"));
+    await v.inner().click("#whole");
+    await v.until("[...document.querySelectorAll('#everywhere td button')].length === 74");
+    // on to a trip that takes off here and lands there
+    await v.inner().click("#to-planner");
+    await v.until("/Take off from Earth/.test(document.querySelector('#log')?.textContent)");
+    await v.inner().check("#to-surface");
+    await v.until("/Land on Mars/.test(document.querySelector('#log').textContent)");
+    await v.inner().uncheck("#low-orbits");
+    await v.until("!/Take off|Land on/.test(document.querySelector('#log').textContent) && !document.querySelector('#to-surface').checked");
+    return v;
+  },
   phone: () => visit("", big, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }),
   map: () => visit("#map", "/All \\d+ trips solved/.test(" + status + ")"),
   least: async () => {
