@@ -18,6 +18,7 @@
   <a id="to-reach" href="reach.html">Map of what a ship can reach</a>
   <a href="missions.html">Real missions against the solver</a>
   <a id="to-ground" href="surface.html">Surface to orbit and back</a>
+  <a id="to-build" href="vehicles.html">Build a vehicle with stages</a>
   <div class="route">
     <label>From <select id="origin"></select></label>
     <button type="button" id="swap" aria-label="Swap origin and destination" title="Swap">⇄</button>
@@ -29,6 +30,7 @@
   <label id="mode-row">Describe the ship by <select id="mode">
     <option value="numbers">Delta-v and acceleration</option>
     <option value="ship">Engine and propellant</option>
+    <option value="vehicle">Vehicle with stages</option>
   </select></label>
   <div class="ship" id="by-numbers">
     <div class="slider">
@@ -63,6 +65,11 @@
       <div class="ends" aria-hidden="true"></div>
     </div>
     <p class="hint" id="ship-sum" role="status"></p>
+  </div>
+  <div class="ship" id="by-vehicle" hidden>
+    <label>Vehicle <select id="vehicle"></select></label>
+    <p class="hint" id="vehicle-sum" role="status"></p>
+    <p class="hint"><a id="edit-vehicle" href="vehicles.html">Change it, or build another</a></p>
   </div>
   <label class="check"><input type="checkbox" id="may-wait"> Wait at the origin if that arrives sooner</label>
   <div id="orbit-options"></div>

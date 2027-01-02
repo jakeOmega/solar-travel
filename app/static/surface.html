@@ -24,6 +24,7 @@
   <label>Describe the ship by <select id="mode">
     <option value="numbers">Acceleration only</option>
     <option value="ship">Engine and propellant</option>
+    <option value="vehicle">Vehicle with stages</option>
   </select></label>
   <div class="ship" id="by-numbers">
     <div class="slider">
@@ -45,6 +46,11 @@
     <p class="hint" id="dry-note">Payload means everything but propellant: cargo, crew, structure, tanks and the engine itself.</p>
     <div class="slider"><label for="ratio">Propellant to payload</label>
       <span class="number"><input id="ratio" inputmode="decimal" autocomplete="off"> : 1</span></div>
+  </div>
+  <div class="ship" id="by-vehicle" hidden>
+    <label>Vehicle <select id="vehicle"></select></label>
+    <p class="hint" id="vehicle-sum"></p>
+    <p class="hint"><a id="edit-vehicle" href="vehicles.html">Change it, or build another</a></p>
   </div>
   <div class="ship" id="in-air">
     <div id="going-up">

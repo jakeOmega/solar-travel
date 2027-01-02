@@ -131,6 +131,36 @@ const tests = {
     await v.until("!/Take off|Land on/.test(document.querySelector('#log').textContent) && !document.querySelector('#to-surface').checked");
     return v;
   },
+  vehicles: async () => {
+    const v = await visit("#vehicles", "document.querySelector('#ascent dl')");
+    const text = id => v.inner().evaluate(id => document.querySelector(id).textContent, id);
+    assert.match(await text("#ascent"), /Nuclear shuttle takes it to/);
+    await v.inner().fill("#name", "Test ship");
+    await v.inner().fill("#payload", "50");
+    await v.inner().click("#save");
+    assert.match(await text("#state"), /^Saved$/);
+    await v.page.reload();                       // it is kept, and the address still names it
+    await v.until("/^Saved$/.test(document.querySelector('#state').textContent) && document.querySelector('#ascent dl')");
+    await v.inner().click("#add-bottom");
+    assert.match(await text("#state"), /^Changed since/);
+    await v.inner().click("#stages li:last-child header button:last-child");
+    assert.match(await text("#state"), /^Saved$/);
+    // claude.ai saves files for the page, and a file brings vehicles back
+    await v.page.evaluate(() => { window.claude = { use: async () => ({ save: async file => { window.kept = await file.data.text(); } }) }; });
+    await v.inner().click("#export");
+    await v.page.waitForFunction(() => window.kept);
+    await v.inner().click("#delete");
+    assert.equal(await v.inner().evaluate(() => document.querySelectorAll("#saved button").length), 0);
+    await v.inner().setInputFiles("#file", { name: "vehicles.json", mimeType: "application/json", buffer: Buffer.from(await v.page.evaluate(() => window.kept)) });
+    await v.until("document.querySelectorAll('#saved button').length === 1 && document.querySelector('#ascent dl')");
+    // on to a trip that the launcher starts
+    await v.inner().click("#to-planner");
+    await v.until("/Take off from Earth on Nuclear shuttle/.test(document.querySelector('#log')?.textContent)");
+    assert.match(await text("#log"), /Drops Departure stage/);
+    await v.inner().click("#log a");
+    await v.until("/^8.\\d+ km.s$/.test(document.querySelector('.big')?.textContent) && /Kept to land again/.test(document.querySelector('#answer').textContent)");
+    return v;
+  },
   phone: () => visit("", big, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }),
   map: () => visit("#map", "/All \\d+ trips solved/.test(" + status + ")"),
   least: async () => {

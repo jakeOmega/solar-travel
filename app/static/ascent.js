@@ -8,7 +8,8 @@
 // own: a small burn to drop out of orbit, a fall behind a heat shield, and a burn just above the ground.
 //
 // The same simple sums hold for every engine: acceleration `accel` at the start of the flight, which grows as propellant
-// is used at exhaust speed `exhaust` (Infinity if it stays the same).  SI units everywhere.
+// is used at exhaust speed `exhaust` (Infinity if it stays the same).  A ship with stages gives `power` or `back` instead,
+// from vehicle.js.  SI units everywhere.
 
 export const G0 = 9.80665;
 /** Usual values, which the trip planner uses: see surface.html for what they mean. */
@@ -35,6 +36,9 @@ function reach(mu, r, up, round) {
   return { low: p / (1 + e), high: e < 1 ? p / (1 - e) : Infinity, e, p };
 }
 
+/** Acceleration at full thrust once a ship has used some delta-v, and how many times lighter it has become */
+const steady = (accel, exhaust) => dv => { const light = Math.exp(dv / exhaust); return [accel * light, light]; };
+
 // where the numbers that describe the steering apply, as shares of the delta-v it should take
 const KNOTS = [0, 0.05, 0.13, 0.28, 0.55, 0.9];
 
@@ -49,7 +53,7 @@ function setting(ground, { altitude, latitude = 0 }) {
  * Flies one launch.  `steer`: the climb asked for at each knot, and last the share of the highest air pressure to use.
  * With `keep`, it returns the path too.
  */
-function fly(at, { accel, exhaust, most, load }, steer, keep) {
+function fly(at, { accel, power, most, load }, steer, keep) {
   const { mu, radius, spin, target, air, top } = at, pull = mu / radius ** 2;
   let r = radius, angle = 0, up = 0, round = spin * radius, t = 0, dv = 0, drag = 0, badness = 0, peak = 0, press = 0, held = 0;
   const near = Math.sqrt(mu / radius), ease = Math.sqrt(Math.max(0.05, 1 - Math.min(1, (pull - spin * spin * radius) / accel) ** 2));
@@ -60,9 +64,9 @@ function fly(at, { accel, exhaust, most, load }, steer, keep) {
     while (i < KNOTS.length - 1 && KNOTS[i] < x) i++;
     return steer[i - 1] + (steer[i] - steer[i - 1]) * Math.min(1, (x - KNOTS[i - 1]) / (KNOTS[i] - KNOTS[i - 1]));
   };
-  /** Forces at a place: [change of up, change of round, thrust, drag] per mass */
+  /** Forces at a place: [change of up, change of round, thrust, drag] per mass, the air's pressure, and the most thrust there is */
   const forces = (r, up, round, dv) => {
-    const light = Math.exp(dv / exhaust), full = accel * light, weight = mu / (r * r) - round * round / r;
+    const [full, light] = power(dv), weight = mu / (r * r) - round * round / r;
     let [rho, depth] = density(air, r - radius);
     const along = round - spin * r, fast = Math.hypot(up, along);
     const slow = rho ? 0.5 * rho * fast * fast * light / load : 0;
@@ -76,7 +80,7 @@ function fly(at, { accel, exhaust, most, load }, steer, keep) {
     }
     // enough upward to carry the weight, and then some
     const sin = push ? Math.max(-1, Math.min(1, weight / push + climb((dv - held) / scale))) : 1, cos = Math.sqrt(1 - sin * sin);
-    return [push * sin - weight - (fast && slow * up / fast), push * cos - up * round / r - (fast && slow * along / fast), push, slow, rho * fast * fast / 2, light];
+    return [push * sin - weight - (fast && slow * up / fast), push * cos - up * round / r - (fast && slow * along / fast), push, slow, rho * fast * fast / 2, full];
   };
   const save = on => path?.push({ t, height: r - radius, angle, ground: angle - spin * t, up, round, air: Math.hypot(up, round - spin * r), dv, on });
   const check = (height, away) => {
@@ -109,7 +113,7 @@ function fly(at, { accel, exhaust, most, load }, steer, keep) {
     }
     angle += step * round / r; t += step; drag += step * b[3];
     // holding back for the air is no progress towards the orbit
-    if (b[2] < 0.999 * accel * b[5]) held += step * Math.min(b[2], pull);
+    if (b[2] < 0.999 * b[5]) held += step * Math.min(b[2], pull);
     [r, up, round, dv] = next;
     high = far;
     peak = Math.max(peak, b[2]); press = Math.max(press, b[4]);
@@ -124,9 +128,10 @@ function fly(at, { accel, exhaust, most, load }, steer, keep) {
   save(false);
   // coast, and through what is left of the air if the engine stops in it
   let guard = 0;
+  const [, light] = power(dv);
   while (air && r < top && up > 0 && guard++ < 3000) {
     const f = (r, up, round) => {
-      const [rho] = density(air, r - radius), along = round - spin * r, fast = Math.hypot(up, along), slow = 0.5 * rho * fast * Math.exp(dv / exhaust) / load;
+      const [rho] = density(air, r - radius), along = round - spin * r, fast = Math.hypot(up, along), slow = 0.5 * rho * fast * light / load;
       return [round * round / r - mu / (r * r) - slow * up, -up * round / r - slow * along, slow * fast];
     };
     const step = Math.min(3e3 / Math.hypot(up, round), 2), h = step / 2, a = f(r, up, round), b = f(r + h * up, up + h * a[0], round + h * a[1]);
@@ -153,11 +158,31 @@ function fly(at, { accel, exhaust, most, load }, steer, keep) {
   }
   // at the top: one burn into the orbit, or two if the air left the ship short of it
   round = Math.sqrt(mu * orbit.p) / summit;
-  const lift = Math.sqrt(2 * mu * target / (summit * (summit + target))), there = lift * summit / target;
-  const last = Math.abs(lift - round) + Math.abs(at.speed - there);
-  const short = summit < 0.9999 * target;
-  if (!short) { dv += Math.abs(at.speed - round); } else dv += last;
-  if (path) { if (short) t += Math.PI * Math.sqrt(((summit + target) / 2) ** 3 / mu); r = target; up = 0; round = at.speed; save(false); }
+  if (summit < 0.9999 * target) {
+    const lift = Math.sqrt(2 * mu * target / (summit * (summit + target))), there = lift * summit / target;
+    dv += Math.abs(lift - round) + Math.abs(at.speed - there);
+    t += Math.PI * Math.sqrt(((summit + target) / 2) ** 3 / mu);
+  } else {
+    // the ship stays at this height, so part of the thrust holds it up until it is fast enough
+    r = target; up = 0;
+    const gain = at.speed - round, n = Math.max(4, Math.ceil(Math.abs(gain) / 50));
+    /** For each m/s gained: the time and the delta-v it takes */
+    const pace = (round, dv) => {
+      const [a] = power(dv), weight = Math.max(0, mu / (r * r) - round * round / r);
+      // too weak for that
+      if (weight > 0.98 * a) badness = Math.max(badness, 0.1 + weight / a);
+      const ahead = a * Math.sqrt(1 - Math.min(0.98, weight / a) ** 2);
+      return [1 / ahead, a / ahead];
+    };
+    if (path) path.at(-1).on = true;
+    for (let i = 0; i < n; i++) {
+      const step = Math.abs(gain) / n, [, cost] = pace(round, dv), [slow, need] = pace(round + gain / n / 2, dv + cost * step / 2);
+      angle += step * slow * (round + gain / n / 2) / r; t += step * slow; dv += step * need; round += gain / n;
+      peak = Math.max(peak, power(dv)[0]);
+      if (i < n - 1) save(true);
+    }
+  }
+  if (path) { r = target; up = 0; round = at.speed; save(false); }
   return { total: dv * (1 + badness) + near * 0.05 * badness, badness, dv, drag, burn: cut.t, last: dv - cut.dv, time: t, peak, press, path };
 }
 
@@ -186,23 +211,28 @@ const STARTS = [[1, 0.5, 0.25, 0.08, 0, 0, 1], [1, 1, 0.6, 0.25, 0.05, 0, 1], [0
 /**
  * The cheapest way from the ground to a circular orbit.
  *   altitude: of the orbit, m.  latitude: of the site, degrees; the orbit is then tilted by as much.
+ *   power: for a ship with stages, in place of exhaust: see `steady`.  accel is then the one at the start
+ *   tries: how many more times to look for a better way up
  *   most: the highest pressure of oncoming air the ship takes, Pa.  load: its mass at launch over its drag area, kg/m²
  * Gives dv, drag and turn (what the ground's motion saves) in m/s, time and burn (up to the coast) in s, peak acceleration in
  * m/s², press in Pa, and the path, or null if the engine is too weak.
  */
-export function launch(ground, { accel, exhaust = Infinity, altitude, latitude = 0, most = USUAL.most, load = USUAL.load }) {
+export function launch(ground, { accel, exhaust = Infinity, power = steady(accel, exhaust), altitude, latitude = 0, most = USUAL.most, load = USUAL.load, tries = 0 }) {
   if (!lifts(ground, accel, latitude)) return null;
-  const at = setting(ground, { altitude, latitude }), ship = { accel, exhaust, most, load }, cost = x => fly(at, ship, x).total;
+  const at = setting(ground, { altitude, latitude }), ship = { accel, power, most, load }, cost = x => fly(at, ship, x).total;
   const size = [0.2, 0.2, 0.15, 0.1, 0.1, 0.1, ground.air ? -0.3 : 0.01];
   const tried = STARTS.map(x => ({ x, y: cost(x) })).sort((a, b) => a.y - b.y).slice(0, 2).map(s => descend(cost, s.x, size, 50)).sort((a, b) => a.y - b.y);
-  const best = descend(cost, tried[0].x, size.map(s => 0.4 * s), 80), out = fly(at, ship, best.x, true);
+  let best = descend(cost, tried[0].x, size.map(s => 0.4 * s), 80);
+  // with stages the best way up is harder to find, so this looks again around what it has
+  for (let i = 0; i < tries; i++) best = descend(cost, best.x, size.map(s => (i % 2 ? -0.5 : 0.5) * s), 80);
+  const out = fly(at, ship, best.x, true);
   if (out.badness > 0.05) return null;
   const { dv, drag, time, burn, last, peak, press, path } = out;
   return { dv, drag, time, burn, last, peak, press, path, orbit: at.speed, turn: at.spin * ground.radius };
 }
 
-/** A fall through air from orbit.  `low`: where the path would come closest without air, from the centre. */
-function fall(at, low, { accel, exhaust, shield }, keep) {
+/** A fall through air from orbit.  `low`: where the path would come closest without air, from the centre.  left: the delta-v that the last burn should take */
+function fall(at, low, { back, left, shield }, keep) {
   const { mu, radius, spin, target, air, top } = at;
   const leave = Math.sqrt(2 * mu * low / (target * (target + low))), drop = at.speed - leave, path = [];
   // along the ellipse down to the air
@@ -249,7 +279,7 @@ function fall(at, low, { accel, exhaust, shield }, keep) {
       const fast = Math.hypot(up, round - spin * r);
       list.push([r, angle, up, round, t, dv]);
       if (fast < 0.005 * started + 0.05 || r < radius) return { height: r - radius, fast, dv, list };
-      const push = accel * Math.exp(dv / exhaust), step = Math.min(0.03 * started / push, 0.5 * fast / push), h = step / 2;
+      const push = back(left - dv)[0], step = Math.min(0.03 * started / push, 0.5 * fast / push), h = step / 2;
       const a = rate(r, up, round, push, shield), b = rate(r + h * up, up + h * a[0], round + h * a[1], push, shield);
       angle += step * round / r; t += step; r += step * (up + h * a[0]); up += step * b[0]; round += step * b[1]; dv += step * push;
     }
@@ -270,32 +300,32 @@ function fall(at, low, { accel, exhaust, shield }, keep) {
 
 /**
  * The cheapest way down from a circular orbit.  `accel`: of the ship as it touches down, with what propellant it then has.
+ * back: for a ship with stages, in place of exhaust: what `steady` gives, by how much delta-v is still to be used.
  * shield: mass over drag area on the way down, kg/m².  Gives dv, time and path as `launch` does, or null if the engine is too weak.
  * Through air, also drop and last (the burns out of orbit and at the ground, m/s), fast and from (speed and height where
  * the last one starts), and felt (the strongest braking by the air, m/s²).
  */
-export function land(ground, { accel, exhaust = Infinity, altitude, latitude = 0, shield = USUAL.shield }) {
+export function land(ground, { accel, exhaust = Infinity, back = steady(accel, -exhaust), altitude, latitude = 0, shield = USUAL.shield }) {
   if (!lifts(ground, accel, latitude)) return null;
   const at = setting(ground, { altitude, latitude });
   const powered = () => {
-    const back = launch({ ...ground, air: null }, { accel, exhaust: -exhaust, altitude, latitude });
-    if (!back) return null;
-    const { angle, ground: over, t: whole, dv } = back.path.at(-1);
-    const path = back.path.map(p => ({ ...p, t: whole - p.t, angle: angle - p.angle, ground: over - p.ground, up: -p.up, dv: dv - p.dv })).reverse();
+    const risen = launch({ ...ground, air: null }, { accel, power: back, altitude, latitude });
+    if (!risen) return null;
+    const { angle, ground: over, t: whole, dv } = risen.path.at(-1);
+    const path = risen.path.map(p => ({ ...p, t: whole - p.t, angle: angle - p.angle, ground: over - p.ground, up: -p.up, dv: dv - p.dv })).reverse();
     // whether the engine runs belongs to the stretch after each point
     path.forEach((p, i) => { p.on = path[i + 1]?.on ?? false; });
-    return { ...back, path, air: false };
+    return { ...risen, path, air: false };
   };
   if (!ground.air) return powered();
   let best = null;
   const heights = ground.air.filter(([, rho]) => rho > 1e-7 && rho < 0.1 * ground.air[0][1]).map(a => a[0] * 1e3).concat(0);
   // the engine is a little weaker while the propellant for the last burn is still on board
-  const ship = { accel, exhaust, shield };
   const solve = (low, keep) => {
-    let out = fall(at, low, ship);
+    let out = fall(at, low, { back, left: 0, shield });
     if (!out) return null;
     for (let i = 0; i < 3; i++) {
-      out = fall(at, low, { ...ship, accel: accel * Math.exp(-out.last / exhaust) }, keep && i === 2);
+      out = fall(at, low, { back, left: out.last, shield }, keep && i === 2);
       if (!out) return null;
     }
     return out;

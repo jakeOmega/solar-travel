@@ -1,0 +1,54 @@
+/* The page that builds vehicles; style.css has the shared layout. */
+main { grid-template: minmax(0, 1fr) / minmax(150px, 0.7fr) minmax(0, 1.3fr); }
+#picture { position: relative; border-right: 1px solid var(--line); min-height: 0; }
+#rocket { position: absolute; inset: 0; width: 100%; height: 100%; }
+#rocket text { fill: var(--ink); font-size: 12.5px; font-weight: 600; }
+#rocket text.soft { fill: var(--soft); font-weight: 400; font-variant-numeric: tabular-nums; }
+#rocket .shell { fill: var(--panel); stroke: var(--soft); stroke-width: 1.5; }
+#rocket .fuel { fill: var(--coast); opacity: .55; }
+#rocket .below .fuel { fill: var(--burn); }
+#rocket .cargo { fill: var(--sun); stroke: var(--soft); stroke-width: 1.5; }
+#rocket .bell { fill: var(--soft); }
+#rocket .ground { stroke: var(--line); }
+
+#editor { overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+#stages { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; flex: none; }
+.card .wide { grid-column: 1 / -1; }
+.card label { color: var(--soft); font-size: 13.5px; }
+.card input:not([type=checkbox]), .card select { display: block; width: 100%; margin-top: 3px; color: var(--ink); font-size: 15px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; min-height: 36px; font-variant-numeric: tabular-nums; }
+.card input[aria-invalid=true] { border-color: var(--burn) !important; }
+.card .check { display: flex; gap: 9px; color: var(--ink); }
+.card .hint { margin: 0; }
+.buttons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#state { font-size: 13px; color: var(--soft); margin-left: 4px; }
+#save { background: #2a6fdb; border-color: #2a6fdb; color: #fff; }
+.card header { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.card header b { margin-right: auto; }
+.card header button { min-height: 30px; padding: 2px 9px; font-size: 13px; }
+.card button:disabled { opacity: .4; cursor: default; }
+.add { align-self: flex-start; }
+
+.pick { display: grid; gap: 5px; margin-top: 7px; }
+.pick button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; text-align: left; font-size: 14px; }
+.pick small { color: var(--soft); font-variant-numeric: tabular-nums; }
+.pick button[aria-pressed=true] { border-color: var(--coast); }
+.pick p { margin: 0; font-size: 13px; color: var(--soft); }
+#files { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+#files button { font-size: 13px; padding: 4px 6px; }
+#files .hint { grid-column: 1 / -1; margin: 2px 0 0; }
+
+#table table { width: 100%; border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; margin-top: 14px; }
+#table th { font-weight: 600; color: var(--soft); font-size: 12.5px; text-align: right; padding: 4px 2px; }
+#table td { text-align: right; border-top: 1px solid var(--line); padding: 5px 2px; }
+#table td:not(:first-child) { white-space: nowrap; padding-left: 8px; }
+#table :is(th, td):first-child { text-align: left; overflow-wrap: anywhere; }
+#orbit label { color: var(--soft); font-size: 13.5px; }
+#orbit select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; min-height: 36px; display: block; width: 100%; margin-top: 3px; color: var(--ink); }
+#ascent p { margin: 10px 0; }
+#ascent p.warn { border-left: 3px solid var(--burn); padding-left: 9px; }
+#ascent button { margin-top: 10px; }
+
+@media (max-width: 1280px) { .card { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1080px) { main { grid-template: 260px minmax(0, 1fr) / minmax(0, 1fr); } #picture { border-right: 0; border-bottom: 1px solid var(--line); } .card { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 720px) { main { display: block; } #picture { height: 300px; } #editor { overflow: visible; } }

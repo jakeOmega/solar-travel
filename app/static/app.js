@@ -8,6 +8,8 @@ import { momentsOf, player } from "./playback.js";
 import { Orbits, arrivalSpeed, orbitParams, passes } from "./orbits.js";
 import { fitSlider } from "./sliders.js";
 import { groundOf } from "./surface-data.js";
+import { get, offer } from "./garage.js";
+import { fromAddress as vehicleIn, inAddress, own, standIn } from "./vehicle.js";
 
 const $ = id => document.getElementById(id);
 const DAY_MS = 86400000, C_KM_S = 299792.458;
@@ -63,7 +65,9 @@ const LEAST = "least", LEAST_NOW = "least-now", isLeast = goal => goal === LEAST
 const RULES = { within_days: Number, flybys: text => text !== "false", flyby_patience: Number, flyby_burn_km_s: Number };
 let rules = {};
 const SLIDERS = ["dv", "accel", "ratio"];
-const byShip = () => $("mode").value === "ship";
+const byShip = () => $("mode").value === "ship", byVehicle = () => $("mode").value === "vehicle";
+let linked = null;                    // the vehicle in the address the page was opened with
+const chosenVehicle = () => $("vehicle").value === "link" ? linked : get($("vehicle").value);
 const typed = id => parseFloat($(id).value.replace(/,/g, ""));
 const exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 });
 
@@ -119,16 +123,17 @@ function readForm() {
     origin: $("origin").value, destination: $("destination").value, date: $("date").value,
     may_wait: $("may-wait").checked,
   };
-  const ship = byShip(), { out, problem } = ship ? readBoxes(SHIP, catalog.limits.ship) : readBoxes(NUMBERS, { ...catalog.limits, dv_km_s: budgets() });
+  const ship = byShip(), vehicle = byVehicle() ? chosenVehicle() : null, { out, problem } = vehicle ? { out: standIn(own(vehicle)) } : ship ? readBoxes(SHIP, catalog.limits.ship) : readBoxes(NUMBERS, { ...catalog.limits, dv_km_s: budgets() });
   if (problem) return { problem };
   const goal = $("goal").value;
-  if (ship && !goal) {
+  if ((ship || vehicle) && !goal) {
     const can = abilities(out), [slow, fast] = budgets(), [weak, strong] = catalog.limits.ship.start_g;
     if (can.dv < slow || can.dv > fast) return { problem: `This ship has ${num(can.dv)} km/s of delta-v. The planner covers ${num(slow)} to ${num(fast)}.` };
     if (can.start < weak) return { problem: `This ship starts at only ${num(can.start, 2)} g, too weak for the planner. Give it more thrust, less payload or less propellant.` };
     if (can.start > strong) return { problem: `This ship starts at ${num(can.start)} g. The planner stops at ${num(strong)}.` };
   }
-  if (ship) q.ship = out; else Object.assign(q, out);
+  if (vehicle) q.vehicle = vehicle;
+  if (ship || vehicle) q.ship = out; else Object.assign(q, out);
   const [from, to] = catalog.limits.date;
   if (!q.date || q.date < from || q.date > to) return { problem: `Pick a date from ${from.slice(0, 4)} to ${to.slice(0, 4)}.` };
   if (q.origin === q.destination) return { problem: "Pick two different bodies." };
@@ -168,8 +173,8 @@ function fillForm({ q, ship, count, drive, mode, goal, arriveBy }) {
 
 /** Offer what can be looked for with this way of describing the ship, and hide its box. */
 function showGoals(goal = $("goal").value) {
-  const offered = Object.entries(GOALS).filter(([, g]) => g.ship === byShip());
-  $("goal").replaceChildren(new Option("Soonest arrival", ""), ...(!byShip() && catalog.limits.any_days ? [new Option("Lowest delta-v on any date", LEAST), new Option("Lowest delta-v, leaving on the date", LEAST_NOW)] : []), ...offered.map(([id, g]) => new Option(g.menu, id)));
+  const offered = Object.entries(GOALS).filter(([, g]) => !byVehicle() && g.ship === byShip()), plain = !byShip() && !byVehicle();
+  $("goal").replaceChildren(new Option("Soonest arrival", ""), ...(plain && catalog.limits.any_days ? [new Option("Lowest delta-v on any date", LEAST), new Option("Lowest delta-v, leaving on the date", LEAST_NOW)] : []), ...offered.map(([id, g]) => new Option(g.menu, id)));
   $("goal").value = [...$("goal").options].some(o => o.value === goal) ? goal : "";
   $("by-row").hidden = !GOALS[$("goal").value];
   $("may-wait").closest(".check").hidden = isLeast($("goal").value);
@@ -180,8 +185,10 @@ const chosenDrive = () => DRIVES.find(d => d.id === $("drive").value);
 
 /** Show the chosen way to describe the ship, and what it adds up to once its propellant load is known. */
 function showShip(loaded = $("goal").value !== "ratio") {
-  $("by-numbers").hidden = byShip();
+  $("by-numbers").hidden = byShip() || byVehicle();
   $("by-ship").hidden = !byShip();
+  $("by-vehicle").hidden = !byVehicle();
+  if (byVehicle()) showVehicle();
   const d = chosenDrive(), note = $("drive-note"), sum = $("ship-sum");
   note.replaceChildren(); sum.replaceChildren();
   note.hidden = $("count-row").hidden = !d;
@@ -197,6 +204,16 @@ function showShip(loaded = $("goal").value !== "ratio") {
   sum.append(`Starts at ${num(can.start, 2)} g with full tanks and reaches ${num(can.end, 2)} g as they empty. Leaves weighing ${num(s.dry_t * (1 + s.propellant_ratio))} t.`);
   const engines = d?.engine_t * typed("count");
   if (engines >= s.dry_t) add(sum, "span", `The engine${typed("count") > 1 ? "s weigh" : " weighs"} ${num(engines)} t, as much as the whole payload mass here or more.`, "warn");
+}
+
+/** What the chosen vehicle adds up to */
+function showVehicle() {
+  const v = chosenVehicle(), sum = $("vehicle-sum"), stack = own(v);
+  sum.replaceChildren();
+  add(sum, "b", `${num(stack.dv)} km/s of delta-v`);
+  sum.append(`${v.stages.length > 1 ? `${v.stages.length} stages` : "One stage"}, ${num(stack.mass)} t with full tanks and ${num(v.payload_t)} t of payload. Starts at ${num(stack.accel / 9.80665, 2)} g.`
+    + (v.launcher ? ` ${v.launcher.name} takes it to orbit when the trip takes off from a surface.` : ""));
+  $("edit-vehicle").href = "vehicles.html#" + new URLSearchParams(inAddress(v));
 }
 
 function pickDrive() {
@@ -311,7 +328,7 @@ const signalled = e => e.name === "AbortError";
 
 /** The request itself, without what only the page uses. */
 function requestBody({ goal, arrive_by, found, neptune, ...q }) {
-  const ends = legs({ ...q, goal }), ask = between(orbiting.ask(q, q.origin, q.destination), ends);
+  const ends = legs({ ...q, goal }), { vehicle, ...ask } = between(orbiting.ask(q, q.origin, q.destination), ends);
   const sooner = days => days >= catalog.limits.any_days ? days : Math.max(days - ends.days, Math.min(days, center(q) ? 0.1 : catalog.limits.within_days[0]));
   if (found?.least) {
     const { dv_km_s, ship, ...rest } = ask;
@@ -339,8 +356,9 @@ async function solve(q) {
   $("to-times").href = "times.html#" + new URLSearchParams({ date, dv_km_s, accel_g, may_wait, ...ends });
   $("to-race").href = "race.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, may_wait, ...ends });
   $("to-launch").href = "launch.html#" + new URLSearchParams({ origin: q.origin, destination: q.destination, date, ...(accel_g && { accel_g }), ...ends });
-  $("to-reach").href = "reach.html" + location.hash;
+  $("to-reach").href = "reach.html#" + new URLSearchParams(q.vehicle ? { origin: q.origin, date: q.date, may_wait, ...q.ship, ...ends } : address(q));
   const site = [q.origin, q.destination].find(id => groundOf(catalog, id));
+  $("to-build").href = "vehicles.html" + (q.vehicle ? "#" + new URLSearchParams(inAddress(q.vehicle)) : "");
   $("to-ground").href = site ? surfaceAddress(q, site === q.origin ? "launch" : "land", site) : "surface.html";
   $("to-launch").hidden = [q.origin, q.destination].some(id => isDistant(id) || id === "sun" || moon(id));     // that chart knows only what circles the Sun
   $("to-reach").hidden = !!moon(q.origin);
@@ -450,6 +468,8 @@ function results() {
     if (least(query)) return add($("answer"), "p", `${route}. Try another date or a stronger engine.`, "how");
     add($("answer"), "p", `${route} on ${num(budget(query))} km/s. Try ${query.ship ? "more propellant or a stronger engine" : "a larger budget"}`
       + (query.may_wait ? "." : ", or let the ship wait for a better date."), "how");
+    const { up, down } = legs(query), parts = [up && !up.by && `taking off takes ${num(up.dv)} km/s`, down && `landing takes ${num(down.dv)} km/s`].filter(Boolean);
+    if (parts.length) note(`Of that, ${list(parts)}.`);
     if (query.ship && abilities(query.ship).start < 5e-5) note("Engines this weak often need to circle the Sun many times on the way. The planner can work out most such trips, but not all, so there may be one that it missed.", true);
     if (query.low_orbits) for (const [text, warn] of orbiting.notes(query, [query.origin, query.destination])) note(text, warn);
     const stars = [query.origin, query.destination].filter(id => isDistant(id) && id !== "lens-focus");
@@ -473,9 +493,12 @@ function results() {
   if (startsOn(t) >= 1) row("Wait first", duration(startsOn(t)));
   row(t.down ? "Touch down" : "Arrive", when(endsOn(t), fine));
   if (!least(query)) row("Delta-v used", `${num(t.dv_used_km_s)} of ${num(budget(query))} km/s`);
-  if (t.up) row("For taking off", `${num(t.up.dv)} km/s`);
+  if (t.up) row(t.up.by ? "Launcher's delta-v" : "For taking off", `${num(t.up.dv)} km/s`);
   if (t.down) row("For landing", `${num(t.down.dv)} km/s`);
-  if (query.ship) {
+  if (query.vehicle) {
+    const stack = own(query.vehicle);
+    row("Propellant used", `${num(stack.used(0, 1e3 * t.dv_used_km_s))} of ${num(query.vehicle.stages.reduce((sum, s) => sum + s.propellant_t, 0))} t`);
+  } else if (query.ship) {
     const { dry_t, propellant_ratio } = query.ship, full = dry_t * propellant_ratio;
     const used = dry_t * (1 + propellant_ratio) * -Math.expm1(-t.dv_used_km_s / abilities(query.ship).ve);
     row("Propellant used", `${num(used)} of ${num(full)} t`);
@@ -501,11 +524,20 @@ function results() {
   }
 
   add($("log"), "h2", "Trip log");
+  // the stages that run empty during each burn
+  let spent = 0;
+  const stack = query.vehicle && own(query.vehicle), drops = (dv, at) => {
+    const gone = stack?.dropped(1e3 * spent, 1e3 * (spent + dv)) ?? [];
+    spent += dv;
+    if (gone.length) add(at, "small", `Drops ${list(gone.map(s => s.name || `stage ${stack.stages.indexOf(s) + 1}`))}`);
+  };
   const ol = add($("log"), "ol"), ground = (way, leg, id, day) => {
-    const a = add(add(ol, "li"), "a", way === "land" ? `Land on ${names[id]}` : `Take off from ${names[id]}`);
+    const a = add(add(ol, "li"), "a", way === "land" ? `Land on ${names[id]}` : `Take off from ${names[id]}${leg.by ? ` on ${leg.by}` : ""}`);
     a.href = surfaceAddress(query, way, id);
     add(a, "small", when(day, fine));
     add(a, "small", `${num(leg.dv)} km/s, ${duration(leg.days)} ${way === "land" ? "from" : "to"} orbit. See this flight`);
+    if (leg.by) a.insertBefore(Object.assign(document.createElement("small"), { textContent: leg.reserve ? `${leg.by} keeps ${num(leg.reserve)} t of propellant to land again` : `${query.vehicle.name} leaves it in orbit, with full tanks` }), a.lastChild);
+    else drops(leg.dv, a);
   };
   if (t.up) ground("launch", t.up, query.origin, startsOn(t));
   for (const e of t.events) {
@@ -517,6 +549,7 @@ function results() {
     if (e.dv_km_s > 0.001) add(b, "small", `${num(e.dv_km_s)} km/s burn, ${duration(e.burn_days)}`);
     else if (e.type === "arrive" && passes(query)) add(b, "small", "Doesn't slow down");
     else add(b, "small", e.type === "arrive" && t.path.thrust.at(-1) ? "The burn ends here" : "No burn needed");
+    drops(e.dv_km_s, b);
     const swings = moonPasses(e, names);
     if (swings) add(b, "small", swings);
     if (e.moon_dates?.length) add(b, "small", e.moon_dates.map((day, i) => `${i + 1}. ${names[e.moons[i]]}, ${when(day)}`).join("; "));
@@ -540,7 +573,8 @@ function results() {
     + (query.within_days ? ` It has to arrive within ${num(query.within_days / 365.25)} years.` : ""));
   if (t.limited_by === "acceleration" && !goal && !least(query)) note(query.ship ? "Thrust is the limit here, and the unused propellant is dead weight. Carrying less would make this trip faster."
     : "Acceleration is the limit here. A larger budget would not make this trip faster.");
-  if (query.ship) note("Thrust stays constant while the ship gets lighter, so it accelerates harder as it burns.");
+  if (query.vehicle?.stages.length > 1) note("The solver only knows ships with one engine. Between orbits it flies one with the same delta-v, the same push at the start and the same burn time as these stages.");
+  else if (query.ship) note("Thrust stays constant while the ship gets lighter, so it accelerates harder as it burns.");
   if (t.dv_used_km_s > C_KM_S) note("Delta-v is what the engine delivers as felt on board, so it can exceed the speed of light. The ship never does.");
   if (t.model === "impulsive") note("This is the best trip the search found. It may not be the best possible.");
   const ends = [query.origin, query.destination];
@@ -566,13 +600,13 @@ function results() {
   }
   if (t.center) note(`Dates and distances are around ${hub(t)}, with the pull of ${hub(t)} only. The Sun's pull is left out, and a moon's counts only for flybys of it and orbits around it. Moons are within about a degree of where they really are.`);
   for (const [text, warn] of orbiting.notes(query, ends)) note(text, warn);
-  if (t.up || t.down) note(`${[t.up && "Taking off", t.down && "landing"].filter(Boolean).join(" and ").replace(/^l/, "L")} ${t.up && t.down ? "are" : "is"} counted with the ship's own engine, over the equator and in the best case.`
+  if (t.up || t.down) note(`${[t.up && "Taking off", t.down && "landing"].filter(Boolean).join(" and ").replace(/^l/, "L")} ${t.up && t.down ? "are" : "is"} counted with ${t.up?.by ? t.down ? "the launcher's and the ship's own engines" : "the launcher's engines" : "the ship's own engine"}, over the equator and in the best case.`
     + (t.down && groundOf(catalog, query.destination).air ? " From orbit, the air does much of the braking, so the ship needs a heat shield. Slowing down into the orbit is still up to the engine." : "") + (query.ship && t.down ? " It touches down with empty tanks." : ""));
 }
 
 /** The page that shows a flight at one end of q, with the same ship */
 function surfaceAddress(q, way, id) {
-  const ship = q.ship ? { ...q.ship, ...($("drive").value && { drive: $("drive").value }) } : { accel_g: q.accel_g };
+  const ship = q.vehicle ? inAddress(q.vehicle) : q.ship ? { ...q.ship, ...($("drive").value && { drive: $("drive").value }) } : { accel_g: q.accel_g };
   return "surface.html#" + new URLSearchParams({ way, body: id, orbit_km: orbiting.altitude(q, id), ...ship });
 }
 
@@ -729,6 +763,9 @@ function listen() {
       changed(600);
     });
   }
+  $("vehicle").addEventListener("change", () => { showShip(); changed(); });
+  // one saved or changed in another tab
+  addEventListener("storage", () => { const now = $("vehicle").value; offer($("vehicle"), linked); if ([...$("vehicle").options].some(o => o.value === now)) $("vehicle").value = now; if (byVehicle()) { showShip(); changed(); } });
   $("mode").addEventListener("change", () => { showGoals(); showShip(); changed(); });
   $("goal").addEventListener("change", () => { rules = {}; showGoals(); changed(); });
   $("drive").addEventListener("change", pickDrive);
@@ -771,7 +808,8 @@ function listen() {
 
 /** The trip as an address, so that it can be bookmarked. */
 function address(q) {
-  const { ship, found, neptune, ...rest } = q;
+  const { ship, vehicle, found, neptune, ...rest } = q;
+  if (vehicle) return new URLSearchParams({ ...rest, ...inAddress(vehicle) });
   return new URLSearchParams({ ...rest, ...ship, ...(ship && $("drive").value && { drive: $("drive").value }) });
 }
 
@@ -792,7 +830,7 @@ function fromAddress() {
   for (const k in ship) if (+p.get(k) > 0) ship[k] = +p.get(k);
   const count = Math.max(1, Math.round(ship.thrust_n / drive.thrust_n));
   const listed = drive.isp_s === ship.isp_s && Math.abs(drive.thrust_n * count / ship.thrust_n - 1) < 1e-4;
-  return { q, ship, count, drive: listed ? drive.id : "", mode: p.has("isp_s") && catalog.limits.ship ? "ship" : "numbers",
+  return { q, ship, count, drive: listed ? drive.id : "", mode: linked && catalog.limits.ship ? "vehicle" : p.has("isp_s") && catalog.limits.ship ? "ship" : "numbers",
     goal: p.get("goal"), arriveBy: p.get("arrive_by") ?? new Date(Date.parse(q.date) + 365 * DAY_MS).toISOString().slice(0, 10) };
 }
 
@@ -814,6 +852,8 @@ try {
   orbiting = new Orbits($("orbit-options"), catalog, { few: true, surfaces: () => true, shown: () => [$("origin").value, $("destination").value], changed });
   listen();
   orbiting.fill(new URLSearchParams(location.hash.slice(1)));
+  linked = vehicleIn(new URLSearchParams(location.hash.slice(1)));
+  $("vehicle").value = offer($("vehicle"), linked) ?? $("vehicle").options[0].value;
   fillForm(fromAddress());
   changed();
 } catch (e) {
