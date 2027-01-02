@@ -1,6 +1,7 @@
 // Map of the Solar System by travel time, or by least delta-v: solves every ordered pair of bodies through
 // /api/trips, then fits the map.  Both kinds of map share everything but their inputs and units.
 import { GROUPS_OF_PLACES, add, duration, getJSON, lines, list as listed, num, placesOf, startOf } from "./common.js";
+import { flightsAt } from "./legs.js";
 import { filmStrip } from "./film.js";
 import { fit } from "./fit.js";
 import { around, windows } from "./series.js";
@@ -27,6 +28,7 @@ let catalog, orbiting, names, everyone, ids = [];      // everyone: all bodies o
 let query, sky, trips = new Map(), drawn = null, request = null;
 const view = { x: 0, y: 0, scale: 1 };      // days at the middle, pixels per day
 let chosen = "earth", center = chosen;       // the body picked, and the one in the middle: the same unless the map lacks it
+let flights = flightsAt({}, null, []);      // delta-v between the ground and the orbits, if trips start or end on the ground
 let touched = false, moved = 0;       // moved: pixels dragged since the last press
 let store;                            // slow trips from before this page was loaded
 let looking = false, cut = false;     // whether the map is having flybys added, and whether an animation cut that short
@@ -76,6 +78,7 @@ const atOnce = () => isDv() && $("leave-now").checked;
 function refresh() {
   $("at-once-flybys").hidden = !(atOnce() && $("flybys").checked);
   $("ways-row").hidden = !(atOnce() && $("exact").checked);
+  orbiting.refresh();
 }
 const everyPair = () => $("every-pair").checked;
 /** Which trips distances to the middle are for: "out" from it, "back" to it, or "both". */
@@ -100,7 +103,7 @@ function changed(delay = 0) {
   clearTimeout(timer);
   timer = setTimeout(() => {
     const { q, problem } = readForm();
-    if (!problem) return solveAll(q);
+    if (!problem) return onlyGround(q) ? reground(q) : solveAll(q);
     request?.abort();
     $("progress").hidden = true;
     stale(true);
@@ -139,6 +142,18 @@ const rank = t => isDv() ? t.dv_used_km_s : t.arrive_day;
 
 const same = (a, b) => ["date", "dv_km_s", "accel_g", "may_wait", "within_days", "flybys", "flyby_patience", "flyby_burn_km_s", "stop", "low_orbits", "orbit_km", "orbit_each"].every(k => a[k] === b[k]);
 
+/** Whether the trips on the map stand with settings q, and only what is added for the ground at their ends changes. */
+const onlyGround = q => query && !request && !$("mapbox").classList.contains("stale") && same(q, query) && picked().join() === ids.join()
+  && ["from_surface", "to_surface"].some(k => q[k] !== query[k]);
+function reground(q) {
+  use(q);
+  recount();
+}
+function use(q) {
+  query = q;
+  flights = flightsAt(q, catalog, ids, id => orbiting.altitude(q, id));
+}
+
 async function solveAll(q) {
   request?.abort();
   const mine = request = new AbortController(), signal = mine.signal, start = performance.now();
@@ -166,7 +181,7 @@ async function solveAll(q) {
     status(improved == null ? `${solved} of ${jobs.length} trips solved${spent}.` + (s > 10 && q.dv_km_s < 200 ? " Low budgets take longer." : "")
       : `This map has no flybys yet. Looking for them: ${improved} of ${more.length} trips${spent}.`);
   };
-  const put = now => { ids = want; query = q; shownDate = q.date; sky = now; trips = found; address(); refit(); stale(false); };
+  const put = now => { ids = want; use(q); shownDate = q.date; sky = now; trips = found; address(); refit(); stale(false); };
   const clock = setInterval(tell, 1000);
   try {
     const now = query?.date === q.date ? sky : startOf(await getJSON(`/api/ephemeris?date=${q.date}&days=1`, signal));
@@ -217,13 +232,18 @@ async function solveAll(q) {
 
 // ---- times, or delta-v ----
 
-/** What a trip counts as on the map: days or km/s */
-const sizeOf = t => isDv() ? t.dv_used_km_s : t.arrive_day - ($("count").value === "underway" ? t.depart_day : 0);
+/** What the flights between the ground and the orbits add to a trip from a to b, km/s, or null if the engine is too weak for one */
+function groundDv(a, b) {
+  const up = flights.up.get(a), down = flights.down.get(b);
+  return up === null || down === null ? null : (up ?? 0) + (down ?? 0);
+}
+/** What a trip from a to b counts as on the map: days or km/s, or null if it can't be flown */
+const sizeOf = (t, a, b) => isDv() ? groundDv(a, b) === null ? null : t.dv_used_km_s + groundDv(a, b) : t.arrive_day - ($("count").value === "underway" ? t.depart_day : 0);
 const say = x => isDv() ? `${num(x)} km/s` : duration(x);
 /** The size of the trip from a to b, or null when none was found. */
 function oneWay(a, b, from = trips) {
   const t = from.get(key(a, b))?.trip;
-  return t ? sizeOf(t) : null;
+  return t ? sizeOf(t, a, b) : null;
 }
 /** The size the map aims for: the mean of the two directions, or the only one found, unless one was asked for. */
 function target(a, b, from = trips) {
@@ -275,11 +295,13 @@ function launchWindows({ dates, trips }) {
   if (!atOnce()) return null;
   const mid = middle(ids), home = ways() === "back";
   const list = ids.filter(id => id !== mid).flatMap(id => {
-    const sizes = trips.map(t => home ? oneWay(id, mid, t) : oneWay(mid, id, t)), found = windows(sizes);
+    const sizes = trips.map(t => home ? oneWay(id, mid, t) : oneWay(mid, id, t)), ends = home ? [id, mid] : [mid, id];
+    // the ground adds the same on every date, so it doesn't make a window any less of one
+    const found = windows(sizes.map(x => x == null ? null : x - groundDv(...ends)));
     if (!found.length) return [];
     const k = found.reduce((a, b) => sizes[b] < sizes[a] ? b : a);
-    const { via } = trips[k].get(home ? key(id, mid) : key(mid, id)).trip;
-    return [{ id, k, ends: home ? [id, mid] : [mid, id], size: sizes[k], count: found.length, note: via.length ? `Past ${passed(via)}` : "" }];
+    const { via } = trips[k].get(key(...ends)).trip;
+    return [{ id, k, ends, size: sizes[k], count: found.length, note: via.length ? `Past ${passed(via)}` : "" }];
   });
   return { title: `Launch windows ${home ? "to" : "from"} ${names[mid]}`, list,
     none: `None between ${dates[0]} and ${dates.at(-1)}. Try more dates.` };
@@ -522,14 +544,20 @@ function showRoute(a, b) {
     Object.assign(q, { goal: now ? "least-now" : "least", flybys: pass }, by === "deadline" && { within_days }, now && pass && { flyby_patience, flyby_burn_km_s });
   }
   strip.pause();
-  openRoute(new URLSearchParams(q), `${names[a]} to ${names[b]}`, `${say(sizeOf(trip))} on the map for ${new Date(shownDate).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}`);
+  openRoute(new URLSearchParams(q), `${names[a]} to ${names[b]}`, `${say(sizeOf(trip, a, b))} on the map for ${new Date(shownDate).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}`);
+}
+/** How the delta-v of a trip divides between the ground at its ends and the way between, in words.  Nothing if it never touches the ground. */
+function split(trip, a, b) {
+  const up = flights.up.get(a), down = flights.down.get(b);
+  if (up == null && down == null) return "";
+  return `${listed([up != null && `${num(up)} to take off`, `${num(trip.dv_used_km_s)} from orbit to orbit`, down != null && `${num(down)} to land`].filter(Boolean))}. `;
 }
 /** Shows one trip of the table above the map. */
 function showTrip(a, b) {
   const box = $("readout"), { trip } = trips.get(key(a, b));
   box.replaceChildren();
   add(box, "b", `${names[a]} to ${names[b]}`);
-  add(box, "div", `${say(sizeOf(trip))}. ${route(trip)}${trip.arrive_speed_km_s == null ? "" : ` at ${num(trip.arrive_speed_km_s)} km/s`}`);
+  add(box, "div", `${say(sizeOf(trip, a, b))}. ${split(trip, a, b)}${route(trip)}${trip.arrive_speed_km_s == null ? "" : ` at ${num(trip.arrive_speed_km_s)} km/s`}`);
 }
 let told = null;      // the pair the corner of the map tells about.  It stays there, so that its buttons can be reached.
 function readout(id) {
@@ -550,7 +578,7 @@ function tellPair() {
   add(box, "div", `Drawn at ${say(p.d)}`);
   if (isDv()) for (const [word, a, b] of [["There", from, id], ["Back", id, from]]) {
     const t = trips.get(key(a, b))?.trip;
-    if (t) add(box, "div", `${word}: ${route(t).replace(/^[A-Z]/, c => c.toLowerCase())}`);
+    if (oneWay(a, b) != null) add(box, "div", `${word}: ${split(t, a, b)}${split(t, a, b) ? route(t) : route(t).replace(/^[A-Z]/, c => c.toLowerCase())}`);
   }
   const row = add(box, "div", null, "routes");
   for (const [text, a, b] of [["Show route there", from, id], ["Show route back", id, from]]) if (oneWay(a, b) != null) {
@@ -622,6 +650,8 @@ function results() {
     add(tr, "td", isExact(p) ? "None" : `${p.d >= p.t ? "+" : "−"}${percent(off(p))}`);
   }
 
+  groundTable();
+
   const lost = ids.filter(id => !drawn.at[id]);
   if (lost.length) note(`Not on the map, because no trip was found: ${lost.map(id => names[id]).join(", ")}.`, true);
   const failed = solved.filter(r => r.error).length;
@@ -644,6 +674,7 @@ function results() {
       + (query.flybys && query.within_days > 40 * YEAR ? " The search for flybys starts from routes that fit in 40 years." : ""));
   }
   for (const [text, warn] of orbiting.notes(query, ids)) note(text, warn);
+  groundNotes();
   if (isDv() && ids.some(id => isDistant(id) && id !== "lens-focus")) note("Delta-v to and from stars is rough. Trips that slow are not always solved, so a cheaper one may exist.", true);
   const slow = isDv() ? 0 : all.filter(t => t.arrive_day > 15 * YEAR).length;
   const starry = ids.some(id => isDistant(id) && id !== "lens-focus");
@@ -660,6 +691,38 @@ function results() {
   note("Only distances carry meaning. " + (drawn.film
     ? `${names[center]} is held still, and each map is turned and mirrored around it to match the one before, starting from the bodies' rough real directions on the first date.`
     : "The map is turned to put bodies roughly in their real directions from the Sun on the date."));
+}
+/** The flights the map counts between ground and orbit: [delta-v of each body, name, name on the page that shows one] */
+const groundWays = () => [[flights.up, "Take off", "launch"], [flights.down, "Land", "land"]].filter(([m]) => m.size);
+/** What each body's ground adds */
+function groundTable() {
+  const { up, down } = flights, sites = ids.filter(id => up.has(id) || down.has(id));
+  if (!sites.length) return;
+  const ways = groundWays();
+  add($("from"), "h2", "Between ground and orbit");
+  const t = add($("from"), "table"), head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
+  for (const h of ["", ...ways.map(w => w[1])]) add(head, "th", h);
+  for (const id of sites) {
+    const tr = add(body, "tr");
+    add(tr, "td", names[id]);
+    for (const [m, , way] of ways) {
+      const a = add(add(tr, "td"), "a", m.get(id) == null ? "Too weak" : say(m.get(id)));
+      a.href = "surface.html#" + new URLSearchParams({ way, body: id, orbit_km: orbiting.altitude(query, id), accel_g: query.accel_g });
+      a.title = "Show this flight";
+    }
+  }
+}
+function groundNotes() {
+  const { up, down } = flights, sites = ids.filter(id => up.has(id) || down.has(id)), ways = groundWays();
+  if (!sites.length) return;
+  const text = ways.map(([, , way]) => way === "land" ? "land on the ground" : "take off from the ground");
+  note(`Trips ${listed(text)}, by way of those orbits. Each flight between ground and orbit is the best case for a ship without stages${down.size ? ", with a heat shield where there is air" : ""}.`);
+  const none = ids.filter(id => !sites.includes(id));
+  if (none.length) note(`There is no ground to use at ${listed(none.map(id => id === "sun" ? "the Sun" : names[id]))}, so trips there stay in space.`);
+  for (const [m, , way] of ways) {
+    const weak = sites.filter(id => m.get(id) == null);
+    if (weak.length) note(`${num(query.accel_g)} g is too weak to ${way === "land" ? "land on" : "take off from"} ${listed(weak.map(id => names[id]))}, so trips ${way === "land" ? "to" : "from"} there are missing.`, true);
+  }
 }
 function note(text, warn) { add($("notes"), "p", text, warn ? "warn" : ""); }
 
@@ -712,6 +775,11 @@ async function recount(keepView = false) {
     if (touched) { view.x = view.y = 0; draw(); } else showAll();
   } else refit(keepView);
 }
+
+/** Settings without the ground at the ends: the same trips serve with it and without. */
+const inSpace = ({ from_surface, to_surface, ...q }) => q;
+/** That the trips shown start or end on the ground, in a title */
+const onGround = ({ from_surface, to_surface }) => from_surface ? to_surface ? ", surface to surface" : ", with takeoff" : to_surface ? ", with landing" : "";
 
 /** How long an animation of n maps takes, if that is long. */
 function pace(q, n) {
@@ -839,7 +907,7 @@ try {
       add(label, "span", b.name);
     }
   }
-  orbiting = new Orbits($("orbit-options"), catalog, { shown: picked, changed });
+  orbiting = new Orbits($("orbit-options"), catalog, { shown: picked, surfaces: isDv, changed });
   [$("date").min, $("date").max] = catalog.limits.date;
   $("by").parentElement.hidden = !catalog.limits.within_days;       // a solver that can't do it
   for (const [id, f] of Object.entries(FIELDS)) if (catalog.limits[f.key]) fitSlider($(id + "-slide"), limits(f));
@@ -847,13 +915,13 @@ try {
   fromAddress();
   strip = filmStrip({
     names, last: catalog.limits.date[1], parallel: PARALLEL, place, windows: launchWindows, show: showFilm, close: closeFilm, openWindow: w => showRoute(...w.ends),
-    now: () => query && (!request || looking) ? { q: query, ids, cost: $("cost").value, exact: exact(), size: sizeOf } : null,
+    now: () => query && (!request || looking) ? { q: inSpace(query), ids, cost: $("cost").value, exact: exact(), size: sizeOf } : null,
     kindOf: (q, a, b) => mayPass(q, a, b) ? "flybys" : "",
     solve: (q, a, b, signal) => solvePair({ ...q, flybys: mayPass(q, a, b) }, a, b, signal),
     recall: jobs => jobs.length && jobs[0][0].within_days && jobs[0][0].flybys ? store.recall(jobs.map(([q, a, b]) => lasting({ ...q, flybys: mayPass(q, a, b) }, a, b) ?? "")) : [],
     pace, begin, ended() { if (cut) changed(); },
     title: () => !isDv() ? `Travel time on ${num(query.dv_km_s)} km/s, ${num(query.accel_g)} g`
-      : `Minimum delta-v${atOnce() ? { out: ` from ${names[center]}`, back: ` to ${names[center]}`, both: "" }[ways()] + ", leaving on the date" : ""}`,
+      : `Minimum delta-v${atOnce() ? { out: ` from ${names[center]}`, back: ` to ${names[center]}`, both: "" }[ways()] + ", leaving on the date" : ""}${onGround(query)}`,
     scale: () => $("ring-key").textContent,
     aim: from => (a, b) => target(a, b, from),
     saved: address, say, what: () => isDv() ? "minimum delta-v" : "travel time",

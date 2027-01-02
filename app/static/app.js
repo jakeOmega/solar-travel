@@ -811,7 +811,7 @@ try {
   for (const [id, [key]] of Object.entries(NUMBERS)) fitSlider($(id + "-slide"), catalog.limits[key]);
   if (catalog.limits.ship) fitSlider($("ratio-slide"), catalog.limits.ship.propellant_ratio);
   else $("mode-row").hidden = true;            // a backend that only takes delta-v and acceleration
-  orbiting = new Orbits($("orbit-options"), catalog, { few: true, surfaces: true, shown: () => [$("origin").value, $("destination").value], changed });
+  orbiting = new Orbits($("orbit-options"), catalog, { few: true, surfaces: () => true, shown: () => [$("origin").value, $("destination").value], changed });
   listen();
   orbiting.fill(new URLSearchParams(location.hash.slice(1)));
   fillForm(fromAddress());

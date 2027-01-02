@@ -32,7 +32,7 @@ export function dateRun(start, span, every, last) {
  * page: {
  *   names, last (latest date), parallel,
  *   now(): { q, ids, cost, exact, size } or null while the page has no map to start from; q: solver settings,
- *     exact: see problem() in fit.js,  size(trip): what a trip counts as on the map, a time or a delta-v,
+ *     exact: see problem() in fit.js,  size(trip, a, b): what a trip from a to b counts as on the map, a time or a delta-v, or null,
  *   windows(film): { title, none, list: [{ id, k, size, count, note }] }, each body's cheapest launch window, date k of `count` found,
  *     or null where dates don't matter that way; the strip then marks jumps,
  *   say(size): that in words,  what(): what sizes are,
@@ -176,7 +176,7 @@ export function filmStrip(page) {
     made.windows = page.windows(made);
     if (!made.windows) for (const pair of made.trips[0].keys()) {
       const [a, b] = pair.split(">");
-      for (const j of jumps(made.trips.map(m => { const t = m.get(pair).trip; return t ? sizeOf(t) : null; }))) {
+      for (const j of jumps(made.trips.map(m => { const t = m.get(pair).trip; return t ? sizeOf(t, a, b) : null; }))) {
         const size = j.from == null || j.to == null ? Infinity : Math.abs(Math.log(j.to / j.from));
         const list = made.jumps[j.step], twin = list.findIndex(o => o.a === b && o.b === a);
         if (twin >= 0 && list[twin].size >= size) continue;

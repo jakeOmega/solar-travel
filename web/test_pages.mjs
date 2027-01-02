@@ -139,6 +139,17 @@ const tests = {
     assert.equal(await v.inner().evaluate(() => document.querySelector("#by").value), "dv");
     await v.inner().check("#low-orbits");
     await v.until("/All \\d+ trips solved/.test(" + status + ") && /low_orbits=true/.test(location.hash)");
+    // taking off and landing come on top of the same trips
+    const cell = () => v.inner().evaluate(() => { const at = [...document.querySelectorAll("#table thead th")].findIndex(h => h.textContent === "Mars"); return +[...document.querySelectorAll("#table tbody tr")].find(r => r.firstChild.textContent === "Earth").children[at + 1].textContent; });
+    const space = await cell();
+    await v.inner().check("#from-surface");
+    await v.inner().check("#to-surface");
+    await v.until("/to_surface=true/.test(location.hash) && /Take off\\s*Land/.test(document.querySelector('#from').innerText)");
+    assert(Math.abs(await cell() - space - 8.43 - 0.97) < 0.15, `${space}, then ${await cell()}`);
+    await v.inner().uncheck("#from-surface");
+    await v.inner().uncheck("#to-surface");
+    await v.until("!/surface/.test(location.hash)");
+    assert.equal(await cell(), space);
     await v.inner().fill("#orbit-all", "35,786");
     await v.until("/orbit_km=35786/.test(location.hash) && /All \\d+ trips solved/.test(" + status + ")");
     assert.match(await v.inner().evaluate(() => document.querySelector("#notes").textContent), /circular orbits 35,786 km up/);

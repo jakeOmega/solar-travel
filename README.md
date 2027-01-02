@@ -190,7 +190,9 @@ It shows the delta-v and where that goes, the path to scale, and the same ship a
 - **In the planner**, tick **Take off from Earth's surface** or **Land on Mars**, or whatever the two ends are. The trip then goes by way of the orbits it
   counts anyway. What the two flights need comes out of the ship's budget, and their time counts. Landing propellant is carried all the way.
   The ship's own engine has to lift it, so weak engines can't do this.
-- The page does these sums itself (`app/static/ascent.js`, `app/static/legs.js`), so a backend needs nothing extra beyond the sizes, masses and
+- **On the map by minimum delta-v**, tick **Take off from the surface**, **Land on the surface** or both. Distances then include those flights.
+  The trips between the orbits stay the same, so nothing is solved again. Giant planets and the Sun keep their orbits.
+- The pages do these sums themselves (`app/static/ascent.js`, `app/static/legs.js`), so a backend needs nothing extra beyond the sizes, masses and
   orbits in its catalog. The Python version doesn't send those, so it lacks this.
 - Phobos, which has no lasting orbits, and the giant planets, which have no ground, are left out.
 
@@ -217,6 +219,8 @@ deadlines cost more.
 
 - **Count leaving and entering orbits** works as described under [Trips from orbit to orbit](#trips-from-orbit-to-orbit), but takes any
   number of days in and out of the orbits for granted.
+- **Take off from the surface** and **Land on the surface** add the flights between the ground and those orbits, described under
+  [Take off and land](#take-off-and-land). A flat map fits worse then: nearby planets, such as Earth and Mars, are drawn too close together.
 - With that off, trips start and end moving along with each body but far outside its gravity, as everywhere else in this app.
 - With no deadline the search looks 300 years ahead, or 100,000 for stars. Star trips that slow are only roughly solved.
 - With a deadline of 100 years, no low orbits and the ten bodies it starts with, half of the distances are within about 6% of the truth if flybys are off, and
