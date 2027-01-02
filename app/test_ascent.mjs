@@ -4,6 +4,7 @@ import { G0, density, land, launch, lifts } from "./static/ascent.js";
 import { abilities } from "./static/common.js";
 import { between, endsOn, flightsAt, legsOf, startsOn, whole } from "./static/legs.js";
 import { groundOf } from "./static/surface-data.js";
+import { typicalFlight } from "./static/typical.js";
 
 const body = (id, radius_km, gm_km3_s2, usual, more) => ({ id, name: id, radius_km, gm_km3_s2, orbit_km: { usual, range: [usual / 2, usual * 100] }, ...more });
 const catalog = { bodies: [body("earth", 6378.1, 398600.4, 302), body("mars", 3396.2, 42828.4, 204), body("venus", 6051.8, 324859, 298), body("jupiter", 71492, 1.267e8, 3508)],
@@ -38,6 +39,15 @@ const tests = {
     const f = up("moon", 15600 / 4700 / G0, { exhaust: 3050, altitude: 5e4 });
     assert(f.dv > 1700 && f.dv < 1870, `${f.dv}`);
     near(f.burn, 430, 0.1);
+  },
+  "typically the Moon takes what Apollo's planners counted on"() {
+    // NASA TN D-6846: 6056 + 40 ft/s to a 17 by 83 km orbit; 75 + 6827 + 60 + 85 ft/s from one 111 km up
+    const g = at("moon"), rise = up("moon", 15600 / 4800 / G0, { exhaust: 311 * G0, altitude: 18.5e3 }), sink = down("moon", 45000 / 7300 / G0, { exhaust: 311 * G0, altitude: 111e3 });
+    near(typicalFlight("launch", g, rise) + 14, 6096 * 0.3048, 0.015);      // 14 m/s to lift the far side to 83 km
+    near(typicalFlight("land", g, sink), 7047 * 0.3048, 0.02);
+    // through air, a landing gets time to hover instead
+    const fall = down("mars", 3);
+    near(typicalFlight("land", at("mars"), fall), 1.04 * fall.dv + 30 * 3.71, 0.001);
   },
   "Earth takes 9 to 9.5 km/s with the ground's help put back, and little of it is drag"() {
     for (const ve of [3300, 4400]) {

@@ -105,6 +105,9 @@ main { grid-area: main; display: grid; grid-template-rows: minmax(0, 1fr) auto a
 .pending { margin: 0 0 14px; padding-left: 9px; border-left: 3px solid var(--sun); color: var(--ink); }
 #readout .pending { margin: 3px 0; }
 .how { margin: 5px 0 14px; color: var(--soft); }
+.typical { margin: 8px 0 14px; }
+.typical b { font-size: 18px; font-weight: 650; }
+.typical span { display: block; font-size: 13px; color: var(--soft); }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 14px; margin: 0; font-size: 14px; }
 dt { color: var(--soft); } dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 #results h2 { margin: 22px 0 8px; }

@@ -3,11 +3,13 @@
 import { G0, land, launch } from "./ascent.js";
 import { abilities, num } from "./common.js";
 import { groundOf } from "./surface-data.js";
+import { typicalFlight, typicalTrip, usable } from "./typical.js";
 import { inAddress, lift, own, ride, standIn, visit } from "./vehicle.js";
 
 const GRID = 0.05, known = new Map();
+const brief = (way, ground, f) => f && { dv: f.dv / 1e3, typical: typicalFlight(way, ground, f) / 1e3, days: f.time / 86400, air: !!f.air };
 /**
- * launch or land at one acceleration, without its path: { dv in km/s, days }, or null.  A search for the least propellant asks for
+ * launch or land at one acceleration, without its path: { dv in km/s, typical: the same in the typical case, days, air }, or null.  A search for the least propellant asks for
  * many accelerations close together, so if `rough` it goes between ones 5% apart.
  */
 function flight(way, ground, accel, exhaust, altitude, rough) {
@@ -15,7 +17,7 @@ function flight(way, ground, accel, exhaust, altitude, rough) {
     const key = [way, ground.id, a.toPrecision(8), exhaust, altitude].join();
     if (!known.has(key)) {
       const f = (way === "land" ? land : launch)(ground, { accel: a, exhaust, altitude });
-      known.set(key, f && { dv: f.dv / 1e3, days: f.time / 86400 });
+      known.set(key, brief(way, ground, f));
     }
     return known.get(key);
   };
@@ -23,24 +25,25 @@ function flight(way, ground, accel, exhaust, altitude, rough) {
   const place = Math.log(accel) / GRID, step = Math.floor(place), share = place - step;
   const a = exactly(Math.exp(step * GRID)), b = exactly(Math.exp((step + 1) * GRID));
   if (!a || !b) return exactly(accel);           // near the weakest engine that does it
-  return { dv: a.dv + share * (b.dv - a.dv), days: a.days + share * (b.days - a.days) };
+  const mix = k => a[k] + share * (b[k] - a[k]);
+  return { dv: mix("dv"), typical: mix("typical"), days: mix("days"), air: a.air };
 }
 
-/** A flight of a vehicle with stages, or of its launcher with the vehicle on top, or of its lander.  It gives { dv, days }, { problem }, or null if its own engines are too weak to land. */
+/** A flight of a vehicle with stages, or of its launcher with the vehicle on top, or of its lander.  It gives what flight does, { problem }, or null if its own engines are too weak to land. */
 function staged(way, v, ground, altitude, name) {
   const key = [way, ground.id, altitude, ...Object.values(inAddress(v))].join();
   if (!known.has(key)) {
     const at = altitude * 1e3, stack = own(v);
-    if (way === "launch" && v.launcher) known.set(key, ride(v, ground, at, name));
-    else if (way === "land" && v.lander) {
-      const { down, problem, up, stuck } = visit(v, ground, at, name);
-      known.set(key, problem ? { problem } : { ...down, back: up, stuck });
-    } else if (way === "land") {
-      const f = land(ground, { accel: stack.end, back: stack.back, altitude: at });
-      known.set(key, f && { dv: f.dv / 1e3, days: f.time / 86400 });
-    } else {
-      const { problem, dv, days } = lift({ ...v, returns: false }, v.payload_t, ground, at, name);
-      known.set(key, problem ? { problem: `${problem} Give it a launcher in the builder, or start in orbit.` } : { dv, days });
+    if (way === "launch" && v.launcher) {
+      const up = ride(v, ground, at, name);
+      known.set(key, { ...up, typical: up.typical?.dv, lacks: up.typical?.problem });
+    } else if (way === "land" && v.lander) {
+      const { down, problem, up, stuck, lacks, strands } = visit(v, ground, at, name);
+      known.set(key, problem ? { problem } : { ...down, back: up, stuck, lacks, strands });
+    } else if (way === "land") known.set(key, brief(way, ground, land(ground, { accel: stack.end, back: stack.back, altitude: at })));
+    else {
+      const up = lift({ ...v, returns: false }, v.payload_t, ground, at, name);
+      known.set(key, up.problem ? { problem: `${up.problem} Give it a launcher in the builder, or start in orbit.` } : { dv: up.dv, typical: up.typical.dv, days: up.days, air: false });
     }
   }
   return known.get(key);
@@ -51,6 +54,7 @@ function staged(way, v, ground, altitude, name) {
  * the budget isn't enough, and `weak` also has the end it is at.
  * With a vehicle in q, `up` may be its launcher's flight, and `down` its lander's.  Then `by` in it says whose, and it takes nothing out of the
  * vehicle's own budget.  A lander's also has `back`, its flight back to orbit, or `stuck`, why it can't: see sortie.
+ * `lacks` in either says what that launcher or lander can't do in the typical case, if anything.
  *   q: a request with from_surface or to_surface.  ends: [ground, altitude in km, name] at each.  least: the smallest budget for the rest, km/s.  rough: see flight
  */
 export function legsOf(q, ends, least = 0, rough = false) {
@@ -81,36 +85,52 @@ export function legsOf(q, ends, least = 0, rough = false) {
   return out;
 }
 
+/** The same flights in the typical case.  `between` then also leaves the rest of the trip less to use.  See typical.js */
+export function typicalEnds({ up, down, days }) {
+  const as = f => f && { ...f, dv: f.typical };
+  return { up: as(up), down: as(down), days, dv: (up && !up.by ? up.typical : 0) + (down && !down.by ? down.typical : 0), typical: true };
+}
+/** The delta-v of a trip with its flights, as `whole` gives it, in the typical case, km/s */
+export function typicalDv({ dv_used_km_s, up, down }) {
+  const ends = [up, down].filter(f => f && !f.by);
+  return typicalTrip(dv_used_km_s - ends.reduce((s, f) => s + f.dv, 0)) + ends.reduce((s, f) => s + f.typical, 0);
+}
+
 /**
  * What taking off from and landing on each of these bodies takes, for a ship whose acceleration stays the same: Maps `up` and `down` of id
  * to km/s, for the flights that q asks for.  null where the engine is too weak.  Bodies without ground are missing.
- * altitude(id): of the orbit, km
+ * altitude(id): of the orbit, km.  q.typical: for the typical case
  */
 export function flightsAt(q, catalog, ids, altitude) {
+  const size = q.typical ? "typical" : "dv";
   const out = { up: new Map(), down: new Map() };
   for (const id of ids) {
     const ground = (q.from_surface || q.to_surface) && groundOf(catalog, id), end = ground && [ground, altitude(id), id];
     if (!ground) continue;
-    if (q.from_surface) out.up.set(id, legsOf({ accel_g: q.accel_g, from_surface: true }, [end]).up?.dv ?? null);
-    if (q.to_surface) out.down.set(id, legsOf({ accel_g: q.accel_g, to_surface: true }, [null, end]).down?.dv ?? null);
+    if (q.from_surface) out.up.set(id, legsOf({ accel_g: q.accel_g, from_surface: true }, [end]).up?.[size] ?? null);
+    if (q.to_surface) out.down.set(id, legsOf({ accel_g: q.accel_g, to_surface: true }, [null, end]).down?.[size] ?? null);
   }
   return out;
 }
 
 /** The request for the trip between: with what delta-v, mass and time the flights at the ends leave */
-export function between(ask, { up, down, dv, days }) {
-  if (!up && !down) return ask;
+export function between(ask, { up, down, dv, days, typical }) {
+  if (!up && !down && !typical) return ask;
+  const use = typical ? usable : dv => dv;
   const out = { ...ask, ...(up && { start_day: (ask.start_day ?? 0) + up.days }) };
   if (ask.vehicle) {
     const stack = own(ask.vehicle);
-    out.ship = standIn(stack, up && !up.by ? up.dv : 0, stack.dv - (down && !down.by ? down.dv : 0));
+    const from = up && !up.by ? up.dv : 0;
+    out.ship = standIn(stack, from, from + use(stack.dv - (down && !down.by ? down.dv : 0) - from));
   } else if (ask.ship) {
     const { ve } = abilities(ask.ship), { dry_t, propellant_ratio } = ask.ship;
     // propellant for the landing is dead weight until then
-    const empty = dry_t * Math.exp((down?.dv ?? 0) / ve), full = dry_t * (1 + propellant_ratio) * Math.exp(-(up?.dv ?? 0) / ve);
+    const spent = dry_t * Math.exp((down?.dv ?? 0) / ve), full = dry_t * (1 + propellant_ratio) * Math.exp(-(up?.dv ?? 0) / ve);
+    // and so is a reserve, to the end
+    const empty = typical ? full * Math.exp(-usable(ve * Math.log(full / spent)) / ve) : spent;
     out.ship = { ...ask.ship, dry_t: empty, propellant_ratio: full / empty - 1 };
   }
-  if (ask.dv_km_s != null) out.dv_km_s = ask.dv_km_s - dv;
+  if (ask.dv_km_s != null) out.dv_km_s = use(ask.dv_km_s - dv);
   return out;
 }
 

@@ -213,9 +213,10 @@ function push(at, { accel, power, most, load }, steer, keep) {
     const sin = sine((dv - held) / near), cos = Math.sqrt(1 - sin * sin);
     return [thrust * sin - weight - (fast && slow * up / fast), thrust * cos - up * round / r - (fast && slow * along / fast), thrust, slow, rho * fast * fast / 2, full];
   };
-  /** What two instant burns take from an orbit to the circular one: [in all, at its top, at its bottom or so] */
-  const tidy = ({ low, high }) => {
-    const speed = (r, other) => Math.sqrt(2 * mu * other / (r * (r + other))), first = Math.abs(speed(high, target) - speed(high, low)), second = Math.abs(at.speed - speed(target, high));
+  /** What two instant burns take from an orbit to the circular one: [in all, where it is next at its top or bottom, once that took it to the circular one] */
+  const tidy = ({ low, high }, up) => {
+    const [next, other] = up < 0 ? [low, high] : [high, low], speed = (r, other) => Math.sqrt(2 * mu * other / (r * (r + other)));
+    const first = Math.abs(speed(next, target) - speed(next, other)), second = Math.abs(at.speed - speed(target, next));
     return [first + second, first, second];
   };
   const save = on => path?.push({ t, height: r - radius, angle, ground: angle - spin * t, up, round, air: Math.hypot(up, round - spin * r), dv, on });
@@ -234,7 +235,7 @@ function push(at, { accel, power, most, load }, steer, keep) {
     deep = Math.max(deep, (least - (r - radius)) / clear);
     const orbit = reach(mu, r, up, round);
     if (orbit.high < Infinity) {
-      const short = Math.max(0, safe - orbit.low) / radius, total = dv + tidy(orbit)[0];
+      const short = Math.max(0, safe - orbit.low) / radius, total = dv + tidy(orbit, up)[0];
       if (!closest || short < closest.short) closest = { short, total };
       if (!short && r >= safe && !(total >= best?.total)) best = { total, r, angle, up, round, t, dv, drag, orbit, peak, press, points: path?.length };
     }
@@ -242,7 +243,7 @@ function push(at, { accel, power, most, load }, steer, keep) {
     if (r < radius || dv - held > 2.2 * near || best && dv > best.total || orbit.high === Infinity) break;
   }
   if (!best) return { total: (near + (closest?.total ?? 3 * near)) * (3 + deep + 10 * (closest?.short ?? 1)), badness: 1 };
-  const badness = Math.max(0, deep), { orbit } = best, [, first, second] = tidy(orbit);
+  const badness = Math.max(0, deep), { orbit } = best, [, first, second] = tidy(orbit, best.up);
   ({ r, angle, up, round, t, dv, drag, peak, press } = best);
   const out = { total: best.total * (1 + badness), badness, dv: best.total, drag, burn: t, last: first + second, peak, press };
   if (!keep) return out;
@@ -251,7 +252,7 @@ function push(at, { accel, power, most, load }, steer, keep) {
   /** Coasts along an ellipse from one true anomaly to another. */
   const coast = ({ p, e }, from, to) => {
     const mean = Math.sqrt(mu / (p / (1 - e * e)) ** 3), t0 = t, a0 = angle;
-    const since = f => { const E = 2 * Math.atan2(Math.sqrt(1 - e) * Math.sin(f / 2), Math.sqrt(1 + e) * Math.cos(f / 2)); return ((f > Math.PI ? E + 2 * Math.PI : E) - e * Math.sin(E)) / mean; };
+    const since = f => { const E = 2 * Math.atan2(Math.sqrt(1 - e) * Math.sin(f / 2), Math.sqrt(1 + e) * Math.cos(f / 2)); return ((E < 0 ? E + 4 * Math.PI : E) - e * Math.sin(E)) / mean; };
     for (let i = 1; i <= 120; i++) {
       const f = from + (to - from) * i / 120;
       r = p / (1 + e * Math.cos(f)); angle = a0 + f - from; t = t0 + since(f) - since(from); up = Math.sqrt(mu / p) * e * Math.sin(f); round = Math.sqrt(mu * p) / r;
@@ -262,7 +263,7 @@ function push(at, { accel, power, most, load }, steer, keep) {
   const from = Math.atan2(up * Math.sqrt(orbit.p / mu), orbit.p / r - 1);
   // what is too small to see is left out of the path
   if (first + second > 0.5) {
-    coast(orbit, from < 0 ? from + 2 * Math.PI : from, from < 0 ? 3 * Math.PI : Math.PI);
+    coast(orbit, from < 0 ? from + 2 * Math.PI : from, from < 0 ? 2 * Math.PI : Math.PI);
     const speed = Math.sqrt(2 * mu * target / (r * (r + target)));
     burn(first, speed);
     if (Math.abs(r / target - 1) > 1e-5) {

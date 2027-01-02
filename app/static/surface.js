@@ -6,6 +6,7 @@ import { player } from "./playback.js";
 import { fitSlider } from "./sliders.js";
 import { DAY_UNSURE, groundOf } from "./surface-data.js";
 import { get, offer } from "./garage.js";
+import { aboutTypical, typicalFlight } from "./typical.js";
 import { fromAddress as vehicleIn, inAddress, lift, own, reserveFor, sortie, stackOf, touchDown } from "./vehicle.js";
 
 const $ = id => document.getElementById(id);
@@ -65,9 +66,10 @@ function flightFor(q, ground, way) {
   // it lands with its tanks empty, which takes the least
   return { ...ship, accel: (way === "land" ? can.end : can.start) * G0, exhaust: can.ve * 1e3 };
 }
-/** The stages of a flight.  One that is to land again keeps propellant for it, which weighs on the way up. */
-function stackFor(q, ground, way, vehicle, cargo, { altitude, latitude }) {
-  return way === "launch" && vehicle.returns ? stackOf(vehicle, cargo, reserveFor(vehicle, ground, altitude, latitude)?.reserve ?? 0) : stackOf(vehicle, cargo);
+/** The stages of a flight.  One that is to land again keeps propellant for it, which weighs on the way up, and in the typical case more of it. */
+function stackFor(q, ground, way, vehicle, cargo, { altitude, latitude }, typical) {
+  const kept = way === "launch" && vehicle.returns && reserveFor(vehicle, ground, altitude, latitude);
+  return kept ? stackOf(vehicle, cargo, typical ? Math.min(kept.typical.reserve, 0.999 * vehicle.stages.at(-1).propellant_t) : kept.reserve) : stackOf(vehicle, cargo);
 }
 function fly(q, ground, way) {
   const { full, ...ship } = flightFor(q, ground, way);
@@ -128,7 +130,9 @@ async function work(q) {
   if (q.isp_s && q.way === "launch") {
     const least = await leastPropellant(q, ground, mine);
     if (mine !== turn) return;
-    if (least) { const dl = $("answer").querySelector("dl"); if (dl) { add(dl, "dt", "Least that reaches orbit"); add(dl, "dd", `${num(least)} : 1`); } }
+    const typical = least && await leastPropellant(q, ground, mine, f => typicalFlight("launch", ground, f));
+    if (mine !== turn) return;
+    if (least) { const dl = $("answer").querySelector("dl"); if (dl) { add(dl, "dt", "Least that reaches orbit"); add(dl, "dd", `${num(least)} : 1`); if (typical) { add(dl, "dt", "Typically"); add(dl, "dd", `${num(typical)} : 1`); } } }
   }
   await everywhere(q, mine);
 }
@@ -141,8 +145,8 @@ function link(q) {
     low_orbits: true, orbit_each: new URLSearchParams({ [q.body]: q.orbit_km }), [up ? "from_surface" : "to_surface"]: true });
 }
 
-/** The least propellant for each ton of payload that gets this engine into orbit, or nothing.  A lighter ship climbs better. */
-async function leastPropellant(q, ground, mine) {
+/** The least propellant for each ton of payload that gets this engine into orbit, or nothing.  A lighter ship climbs better.  takes: the delta-v to count for a flight, m/s */
+async function leastPropellant(q, ground, mine, takes = f => f.dv) {
   const { ve } = abilities(q);
   let ratio = Math.expm1(ground.orbit ? 1.1 * Math.sqrt(ground.mu / ground.radius) / 1e3 / ve : 1);
   for (let i = 0; i < 12; i++) {
@@ -150,7 +154,7 @@ async function leastPropellant(q, ground, mine) {
     if (mine !== turn) return null;
     const out = launch(ground, flightFor({ ...q, propellant_ratio: ratio }, ground, "launch"));
     if (!out) return null;
-    const next = Math.expm1(out.dv / 1e3 / ve);
+    const next = Math.expm1(takes(out) / 1e3 / ve);
     if (Math.abs(next / ratio - 1) < 0.003) return next;
     ratio = next;
   }
@@ -178,7 +182,9 @@ function results() {
     return;
   }
   add($("answer"), "p", speed(f.dv), "big");
-  add($("answer"), "p", up ? `Delta-v from ${name}'s surface to a circular orbit ${where}.` : `Delta-v from a circular orbit ${where} to ${name}'s surface.`, "how");
+  add($("answer"), "p", up ? `Delta-v from ${name}'s surface to a circular orbit ${where}, in the best case.` : `Delta-v from a circular orbit ${where} to ${name}'s surface, in the best case.`, "how");
+  const typical = typicalFlight(q.way, ground, f), real = add($("answer"), "p", "Typically about ", "typical");
+  add(real, "b", speed(typical));
   const dl = add($("answer"), "dl"), row = (a, b, at = dl) => { add(at, "dt", a); add(at, "dd", b); };
   const falls = !up && f.air;
   row(up ? "Time to orbit" : "Time to land", time(f.time));
@@ -196,6 +202,9 @@ function results() {
     const full = q.dry_t * (1 + q.propellant_ratio), used = stack ? stack.used(from, to) : up ? full * -Math.expm1(-f.dv / 1e3 / can.ve) : q.dry_t * Math.expm1(f.dv / 1e3 / can.ve);
     row(lander ? "The lander has" : "The ship has", `${num(can.dv)} km/s`);
     row(f.dv / 1e3 <= can.dv ? up ? "Left in orbit" : lander ? "Left on the ground" : "Left over" : "Short by", `${num(Math.abs(can.dv - f.dv / 1e3))} km/s`);
+    const hasThen = stack ? stackFor(q, ground, q.way, flying.vehicle, flying.cargo, setup, true).dv : can.dv;
+    row(typical / 1e3 <= hasThen ? up ? "Typically left" : lander ? "Typically left" : "Typically left over" : "Typically short by", `${num(Math.abs(hasThen - typical / 1e3))} km/s`);
+    if (f.dv / 1e3 <= can.dv && typical / 1e3 > hasThen) note(`This ship ${up ? "reaches orbit" : "lands"} only in the best case. Typically it runs out of propellant.`, true);
     if (f.dv / 1e3 <= can.dv || !up) row("Propellant needed", `${num(used)} of ${num(stack ? flying.vehicle.stages.reduce((t, s) => t + s.propellant_t, 0) : q.dry_t * q.propellant_ratio)} t`);
     const kept = stack && up && flying.vehicle.returns && reserveFor(flying.vehicle, ground, setup.altitude, setup.latitude);
     if (kept) row("Kept to land again", `${num(kept.reserve)} t`);
@@ -228,7 +237,7 @@ function results() {
   if (stack && up && flying.vehicle.returns && !reserveFor(flying.vehicle, ground, setup.altitude, setup.latitude)) note(`${flying.vehicle.name} can't land here again: its last stage is too weak to stop, or holds too little propellant. So nothing is kept for that.`, true);
   if (stack) note("Specific impulse and thrust are the engines' figures for vacuum. Each stage is dropped once it is empty, and the last one stays with the payload.");
   else if (can) note("One ship does it all, without dropping stages. Specific impulse and thrust are the engine's figures for vacuum. Thrust stays constant while the ship gets lighter, so it accelerates harder as it burns, unless the air holds it back.");
-  if (trip?.stuck) note(trip.stuck, true);
+  for (const text of [trip?.stuck, trip?.strands]) if (text) note(text, true);
   if (lander && own(flying.vehicle).mass > q.vehicle.payload_t * 1.000001) note(`${flying.vehicle.name} weighs ${num(own(flying.vehicle).mass)} t with full tanks, more than the ${num(q.vehicle.payload_t)} t that ${q.vehicle.name} can carry.`, true);
   if (lander) note(`${flying.vehicle.name} sets off with full tanks while ${q.vehicle.name} stays in orbit. It lands with the propellant for the way back still on board.`);
   else if (can && !up) note("The ship lands with its tanks empty. Landing with propellant left takes more.");
@@ -237,14 +246,14 @@ function results() {
   if (falls) note("The heat shield does most of the braking for free. This is a plain fall, with no lift and no parachutes, and then one burn at full thrust that ends at the ground.");
   if (q.body === "mars" && ground.air) note("Mars's air changes with the season and the weather. These figures are for a typical day.");
   note(`${up ? "It takes off" : "It comes down"} in the direction ${name} turns, and ${q.latitude ? `the orbit is tilted by ${num(q.latitude)}° to the equator` : "the orbit is over the equator"}. ${ground.hours > 1000 || DAY_UNSURE.has(q.body) ? "" : `The ground moves at ${small(f.turn)} here.`}${DAY_UNSURE.has(q.body) ? "How long a turn takes is uncertain here, so the ground's speed is a guess." : ""}`);
-  note(falls ? "Real landings keep some propellant in reserve to hover and steer." : `This is the best case, worked out by trying many ways to steer. Real flights need a little more${q.body === "earth" ? ": roughly 5 to 10% for big rockets" : ", to steer safely and keep some in reserve"}.`);
+  note(`${falls ? "" : "The best case is the best of many ways to steer. "}${aboutTypical({ up, down: !up && (falls ? "air" : "ground") })} The path and the other figures show the best case.`);
 }
 
 /** The same ship at every body, each at its usual orbit */
 async function everywhere(q, mine) {
   const box = $("everywhere");
   add(box, "h2", "This ship everywhere, km/s");
-  add(box, "p", "From the equator, to and from low orbits. Pick a number to see that flight.");
+  add(box, "p", "From the equator, to and from low orbits: the best case, with the typical one in gray. Pick a number to see that flight.");
   const table = add(box, "table"), head = add(add(table, "thead"), "tr"), rows = add(table, "tbody");
   for (const text of ["", "Take off", "Land"]) add(head, "th", text).scope = "col";
   const cells = [];
@@ -259,9 +268,11 @@ async function everywhere(q, mine) {
     const here = ground.id === q.body && way === q.way, out = fly({ ...q, body: null }, ground, way);
     cell.replaceChildren();
     const b = add(cell, "button", out ? num(out.dv / 1e3) : "too weak");
+    const typical = out && num(typicalFlight(way, ground, out) / 1e3);
     b.type = "button";
     b.setAttribute("aria-pressed", here);
-    b.setAttribute("aria-label", `${way === "land" ? "Land on" : "Take off from"} ${names[ground.id]}: ${b.textContent}`);
+    b.setAttribute("aria-label", `${way === "land" ? "Land on" : "Take off from"} ${names[ground.id]}: ${b.textContent}${typical ? `, typically ${typical}` : ""}`);
+    if (typical) add(b, "small", typical);
     b.onclick = () => { $("body").value = ground.id; $("way").value = way; $("altitude").value = ""; $("latitude").value = "0"; changed(); };
   }
 }

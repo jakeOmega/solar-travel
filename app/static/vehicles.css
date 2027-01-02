@@ -49,6 +49,12 @@ main { grid-template: minmax(0, 1fr) / minmax(150px, 0.7fr) minmax(0, 1.3fr); }
 :is(#ascent, #descent) p.warn { border-left: 3px solid var(--burn); padding-left: 9px; }
 #descent a { color: var(--coast); display: inline-block; margin-top: 10px; }
 #ascent button { margin-top: 10px; }
+.flight table { width: 100%; border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; margin: 0 0 8px; }
+.flight :is(th, td) { text-align: right; padding: 5px 2px; }
+.flight th { font-weight: 600; color: var(--soft); font-size: 12.5px; }
+.flight tbody th { font-weight: 400; font-size: 13.5px; }
+.flight tbody :is(th, td) { border-top: 1px solid var(--line); }
+.flight :is(th, td):first-child { text-align: left; }
 
 @media (max-width: 1280px) { .card { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 1080px) { main { grid-template: 260px minmax(0, 1fr) / minmax(0, 1fr); } #picture { border-right: 0; border-bottom: 1px solid var(--line); } .card { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

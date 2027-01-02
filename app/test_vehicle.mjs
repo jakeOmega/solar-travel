@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { G0, land, launch } from "./static/ascent.js";
 import { abilities } from "./static/common.js";
 import { EXAMPLES } from "./static/examples.js";
-import { between, legsOf, whole } from "./static/legs.js";
+import { between, legsOf, typicalDv, typicalEnds, whole } from "./static/legs.js";
 import { groundOf } from "./static/surface-data.js";
 import { checked, fromAddress, inAddress, lift, mostPayload, own, problemIn, reserveFor, ride, sortie, stackOf, standIn, visit } from "./static/vehicle.js";
 
@@ -62,6 +62,27 @@ const tests = {
     assert.match(lift(rocket(1, 0.5), 11.5, at("earth"), 302e3, "Earth").problem, /Top starts at 0.14 g.*falls back/);
     const q = { vehicle: rocket(1, 0.5), from_surface: true };
     assert.match(legsOf({ ...q, ship: standIn(own(q.vehicle)) }, [[at("earth"), 302, "Earth"]], 1).weak.text, /falls back/);
+  },
+  async "typically they lift what their makers say"() {
+    // the same, with what typical.js adds.  Falcon 9's 22.8 t is for a site 28.5 degrees from the equator, which costs 0.4 t or so
+    const most = await mostPayload(falcon, at("earth"), 2e5, undefined, true);
+    assert(most > 22.8 && most < 25, `Falcon 9: ${most}`);
+  },
+  "the typical case takes more of everything"() {
+    const up = lift(shuttle, 280, at("earth"), 302e3, "Earth"), { typical } = up;
+    near(typical.dv / up.dv, 1.05, 1e-9); assert(typical.reserve > up.reserve && typical.have < up.have && typical.landing.dv > up.landing.dv);
+    const ends = [[at("earth"), 302, "Earth"], [at("mars"), 204, "Mars"]], ship = { isp_s: 3000, thrust_n: 3e6, dry_t: 50, propellant_ratio: 1 }, all = abilities(ship).dv;
+    // for an engine, a vehicle and a plain budget, what is left for the way between is 5% more than the trip may use
+    const q = { ship, from_surface: true, to_surface: true }, legs = typicalEnds(legsOf(q, ends)), left = all - legs.dv;
+    near(legs.up.dv / legsOf(q, ends).up.dv, 1.05, 1e-9);
+    const sent = between(q, legs).ship;
+    near(abilities(sent).dv, left / 1.05, 1e-9);
+    near(sent.dry_t * (1 + sent.propellant_ratio), 100 * Math.exp(-legs.up.dv / abilities(ship).ve), 1e-9);
+    near(between({ dv_km_s: 20 }, legs).dv_km_s, (20 - legs.dv) / 1.05, 1e-12);
+    near(abilities(between({ vehicle: mars, ship: standIn(own(mars)) }, typicalEnds(legsOf({ vehicle: mars, from_surface: true }, ends))).ship).dv, own(mars).dv / 1.05, 1e-6);
+    near(between({ dv_km_s: 21 }, typicalEnds({ dv: 0, days: 0 })).dv_km_s, 20, 1e-12);
+    const trip = whole({ depart_day: 0, arrive_day: 9, dv_used_km_s: 10, events: [], path: { day: [0, 9] } }, legsOf(q, ends));
+    near(typicalDv(trip), 10.5 + legs.dv, 1e-9);
   },
   async "the most it lifts is just that"() {
     const most = await mostPayload(falcon, at("earth"), 302e3);
@@ -127,7 +148,12 @@ const tests = {
     assert.equal(legs.down.by, lander.name); assert.equal(legs.dv, 0); assert(legs.down.dv > 0.5 && legs.down.back.dv > 3 && legs.down.days > 0);
     near(abilities(between(q, legs).ship).dv, stack.dv, 1e-6);
     assert.match(legsOf({ ...q, vehicle: { ...mars, payload_t: 40 } }, ends, 1).weak.text, /Mars lander weighs 50 t with full tanks, more than the 40 t/);
-    assert(visit(mars, at("mars"), 204e3, "Mars").up);
+    const there = visit(mars, at("mars"), 204e3, "Mars");
+    assert(there.up && !there.strands && !there.lacks && there.down.typical > there.down.dv && there.up.typical.have < there.up.have);
+    // the typical case leaves the ship's budget alone too, and says when the lander can't come back in it
+    assert.equal(typicalEnds(legs).dv, 0); near(typicalDv({ dv_used_km_s: 4, ...legs }), 4.2, 1e-9);
+    const tight = { ...lander, stages: [stage(370, 1e6, 8, 27.5)] };
+    assert.match(sortie(tight, at("mars"), 204e3, "Mars").strands, /short of getting back up/);
   },
   "a launcher refuses what is too heavy, and keeps what it needs to land"() {
     const heavy = { ...mars, launcher: { ...shuttle, payload_t: 100 } };

@@ -5,6 +5,7 @@ import { DRIVES, GROUPS } from "./drives.js";
 import { EXAMPLES } from "./examples.js";
 import { fromFile, get, isExample, newId, offer, remove, same, save, saved, toFile } from "./garage.js";
 import { groundOf } from "./surface-data.js";
+import { aboutTypical } from "./typical.js";
 import { LIMITS, OTHERS, fromAddress, inAddress, lift, mostPayload, own, problemIn, ride, sortie, visit } from "./vehicle.js";
 
 const $ = id => document.getElementById(id);
@@ -182,10 +183,17 @@ function sums() {
   if (v.returns && v.stages.length > 1) say("Only the top stage comes back to land. The stages below it are dropped for good.");
 }
 
+/** A table of best and typical cases.  Gives what adds a line to it: its label and the two values. */
+function compare(box) {
+  const table = add(box, "table"), head = add(add(table, "thead"), "tr"), rows = add(table, "tbody");
+  for (const text of ["", "Best case", "Typical"]) add(head, "th", text).scope = "col";
+  return (label, ...both) => { const tr = add(rows, "tr"); add(tr, "th", label).scope = "row"; for (const text of both) add(tr, "td", text); };
+}
+
 /** Whether it, or its lander, gets to the ground and back up */
 function tryDown(trip) {
   const ground = grounds.get($("ground").value), altitude = ground.orbit.usual * 1e3, place = names[ground.id], box = $("descent"), on = v.lander, name = (on ?? v).name;
-  const { problem, down, up, stuck, have } = on ? visit(v, ground, altitude, place) : sortie(v, ground, altitude, place);
+  const { problem, down, up, stuck, lacks, strands, have } = on ? visit(v, ground, altitude, place) : sortie(v, ground, altitude, place);
   box.replaceChildren();
   if (problem) {
     add(box, "p", problem, on ? "warn" : "");
@@ -196,15 +204,18 @@ function tryDown(trip) {
     if (on && trip.destination === ground.id) { trip.to_surface = true; $("to-planner").href = "./#" + new URLSearchParams(trip); }
   }
   if (down) {
-    const dl = add(box, "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
-    row("It has", `${num(have)} km/s`);
-    row("Landing takes", `${num(down.dv)} km/s`);
-    if (down.drops.length) row("Drops on the way", list(down.drops));
+    for (const text of [lacks && `That holds only in the best case. Typically, ${lacks}`, strands]) if (text) add(box, "p", text, "warn");
+    const line = compare(box);
+    line("It has, km/s", num(have), num(have));
+    line("Landing takes", num(down.dv), num(down.typical));
     if (up) {
-      if (up.leaves.length) row("Stays on the ground", list(up.leaves));
-      row("Left for going up", `${num(up.have)} km/s`);
-      row("Going up takes", `${num(up.dv)} km/s`);
+      line("Left for going up", num(up.have), num(up.typical.have));
+      line("Going up takes", num(up.dv), num(up.typical.dv));
     }
+    const dl = add(box, "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
+    if (down.drops.length) row("Drops on the way", list(down.drops));
+    if (up?.leaves.length) row("Stays on the ground", list(up.leaves));
+    add(box, "p", aboutTypical({ up, down: down.air ? "air" : "ground" }), "hint");
   }
   if (!problem) Object.assign(add(box, "a", "See it land"), { href: "surface.html#" + new URLSearchParams({ ...inAddress(v), way: "land", body: ground.id }) });
 }
@@ -217,34 +228,43 @@ async function tryOut(trip) {
   const on = v.launcher, trip1 = on ? ride(v, ground, altitude, place) : lift(v, v.payload_t, ground, altitude, place), by = on ?? v;
   box.replaceChildren();
   const where = `a circular orbit ${num(ground.orbit.usual)} km above ${place}`;
+  const typical = trip1.typical;
   if (trip1.problem) {
     add(box, "p", trip1.problem, on ? "warn" : "");
     if (!on) add(box, "p", "That doesn't matter if it starts in orbit. Otherwise choose a launcher under Gets to orbit, or change the stages.", "hint");
   } else {
     add(box, "p", on ? `${on.name} takes it to ${where}, with its tanks still full.` : `It gets to ${where} with its full payload.`);
+    if (typical.problem) add(box, "p", `That holds only in the best case. Typically, ${typical.problem}`, "warn");
     trip.from_surface = true;
     $("to-planner").href = "./#" + new URLSearchParams(trip);
   }
   if (trip1.dv) {
-    const dl = add(box, "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
-    row("Delta-v to orbit", `${num(trip1.dv)} km/s`);
-    row(on ? "The launcher has" : "It has", `${num(trip1.have)} km/s`);
-    if (!trip1.problem) row("Left in orbit", `${num(trip1.have - trip1.dv)} km/s`);
-    row("Time", duration(trip1.days));
-    if (trip1.landing) row("Kept to land again", `${tons(trip1.reserve)}, ${num(trip1.landing.dv, 2)} km/s`);
+    const both = compare(box), line = (label, show) => both(label, show(trip1), show(typical));
+    line("Delta-v to orbit, km/s", c => num(c.dv));
+    line(on ? "The launcher has" : "It has", c => num(c.have));
+    line("Left in orbit", c => c.have < c.dv ? "none" : num(c.have - c.dv));
+    if (trip1.landing) line("Kept to land again, t", c => num(c.reserve));
+    const dl = add(box, "dl");
+    add(dl, "dt", "Time to orbit"); add(dl, "dd", duration(trip1.days));
+    add(box, "p", aboutTypical({ up: true, down: trip1.landing && (ground.air ? "air" : "ground") }), "hint");
   }
   await new Promise(done => setTimeout(done));
   if (mine !== turn) return;
   tryDown(trip);
   if (on) return;
   const line = add(box, "p", "Looking for the most it can lift…", "hint");
-  const most = await mostPayload(v, ground, altitude, async () => { await new Promise(done => setTimeout(done)); return mine !== turn; });
+  const pause = async () => { await new Promise(done => setTimeout(done)); return mine !== turn; };
+  const best = await mostPayload(v, ground, altitude, pause);
+  if (best === null || mine !== turn) return;
+  if (!best) return line.textContent = `It can't get to orbit from ${place} even without payload.`;
+  line.textContent = `The most it can lift there is ${tons(best)} in the best case. Working out the typical case…`;
+  const most = await mostPayload(v, ground, altitude, pause, true);
   if (most === null || mine !== turn) return;
-  if (!most) return line.textContent = `It can't get to orbit from ${place} even without payload.`;
   line.className = "";
-  line.textContent = `The most it can take there is about ${tons(most)}${by.returns ? ", and still land" : ""}.`;
+  line.textContent = `The most it can take there${by.returns ? ", and still land," : ""} is ${most ? `typically about ${tons(most)}, and ${tons(best)} in the best case` : `${tons(best)} in the best case. Typically it can't get there even without payload`}.`;
+  if (!most) return;
   if (Math.abs(v.payload_t / most - 1) < 0.01) return;
-  const b = add(box, "button", "Set as max payload");
+  const b = add(box, "button", "Set the typical one as max payload");
   b.type = "button";
   b.onclick = () => { v.payload_t = most; $("payload").value = exact(most); $("payload").setAttribute("aria-invalid", false); changed(); };
 }
