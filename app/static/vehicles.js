@@ -226,7 +226,7 @@ function sums() {
   const dl = add($("answer"), "dl"), row = (a, b) => { add(dl, "dt", a); add(dl, "dd", b); };
   row("Mass with full tanks", tons(stack.mass));
   row("Propellant", tons(v.stages.reduce((t, s) => t + s.propellant_t, 0)));
-  row("Starts at", `${num(stack.accel / G0, 2)} g`);
+  row(v.stages[0].jet ? "Starts at, on the rocket alone" : "Starts at", `${num(stack.accel / G0, 2)} g`);
   row("All burns together", time(stack.burn));
   const table = add($("table"), "table"), head = add(add(table, "thead"), "tr"), rows = add(table, "tbody");
   for (const text of ["In burn order", "km/s", "g", "Burns"]) add(head, "th", text).scope = "col";
@@ -328,7 +328,7 @@ async function tryOut(trip) {
   if (best === null || mine !== turn) return;
   if (!best) return line.textContent = `It can't get to orbit from ${place} even without payload.`;
   line.textContent = `The most it can lift there is ${tons(best)} in the best case. Working out the typical case…`;
-  const most = await mostPayload(v, ground, altitude, pause, true);
+  const most = await mostPayload(v, ground, altitude, pause, true, best);
   if (most === null || mine !== turn) return;
   line.className = "";
   line.textContent = `The most it can take there${by.returns ? ", and still land," : ""} is ${most ? `typically about ${tons(most)}, and ${tons(best)} in the best case` : `${tons(best)} in the best case. Typically it can't get there even without payload`}.`;

@@ -101,6 +101,7 @@ export function reserveFor(vehicle, ground, altitude, latitude) {
 function tooSlow(vehicle, stack, ground, place) {
   const later = stack.stages.slice(1).filter(s => s.dv > 0), slow = later.reduce((a, b) => b.accel < a.accel ? b : a, later[0] ?? stack.stages[0]), i = stack.stages.indexOf(slow);
   return `${vehicle.name} can't get to orbit from ${place}. ${i ? `${slow.name || `Stage ${i + 1}`} starts at ${say(slow.accel / G0, 2)} g, which could do from a faster start, but here it falls back before it is fast enough to stay up. More delta-v in the stages below it would help, or more thrust or less mass in this one.`
+    : stack.jets(ground) ? `Its air-breathing engines lift it, but at ${say(slow.accel / G0, 2)} g its rocket is too weak to take over when the air gets thin.`
     : `It climbs too slowly at ${say(slow.accel / G0, 2)} g to get fast enough to stay up.`}`;
 }
 
@@ -213,12 +214,18 @@ export function visit(vehicle, ground, altitude, place) {
   return sortie(lander, ground, altitude, place);
 }
 
-/** The most that a vehicle can take to an orbit, t, or 0 if it can't even get there empty.  typical: whether to go by the typical case.  `pause` is awaited between flights, and ends the search if it gives true. */
-export async function mostPayload(vehicle, ground, altitude, pause = async () => false, typical = false) {
+/** The most that a vehicle can take to an orbit, t, or 0 if it can't even get there empty.  typical: whether to go by the typical case.  most: what it can't exceed, if that is known. `pause` is awaited between flights, and ends the search if it gives true. */
+export async function mostPayload(vehicle, ground, altitude, pause = async () => false, typical = false, most = Infinity) {
   let steer;
   const spare = async cargo => {
     if (await pause()) return null;
-    const all = lift(vehicle, cargo, ground, altitude, "", { steer }), { have, dv, problem } = typical && all.typical || all;
+    let all = lift(vehicle, cargo, ground, altitude, "", { steer });
+    // that it fails with what worked for a lighter ship doesn't say much
+    if (steer && !(all.have > all.dv)) {
+      if (await pause()) return null;
+      all = lift(vehicle, cargo, ground, altitude, "");
+    }
+    const { have, dv, problem } = typical && all.typical || all;
     if (!all.flight) return all.problem ? -Infinity : null;
     // a ship far too heavy flies so differently that its steering would mislead the next one
     if (have > dv) steer = all.flight.steer;
@@ -229,8 +236,9 @@ export async function mostPayload(vehicle, ground, altitude, pause = async () =>
   if (!(left >= 0)) return 0;
   // it can't carry more than its thrust lifts
   const empty = stackOf(vehicle, 0);
-  let hi = (vehicle.stages[0].thrust_n + (vehicle.stages[0].jet?.thrust_n ?? 0)) / 1e3 / (pull(ground) * G0) - empty.mass, short = -Infinity;
-  for (let i = 0; i < 24 && hi - lo > 0.002 * hi; i++) {
+  let hi = Math.min(1.001 * most, (vehicle.stages[0].thrust_n + (vehicle.stages[0].jet?.thrust_n ?? 0)) / 1e3 / (pull(ground) * G0) - empty.mass), short = -Infinity;
+  const close = empty.jets(ground) ? 0.01 : 0.002;         // flights on jets take long to work out
+  for (let i = 0; i < 24 && hi - lo > close * hi; i++) {
     // between the middle and where a straight line says, which alone can creep up from one side
     const line = isFinite(short) ? lo + (hi - lo) * left / (left - short) : (lo + hi) / 2, x = i % 3 === 2 ? (lo + hi) / 2 : Math.min(hi - 0.001 * (hi - lo), Math.max(lo + 0.001 * (hi - lo), line));
     const y = await spare(x);
