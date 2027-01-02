@@ -17,7 +17,7 @@ export const USUAL = { latitude: 0, most: 35e3, load: 100e3, shield: 400 };
 // A launch stays slow enough in thin air to need no heat shield: this much heat, W/m², by Sutton and Graves's rule for a nose
 // 1 m round.  At orbital speed on Earth that means over 100 km up.
 const HEAT = 5e4, GRAVES = 1.74e-4;
-const HOT = 2e5;                                 // for ships with air-breathing engines, which fly fast in air and so need some heat protection
+export const HOT = 2e5;                                 // for ships with air-breathing engines, which fly fast in air and so need some heat protection, unless told otherwise
 const CLEAR = Math.tan(3 * Math.PI / 180);       // stay this steeply above the ground near the site, for hills
 
 /** Density at a height, kg/m³, and the height over which it falls by e, m */
@@ -30,7 +30,7 @@ export function density(air, height) {
   return [p * Math.exp(-rate * (km - a)), 1e3 / rate];
 }
 
-const SEA_LEVEL = 1.225, INTAKE = 75, STILL = 0.35, HEATING = 4.4e5;
+const SEA_LEVEL = 1.225, INTAKE = 75, STILL = 0.35, HEATING = 4.4e5, FASTEST = 1000;
 /** What an air-breathing engine of that kind gives, in air as dense as on the ground on Earth, in units that suit only `breath` */
 function suck({ top, ram }, speed) {
   if (speed >= top) return 0;
@@ -43,13 +43,13 @@ const rated = new Map();
  * It heats the air up to what its materials or its fuel allow.  Air that is rammed in fast is hot already, so less can be added, until none can at `top`.
  * Faster flight brings more air in and makes better use of the heat.  Full thrust is what it gives on the ground on Earth, standing still, and it never gives more.
  *   engine: { top: the speed at which it gives nothing, ram: whether it has only its speed to press the air together, like a ramjet.
- *     That gives nothing standing still, so its full thrust is that at its best speed }
+ *     That gives nothing standing still, so its full thrust is that at its best speed, or at FASTEST, m/s, if that is higher }
  *   INTAKE: the speed at which ramming brings in as much air as the engine draws by itself, m/s.  STILL: its efficiency standing still
  *   HEATING: twice the heat in air at 220 K, J/kg, which the speed has to match for an efficiency of half
  */
 export function breath(engine, density, speed) {
   const { top, ram } = engine, key = ram ? top : 0;
-  if (!rated.has(key)) rated.set(key, Math.max(...Array.from({ length: 100 }, (_, i) => suck(engine, top * i / 100))));
+  if (!rated.has(key)) rated.set(key, Math.max(...Array.from({ length: 100 }, (_, i) => suck(engine, Math.min(top, FASTEST) * i / 100))));
   return Math.min(1, density / SEA_LEVEL * suck(engine, speed) / (ram ? rated.get(key) : Math.sqrt(STILL)));
 }
 
@@ -220,7 +220,7 @@ const MARKS = [0, 0.06, 0.15, 0.3, 0.5, 0.75, 1, 1.3];
 // so a nuclear jet adds speed for nothing, and `gone` is what the engines really gave.
 
 /** Flies one launch that way, and ends with one or two small burns into the circular orbit.  Gives what fly does. */
-function push(at, { accel, power, most, load, jets }, steer, keep) {
+function push(at, { accel, power, most, load, jets, heat }, steer, keep) {
   const { mu, radius, spin, target, air, top } = at, near = Math.sqrt(mu / radius), pull = mu / radius ** 2, limit = most * Math.min(1, Math.max(0.02, steer[MARKS.length])), start = steer[MARKS.length + 1];
   let r = radius, angle = 0, up = 0, round = spin * radius, t = 0, dv = 0, drag = 0, peak = 0, press = 0, held = 0, deep = 0, gone = 0, lit = !jets, alone = null;
   const clear = Math.min(5e3, 0.01 * radius), safe = Math.min(target, Math.max(top, radius + clear)), path = keep && [];
@@ -238,7 +238,7 @@ function push(at, { accel, power, most, load, jets }, steer, keep) {
     const full = breathed + (lit ? rocket : 0), slow = rho ? 0.5 * rho * fast * fast * light / load : 0;
     let thrust = full;
     if (rho > 0) {
-      const pressed = Math.sqrt(2 * limit / rho), hot = Math.cbrt((jets ? HOT : HEAT) / GRAVES / Math.sqrt(rho)), fastest = Math.min(pressed, hot);
+      const pressed = Math.sqrt(2 * limit / rho), hot = Math.cbrt((jets ? heat : HEAT) / GRAVES / Math.sqrt(rho)), fastest = Math.min(pressed, hot);
       if (hot < pressed) depth *= 3;
       thrust = Math.max(0, Math.min(full, slow + weight * (fast > 1 ? up / fast : 1) + (fastest - fast) / 2 + fastest * up / (2 * depth)));
     }
@@ -346,7 +346,7 @@ function weakest(power, { mu, radius }) {
   return least;
 }
 const CLIMBS = [[1, 0.97, 0.6, 0.45, 0.25, 0.2, 0.1, 0, 1], [1, 0.98, 0.78, 0.75, 0.7, 0.6, 0.55, 0.4, 1.2], [1, 1, 0.65, 0.5, 0.35, 0.43, 0.42, 0.5, 1.1], [1, 0.9, 0.5, 0.25, 0.15, 0.12, 0, 0, 1]];
-const BREATHS = [[1.1, 0.97, 0.7, 0.55, 0.35, 0.1, 0, 0.3, 1, 1.2], [1, 0.9, 0.5, 0.45, 0.2, 0.05, -0.1, 0.7, 1.1, 1.2], [1.3, 1, 0.7, 0.65, 0.4, 0.13, 0, 0, 1, 0.8], [1, 1, 0.65, 0.33, 0.2, 0.07, 0, 0.3, 1.1, 1.5]];
+const BREATHS = [[1.1, 0.97, 0.7, 0.55, 0.35, 0.1, 0, 0.3, 1, 1.2], [1, 0.9, 0.5, 0.45, 0.2, 0.05, -0.1, 0.7, 1.1, 1.2], [1.3, 1, 0.7, 0.65, 0.4, 0.13, 0, 0, 1, 0.8], [1, 1, 0.65, 0.33, 0.2, 0.07, 0, 0.3, 1.1, 1.5], [1.5, 0.95, 0.27, 0.5, 0.27, 0.2, -0.25, 0.1, 1, 1.05]];
 const STARTS = [[1, 0.5, 0.25, 0.08, 0, 0, 1], [1, 1, 0.6, 0.25, 0.05, 0, 1], [0.15, 0.08, 0.03, 0, 0, 0, 1], [0.9, 0.3, 0.05, 0, 0, 0, 0.6]];
 
 /**
@@ -359,12 +359,13 @@ const STARTS = [[1, 0.5, 0.25, 0.08, 0, 0, 1], [1, 1, 0.6, 0.25, 0.05, 0, 1], [0
  *     than the rocket it uses up propellant for the same push, and whether it stops when the rocket starts, by the delta-v used:
  *     { accel, top, ram, uses, turns }, or nothing.  The flight then also has gone, the delta-v that the
  *     engines really gave, where dv is what the rocket alone could do with the same propellant, and alone: when the rocket starts, { t, height, speed }.
+ *     heat: the most heat from the air that such a ship takes, W/m²
  *     steer: what another such flight gave as `steer`, for a ship much like this one, which makes it quicker to work out
  * Gives dv, drag and turn (what the ground's motion saves) in m/s, time and burn (up to the coast) in s, peak acceleration in
  * m/s², press in Pa, and the path, or null if the engine is too weak.
  */
-export function launch(ground, { accel, exhaust = Infinity, power = steady(accel, exhaust), altitude, latitude = 0, most = USUAL.most, load = USUAL.load, tries = 0, jets, steer }) {
-  if (jets && ground.air) return breathe(ground, { accel, power, altitude, latitude, most, load, jets, steer });
+export function launch(ground, { accel, exhaust = Infinity, power = steady(accel, exhaust), altitude, latitude = 0, most = USUAL.most, load = USUAL.load, tries = 0, jets, steer, heat = HOT }) {
+  if (jets && ground.air) return breathe(ground, { accel, power, altitude, latitude, most, load, jets, steer, heat });
   if (!lifts(ground, accel, latitude)) return null;
   const at = setting(ground, { altitude, latitude }), ship = { accel, power, most, load }, cost = x => fly(at, ship, x).total;
   const size = [0.2, 0.2, 0.15, 0.1, 0.1, 0.1, ground.air ? -0.3 : 0.01];
@@ -394,9 +395,9 @@ export function firstPush(ground, accel, jets) {
 }
 
 /** The same for a ship with an air-breathing engine */
-function breathe(ground, { accel, power, altitude, latitude, most, load, jets, steer }) {
+function breathe(ground, { accel, power, altitude, latitude, most, load, jets, steer, heat }) {
   if (!lifts(ground, firstPush(ground, accel, jets), latitude)) return null;
-  const at = setting(ground, { altitude, latitude }), ship = { accel, power, most, load, jets }, cost = x => push(at, ship, x).total;
+  const at = setting(ground, { altitude, latitude }), ship = { accel, power, most, load, jets, heat }, cost = x => push(at, ship, x).total;
   const size = [0.2, -0.15, 0.2, 0.2, 0.15, 0.1, 0.1, 0.2, -0.2, 0.3], again = (b, by, rounds) => descend(cost, b.x, size.map(s => by * s), rounds);
   // from what worked for a ship like this one, or else from several guesses
   const few = steer ? [descend(cost, steer, size.map(s => 0.5 * s), 150)] : BREATHS.map(x => descend(cost, x, size, 120)).sort((a, b) => a.y - b.y).slice(0, 2).map(b => again(b, -0.6, 150)).sort((a, b) => a.y - b.y);
@@ -404,6 +405,15 @@ function breathe(ground, { accel, power, altitude, latitude, most, load, jets, s
   for (let i = 0; i < (steer ? 2 : 5); i++) best = again(best, i % 2 ? -0.5 : 0.5, 150);
   const out = push(at, ship, best.x, true);
   return out.badness > 0.05 ? null : { ...out, steer: best.x, orbit: at.speed, turn: at.spin * ground.radius };
+}
+
+/**
+ * How much less a flight of a ship with an air-breathing engine would take, m/s, if the ship could take ten times as much heat from the air.
+ *   flight: what launch gave for the rest of the setup
+ */
+export function heldByHeat(ground, setup, flight) {
+  const cooler = setup.jets && flight.steer && launch(ground, { ...setup, steer: flight.steer, heat: 10 * (setup.heat ?? HOT) });
+  return cooler ? Math.max(0, flight.dv - cooler.dv) : 0;
 }
 
 /** A fall through air from orbit.  `low`: where the path would come closest without air, from the centre.  left: the delta-v that the last burn should take */

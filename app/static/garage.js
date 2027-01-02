@@ -71,7 +71,7 @@ export function fromFile(content) {
   if (!Array.isArray(all)) return null;
   const list = all.filter(checked).map(trim);
   if (!list.length) return null;
-  const have = saved(), renamed = new Map(), plain = v => JSON.stringify({ ...alone(v), ...v }, ["id", "name", "payload_t", "returns", "stages", ...OTHERS, "drive", "count", "isp_s", "thrust_n", "dry_t", "propellant_t", "jet", "top", "ram", "oxygen", "turns"]);
+  const have = saved(), renamed = new Map(), plain = v => JSON.stringify({ ...alone(v), ...v }, ["id", "name", "payload_t", "returns", "stages", ...OTHERS, "drive", "count", "isp_s", "thrust_n", "dry_t", "propellant_t", "jet", "top", "heat", "ram", "oxygen", "turns"]);
   const fresh = list.filter(v => { const old = have.find(o => o.id === v.id); if (old && plain(old) !== plain(v)) renamed.set(v.id, newId()); return !old || renamed.has(v.id); });
   const known = id => [...have, ...list, ...EXAMPLES].some(v => v.id === id);
   const added = fresh.map(v => ({ ...checked(v), ...(renamed.has(v.id) && { id: renamed.get(v.id), name: `${v.name} (from a file)`.slice(0, 60) }), 

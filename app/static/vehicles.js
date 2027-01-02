@@ -7,7 +7,7 @@ import { fromFile, get, isExample, newId, offer, remove, same, save, saved, toFi
 import { JETS, JET_GROUPS } from "./jets.js";
 import { groundOf } from "./surface-data.js";
 import { aboutTypical } from "./typical.js";
-import { JET_ISP, LIMITS, OTHERS, fromAddress, inAddress, lift, mostPayload, own, problemIn, ride, sortie, visit } from "./vehicle.js";
+import { JET_ISP, LIMITS, OTHERS, USUAL_HEAT, fromAddress, inAddress, lift, mostPayload, own, problemIn, ride, sortie, visit } from "./vehicle.js";
 
 const $ = id => document.getElementById(id);
 const exact = x => x.toLocaleString("en", { maximumSignificantDigits: 6 }), typed = input => input.value.trim() ? +input.value.replace(/,/g, "") : NaN;
@@ -15,7 +15,7 @@ const time = s => duration(s / 86400), tons = t => t < 1 ? `${num(t * 1000)} kg`
 let catalog, names, grounds, v, turn = 0, timer;
 
 const FIELDS = [["isp_s", "Specific impulse, s"], ["thrust_n", "Thrust, N"], ["dry_t", "Empty mass, t"], ["propellant_t", "Propellant, t"]];
-const JET_FIELDS = [["isp_s", "Specific impulse in air, s"], ["thrust_n", "Thrust in air, N"], ["top", "Works up to, m/s"]];
+const JET_FIELDS = [["isp_s", "Specific impulse in air, s"], ["thrust_n", "Thrust in air, N"], ["top", "Works up to, m/s"], ["heat", "Heat the ship can take, kW/m²"]];
 const JET_KINDS = [["oxygen", "Burns fuel with the air, so it needs Earth's oxygen"], ["ram", "Gives nothing standing still, like a ramjet"], ["turns", "One engine with the rocket, so only one runs at a time"]];
 const jetOf = s => JETS.find(j => j.id === s.jet?.drive);
 const driveOf = s => DRIVES.find(d => d.id === s.drive);
@@ -126,8 +126,8 @@ function air(li, s) {
   const again = () => { const next = document.createElement("div"); air(next, s); const [fresh] = next.children; box.replaceWith(fresh); fresh.querySelector("select").focus(); };
   jets.addEventListener("change", () => {
     const d = JETS.find(j => j.id === jets.value);
-    if (d) s.jet = { drive: d.id, count: 1, thrust_n: d.thrust_n, isp_s: d.isp_s, top: d.top, ram: !!d.ram, oxygen: !!d.oxygen, turns: !!d.turns };
-    else if (jets.value) s.jet = { thrust_n: 1e6, isp_s: 0, top: 2000, ram: false, oxygen: false, turns: false, ...s.jet, drive: "", count: 1 };
+    if (d) s.jet = { drive: d.id, count: 1, thrust_n: d.thrust_n, isp_s: d.isp_s, top: d.top, heat: d.heat ?? USUAL_HEAT, ram: !!d.ram, oxygen: !!d.oxygen, turns: !!d.turns };
+    else if (jets.value) s.jet = { thrust_n: 1e6, isp_s: 0, top: 2000, heat: USUAL_HEAT, ram: false, oxygen: false, turns: false, ...s.jet, drive: "", count: 1 };
     else delete s.jet;
     again();
     changed();
@@ -154,7 +154,7 @@ function air(li, s) {
       j[key] = typed(input);
       const [lo, hi] = key === "isp_s" ? JET_ISP : LIMITS[key];
       input.setAttribute("aria-invalid", !(j[key] >= lo && j[key] <= hi || key === "isp_s" && j[key] === 0));
-      own();
+      if (key !== "heat") own();     // that is the ship's
       changed(500);
     });
   }
@@ -164,7 +164,7 @@ function air(li, s) {
     add(l, "span", label);
     input.addEventListener("change", () => { j[key] = input.checked; own(); changed(); });
   }
-  add(box, "p", "A specific impulse of 0 means that it uses no propellant. Thrust is that on the ground on Earth. The engine stays on board, so add its mass to the empty mass.", "hint wide");
+  add(box, "p", "A specific impulse of 0 means that it uses no propellant. Thrust is that on the ground on Earth. The engine stays on board, so add its mass to the empty mass. Heat is that from rushing through the air, on a nose 1 m round.", "hint wide");
   const note = add(box, "p", known ? `${known.note}${known.engine_t ? ` One weighs ${tons(known.engine_t)}.` : ""}` : "", "hint wide");
   note.hidden = !known;
 }
@@ -314,6 +314,8 @@ async function tryOut(trip) {
       add(dl, "dt", "Saved by breathing air"); add(dl, "dd", `${num(breathed)} km/s`);
       add(dl, "dt", "Rocket starts"); add(dl, "dd", alone?.t > 1 ? `${num(alone.height / 1e3)} km up, at ${num(alone.speed, 2)} m/s` : "on the ground");
     }
+    const held = trip1.held();
+    if (held > 0.1) add(box, "p", `Heat from the air holds it back more than its engines do. If it could take ten times as much heat, it would need ${num(held, 2)} km/s less.`);
     add(box, "p", aboutTypical({ up: true, down: trip1.landing && (ground.air ? "air" : "ground") }), "hint");
   }
   await new Promise(done => setTimeout(done));

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { G0, breath, land, launch } from "./static/ascent.js";
 import { abilities } from "./static/common.js";
 import { EXAMPLES } from "./static/examples.js";
+import { JETS } from "./static/jets.js";
 import { between, legsOf, typicalDv, typicalEnds, whole } from "./static/legs.js";
 import { groundOf } from "./static/surface-data.js";
 import { checked, fromAddress, inAddress, lift, mostPayload, own, problemIn, reserveFor, ride, sortie, stackOf, standIn, visit } from "./static/vehicle.js";
@@ -45,12 +46,25 @@ const tests = {
     near(stack(burner).jets(at("earth"))(0).uses, 452.3 / 3600, 1e-9);
     assert(up(burner).dv > both.dv);
   },
+  "a fast air-breather is held back by heat, and the page's picks go faster the more of it the ship takes"() {
+    const jet = JETS.find(j => j.id === "antimatter-jet"), v = structuredClone(breather), up = () => lift(v, v.payload_t, at("earth"), 302e3, "Earth");
+    Object.assign(v.stages[0].jet, { thrust_n: 1e7, top: jet.top });
+    const cool = up();
+    v.stages[0].jet.heat = jet.heat;
+    const hot = up();
+    assert(cool.held() > 1, `${cool.held()}`);
+    assert(hot.dv < cool.dv - 1 && hot.held() < cool.held() / 2, `${hot.dv} ${cool.dv} ${hot.held()}`);
+    assert(JETS.every(j => !problemIn({ payload_t: 1, stages: [{ ...v.stages[0], jet: { ...j, heat: j.heat ?? 200 } }] })));
+  },
   "air-breathing engines survive links and files, and bad ones are refused"() {
     const v = structuredClone({ ...breather, stages: [falcon.stages[0], ...breather.stages] }), back = fromAddress(new URLSearchParams(new URLSearchParams(inAddress(v)).toString()));
     assert.deepEqual(back, { ...checked(v), launcher: null, lander: null });
     assert(!("jet" in back.stages[0]) && back.stages[1].jet.top === 2400);
-    for (const [change, text] of [[{ top: 1 }, /top speed/], [{ isp_s: 5 }, /or 0/], [{ thrust_n: NaN }, /thrust in air/]]) assert.match(problemIn({ ...v, stages: [{ ...v.stages[1], jet: { ...v.stages[1].jet, ...change } }] }), text);
-    const { vehicle } = inAddress(v);
+    for (const [change, text] of [[{ top: 1 }, /top speed/], [{ isp_s: 5 }, /or 0/], [{ heat: 1 }, /heat from the air/], [{ thrust_n: NaN }, /thrust in air/]]) assert.match(problemIn({ ...v, stages: [{ ...v.stages[1], jet: { ...v.stages[1].jet, ...change } }] }), text);
+    const { vehicle } = inAddress(v), hot = structuredClone(v);
+    hot.stages[1].jet.heat = 5000;
+    assert.equal(fromAddress(new URLSearchParams(inAddress(hot))).stages[1].jet.heat, 5000);
+    assert.equal(back.stages[1].jet.heat, 200);           // links from before this was a choice leave it out
     for (const broken of [vehicle.slice(0, -5), vehicle + "_9", vehicle.replace("_-_1_", "_-_7_")]) assert.equal(fromAddress(new URLSearchParams({ vehicle: broken })), null);
   },
   "delta-v adds up over the stages, each carrying what is above it"() {

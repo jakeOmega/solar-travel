@@ -4,21 +4,22 @@
 //   payload_t: the most it carries, which is also what it carries when nothing else is said.
 //   stages: the one that burns first comes first.  Each is { name, drive, count, isp_s, thrust_n, dry_t, propellant_t }, with dry_t
 //     everything that is left of it when it is empty, its engines included.  An empty stage is dropped, except for the last one.
-//     A stage may also have `jet`, engines that breathe air next to its rocket, for taking off: { drive, count, thrust_n, isp_s, top, ram, oxygen, turns }, as in jets.js
-//     with thrust_n for all of them.  They stay on board as long as the stage does, so dry_t includes them.
+//     A stage may also have `jet`, engines that breathe air next to its rocket, for taking off: { drive, count, thrust_n, isp_s, top, ram, oxygen, turns, heat }, as in jets.js
+//     with thrust_n for all of them, and heat the most heat from the air that the ship takes while it flies on them, kW/m².  They stay on board as long as the stage does, so dry_t includes them.
 //   launcher: another vehicle that takes this one to orbit as its payload, or nothing.
 //   lander: another vehicle that this one carries as payload.  It lands and comes back up while this one stays in orbit.  Or nothing.
 //   returns: as a launcher, whether its last stage keeps enough propellant to land where it came from.
 //
 // Delta-v is counted as in the solver, where that of several stages adds up at any speed.
-import { G0, firstPush, land, launch } from "./ascent.js";
+import { G0, HOT, firstPush, heldByHeat, land, launch } from "./ascent.js";
 import { typicalFlight } from "./typical.js";
 
 /** The most any exhaust can have, which is light's, and the least that the solver takes, s */
 const ISP = [100, 30570322];
-export const LIMITS = { payload_t: [0, 1e9], isp_s: ISP, thrust_n: [0.001, 1e12], dry_t: [0.0001, 1e9], propellant_t: [0.0001, 1e12], count: [1, 1000], top: [100, 1e4], stages: 8 };
+export const LIMITS = { payload_t: [0, 1e9], isp_s: ISP, thrust_n: [0.001, 1e12], dry_t: [0.0001, 1e9], propellant_t: [0.0001, 1e12], count: [1, 1000], top: [100, 299792458], heat: [10, 1e6], stages: 8 };
 /** What the specific impulse of an air-breathing engine may be, s, or else 0 if it uses no propellant */
 export const JET_ISP = [100, 1e6];
+export const USUAL_HEAT = HOT / 1e3;
 const KINDS = ["ram", "oxygen", "turns"];
 
 /**
@@ -51,7 +52,7 @@ export function stackOf({ stages }, cargo, reserve = 0) {
   /** Burn time until some delta-v is used, s */
   const time = dv => list.reduce((t, s) => dv <= s.from ? t : t + s.burn * (dv >= s.from + s.dv ? 1 : Math.expm1(-(dv - s.from) / s.ve) / Math.expm1(-s.dv / s.ve)), 0);
   return { stages: list, mass: above, dv: sum / 1e3, burn: list.reduce((t, s) => t + s.burn, 0), accel: list[0].accel, end: list.at(-1).end,
-    massAfter: mass, time, power, jets, back: left => power(sum - left),
+    massAfter: mass, time, power, jets, heat: 1e3 * (list.find(s => s.jet)?.jet.heat ?? USUAL_HEAT), back: left => power(sum - left),
     /** Propellant used up between two amounts of delta-v, t */
     used: (a, b) => list.reduce((t, s) => { const f = dv => Math.min(s.dv, Math.max(0, dv - s.from)); return t + s.full * (Math.exp(-f(a) / s.ve) - Math.exp(-f(b) / s.ve)); }, 0),
     /** The stages dropped between two amounts of delta-v */
@@ -107,6 +108,7 @@ function tooSlow(vehicle, stack, ground, place) {
  * A flight of a launcher to a circular orbit, with something as payload.  Delta-v in km/s:
  *   dv: what the flight takes.  have: what the launcher has for it.  reserve: propellant it keeps, t, to land with landing.dv
  *   flight, stack: see launch and stackOf
+ *   held(): how much less it would take if the ship could take ten times the heat, if it has air-breathing engines
  *   problem: why it can't do it, if it can't
  *   typical: dv, have, reserve, landing and problem in the typical case, for the same path.  Only if it gets to orbit at all.  See typical.js
  * cargo: t.  altitude: m.  place: what to call the body
@@ -121,14 +123,14 @@ export function lift(vehicle, cargo, ground, altitude, place, more = {}) {
   }
   const { typical: kept } = out;
   delete out.typical;
-  const stack = out.stack = stackOf(vehicle, cargo, out.reserve), jets = stack.jets(ground), flight = launch(ground, { accel: stack.accel, power: stack.power, jets, tries: 1, altitude, ...more });
+  const stack = out.stack = stackOf(vehicle, cargo, out.reserve), jets = stack.jets(ground), setup = { accel: stack.accel, power: stack.power, jets, heat: stack.heat, tries: 1, altitude, ...more }, flight = launch(ground, setup);
   out.have = stack.dv;
   if (!flight) {
     const push = firstPush(ground, stack.accel, jets), weak = push < 1.02 * pull(ground) * G0;
     return { ...out, problem: weak ? `${vehicle.name} is too weak to take off from ${place}: it starts at ${say(push / G0, 2)} g, and ${place} pulls with ${say(pull(ground), 2)} g.${vehicle.stages[0].jet && !jets ? ` Its air-breathing engines don't work there.` : ""}`
       : tooSlow(vehicle, stack, ground, place) };
   }
-  Object.assign(out, { flight, dv: flight.dv / 1e3, days: flight.time / 86400 });
+  Object.assign(out, { flight, dv: flight.dv / 1e3, days: flight.time / 86400, held: () => heldByHeat(ground, setup, flight) / 1e3 });
   if (out.dv > out.have) out.problem = `${vehicle.name} runs out of propellant before it gets to orbit. That takes ${say(out.dv)} km/s, and it has ${say(out.have)} km/s${out.reserve ? " besides what it keeps to land" : ""}.`;
   const typical = out.typical = { reserve: 0, ...kept, dv: typicalFlight("launch", ground, flight) / 1e3 };
   // no less than nothing, if it can't even hold that much
@@ -185,7 +187,7 @@ export function sortie(vehicle, ground, altitude, place, latitude = 0) {
   const first = stack.stages.findIndex((s, i) => used < s.from + s.dv || i === stack.stages.length - 1), light = stack.power(used)[1], ways = [];
   const end = stack.stages[first].from + stack.stages[first].dv;
   const go = (accel, power, jets, have, lost, leaves) => {
-    const f = launch(ground, { accel, power, jets, tries: 1, altitude, latitude });
+    const f = launch(ground, { accel, power, jets, heat: stack.heat, tries: 1, altitude, latitude });
     ways.push({ have: have / 1e3, leaves, accel: firstPush(ground, accel, jets), ...(f && { dv: f.dv / 1e3, days: f.time / 86400, typical: { dv: typicalFlight("launch", ground, f) / 1e3, have: Math.max(0, have - lost) / 1e3 } }) });
   };
   const spare = w => w.dv ? w.have - w.dv : -Infinity;
@@ -253,9 +255,9 @@ const unpack = text => decodeURIComponent(text.replaceAll(".", "%"));
 const number = x => String(x).replace("+", "");
 const HEAD = 4, EACH = ["name", "drive", "count", "isp_s", "thrust_n", "dry_t", "propellant_t"], TEXTS = new Set(["name", "drive"]);
 
-// Air-breathing engines come after all stages, behind a part that is just a hyphen: which stage, then these, and which of KINDS they are
+// Air-breathing engines come after all stages, behind a part that is just a hyphen: which stage, then these, and which of KINDS they are, with the heat after a hyphen if it isn't the usual
 const JET = ["drive", "count", "thrust_n", "isp_s", "top"];
-const jetsWritten = v => v.stages.flatMap(({ jet }, i) => jet ? [i, ...JET.map(k => TEXTS.has(k) ? pack(jet[k]) : number(jet[k])), KINDS.map(k => jet[k] ? 1 : 0).join("")] : []);
+const jetsWritten = v => v.stages.flatMap(({ jet }, i) => jet ? [i, ...JET.map(k => TEXTS.has(k) ? pack(jet[k]) : number(jet[k])), KINDS.map(k => jet[k] ? 1 : 0).join("") + (jet.heat === USUAL_HEAT ? "" : `-${number(jet.heat)}`)] : []);
 const written = v => [pack(v.id), pack(v.name), number(v.payload_t), v.returns ? 1 : 0, ...v.stages.flatMap(s => EACH.map(k => TEXTS.has(k) ? pack(s[k]) : number(s[k]))), ...(v.stages.some(s => s.jet) ? ["-", ...jetsWritten(v)] : [])].join("_");
 /** The other vehicles that one may go with, which are left out of those in turn */
 export const OTHERS = ["launcher", "lander"];
@@ -269,7 +271,8 @@ function read(text) {
   for (let i = 0, n = JET.length + 2; i < jets.length; i += n) {
     const stage = stages[+jets[i]];
     if (!stage || i + n > jets.length) return null;
-    stage.jet = { ...Object.fromEntries(JET.map((k, j) => [k, TEXTS.has(k) ? unpack(jets[i + 1 + j]) : +jets[i + 1 + j]])), ...Object.fromEntries(KINDS.map((k, j) => [k, jets[i + n - 1][j] === "1"])) };
+    const [kinds, heat] = jets[i + n - 1].split(/-(.*)/);
+    stage.jet = { ...Object.fromEntries(JET.map((k, j) => [k, TEXTS.has(k) ? unpack(jets[i + 1 + j]) : +jets[i + 1 + j]])), ...Object.fromEntries(KINDS.map((k, j) => [k, kinds[j] === "1"])), heat: heat === undefined ? USUAL_HEAT : +heat };
   }
   return checked({ id: unpack(parts[0]), name: unpack(parts[1]), payload_t: +parts[2], returns: parts[3] === "1", stages });
 }
@@ -294,6 +297,7 @@ export function problemIn(v) {
     if (!within(s.jet.thrust_n, LIMITS.thrust_n)) return `${which}: thrust in air must be ${range(LIMITS.thrust_n)}.`;
     if (s.jet.isp_s !== 0 && !within(s.jet.isp_s, JET_ISP)) return `${which}: specific impulse in air must be ${range(JET_ISP)}, or 0 if it uses no propellant.`;
     if (!within(s.jet.top, LIMITS.top)) return `${which}: top speed in air must be ${range(LIMITS.top)}.`;
+    if (!within(s.jet.heat ?? USUAL_HEAT, LIMITS.heat)) return `${which}: heat from the air must be ${range(LIMITS.heat)}.`;
   }
 }
 
@@ -302,7 +306,7 @@ export function checked(v) {
   const text = (x, most) => typeof x === "string" ? x.slice(0, most) : "";
   if (!v || typeof v !== "object" || !Array.isArray(v.stages) || !v.stages.length || v.stages.length > LIMITS.stages || !v.stages.every(s => s && typeof s === "object")) return null;
   const many = n => Number.isInteger(n) && n >= 1 ? Math.min(n, LIMITS.count[1]) : 1;
-  const jet = j => j && typeof j === "object" && { jet: { drive: text(j.drive, 40), count: many(j.count), thrust_n: j.thrust_n, isp_s: j.isp_s, top: j.top, ...Object.fromEntries(KINDS.map(k => [k, j[k] === true])) } };
+  const jet = j => j && typeof j === "object" && { jet: { drive: text(j.drive, 40), count: many(j.count), thrust_n: j.thrust_n, isp_s: j.isp_s, top: j.top, heat: j.heat ?? USUAL_HEAT, ...Object.fromEntries(KINDS.map(k => [k, j[k] === true])) } };
   const out = { id: text(v.id, 60), name: text(v.name, 60), payload_t: v.payload_t, returns: v.returns === true,
     stages: v.stages.map(s => ({ name: text(s.name, 60), drive: text(s.drive, 40), count: many(s.count), isp_s: s.isp_s, thrust_n: s.thrust_n, dry_t: s.dry_t, propellant_t: s.propellant_t, ...jet(s.jet) })) };
   return out.id && out.name && !problemIn(out) ? out : null;
