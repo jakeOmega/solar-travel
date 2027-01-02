@@ -25,6 +25,7 @@ body:not([data-by=time]) .by-time, body[data-by=time] .by-dv, body:not([data-by=
 #mapbox.stale #plane, #tablebox.stale { opacity: .4; }
 #readout .routes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 #readout button { pointer-events: auto; font-size: 13.5px; }
+#from td a { color: var(--coast); }
 #from td button { min-height: 0; padding: 0; border: 0; background: none; color: var(--coast); text-decoration: underline; text-underline-offset: 2px; }
 .launch { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--line); }
 #film-jumps .launch button { border: 0; }

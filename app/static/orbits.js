@@ -3,7 +3,7 @@
 //
 // A page's settings carry the first as stop, which is there only if it is false, and the second as low_orbits, which is
 // there only if it is on, orbit_km for an altitude at every body, and orbit_each for single ones, such as
-// "mars=400&earth=35786".  In the planner it also has from_surface and to_surface, which are there only if they are on: then the
+// "mars=400&earth=35786".  In the planner and on the map of least delta-v it also has from_surface and to_surface, which are there only if they are on: then the
 // trip starts on the ground, or ends there, by way of those orbits.  See legs.js.
 import { add, centerOf, list, moonsOf, namesOf, num } from "./common.js";
 import { groundOf } from "./surface-data.js";
@@ -18,7 +18,7 @@ export class Orbits {
   /**
    * Builds the controls in `box`.  shown() lists the bodies to offer altitudes for.  With `few` of them, such as the two
    * ends of a trip, there is no box for all at once.  A page whose trips have to stop says `stops`, and one whose trips can
-   * start and end on the ground says `surfaces`.
+   * start and end on the ground gives surfaces(), whether they can do so now.
    */
   constructor(box, catalog, { shown, few, stops, surfaces, changed }) {
     Object.assign(this, { few, catalog });
@@ -64,7 +64,7 @@ export class Orbits {
       label.hidden = true;
       // the ship goes by way of the orbit, so that counts too
       input.addEventListener("change", () => { if (input.checked) tick.checked = true; this.refresh(); changed(); });
-      return { input, label, words: add(label, "span"), offered: !!surfaces };
+      return { input, label, words: add(label, "span"), offered: surfaces ?? (() => false) };
     });
     tick.addEventListener("change", () => { if (!tick.checked) for (const { input } of this.grounds) input.checked = false; });
     for (const option of [pass, tick]) option.addEventListener("change", () => { this.refresh(); changed(); });
@@ -92,10 +92,10 @@ export class Orbits {
       line.hidden = !(this.tick.checked && shown.includes(id)) && close?.id !== id;
       if (this.few) line.style.order = shown.indexOf(id);
     }
-    const ends = this.few ? this.ends() : [];
+    const ends = this.ends(), some = ids => ids.some(id => groundOf(this.catalog, id));
     this.grounds.forEach(({ label, words, offered }, i) => {
-      label.hidden = !offered || i === 1 && this.pass.checked || !groundOf(this.catalog, ends[i]);
-      words.textContent = `${i ? "Land on" : "Take off from"} ${this.names[ends[i]]}${i ? "" : "'s surface"}`;
+      label.hidden = !offered() || i === 1 && this.pass.checked || !some(this.few ? [ends[i]] : ends);
+      words.textContent = !this.few ? i ? "Land on the surface" : "Take off from the surface" : `${i ? "Land on" : "Take off from"} ${this.names[ends[i]]}${i ? "" : "'s surface"}`;
     });
   }
 
@@ -200,8 +200,8 @@ function left(pass, { from_surface, to_surface }) {
 }
 
 /** The part of an address, or of a link to another page, that holds these settings. */
-export const orbitParams = ({ stop, low_orbits, orbit_km, orbit_each }) =>
-  ({ ...(stop === false && { stop }), ...(low_orbits && { low_orbits, ...(orbit_km && { orbit_km }), ...(orbit_each && { orbit_each }) }), ...(!low_orbits && orbit_each && { orbit_each }) });
+export const orbitParams = ({ stop, low_orbits, orbit_km, orbit_each, from_surface, to_surface }) =>
+  ({ ...(stop === false && { stop }), ...(low_orbits && { low_orbits, ...(from_surface && { from_surface }), ...(to_surface && { to_surface }), ...(orbit_km && { orbit_km }), ...(orbit_each && { orbit_each }) }), ...(!low_orbits && orbit_each && { orbit_each }) });
 
 const GIANTS = ["jupiter", "saturn", "uranus", "neptune"], C_KM_S = 299792.458, TNT = 4184;      // TNT: kJ in a kg of it
 /**

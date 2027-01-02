@@ -2,6 +2,7 @@
 // the ends need out of the ship's budget, asks for the trip with what is left, and adds the flights to its answer.
 import { G0, land, launch } from "./ascent.js";
 import { abilities, num } from "./common.js";
+import { groundOf } from "./surface-data.js";
 
 const GRID = 0.05, known = new Map();
 /**
@@ -45,6 +46,22 @@ export function legsOf(q, ends, least = 0, rough = false) {
   if (!out.weak && all != null && all - out.dv < Math.max(least, can ? 0.01 * can.ve : 0)) {
     const parts = [up && `Taking off from ${ends[0][2]} takes ${num(up.dv)} km/s`, down && `${up ? "landing" : "Landing"} on ${ends[1][2]} ${up ? "" : "takes "}${num(down.dv)}${up ? "" : " km/s"}`].filter(Boolean);
     out.short = `${parts.join(" and ")}. This ship has ${num(all)} km/s in all, so too little is left for the trip between.`;
+  }
+  return out;
+}
+
+/**
+ * What taking off from and landing on each of these bodies takes, for a ship whose acceleration stays the same: Maps `up` and `down` of id
+ * to km/s, for the flights that q asks for.  null where the engine is too weak.  Bodies without ground are missing.
+ * altitude(id): of the orbit, km
+ */
+export function flightsAt(q, catalog, ids, altitude) {
+  const out = { up: new Map(), down: new Map() };
+  for (const id of ids) {
+    const ground = (q.from_surface || q.to_surface) && groundOf(catalog, id), end = ground && [ground, altitude(id), id];
+    if (!ground) continue;
+    if (q.from_surface) out.up.set(id, legsOf({ accel_g: q.accel_g, from_surface: true }, [end]).up?.dv ?? null);
+    if (q.to_surface) out.down.set(id, legsOf({ accel_g: q.accel_g, to_surface: true }, [null, end]).down?.dv ?? null);
   }
   return out;
 }

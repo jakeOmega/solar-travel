@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { G0, density, land, launch, lifts } from "./static/ascent.js";
 import { abilities } from "./static/common.js";
-import { between, endsOn, legsOf, startsOn, whole } from "./static/legs.js";
+import { between, endsOn, flightsAt, legsOf, startsOn, whole } from "./static/legs.js";
 import { groundOf } from "./static/surface-data.js";
 
 const body = (id, radius_km, gm_km3_s2, usual, more) => ({ id, name: id, radius_km, gm_km3_s2, orbit_km: { usual, range: [usual / 2, usual * 100] }, ...more });
@@ -13,6 +13,15 @@ const up = (id, accel, more) => launch(at(id), { accel: accel * G0, altitude: at
 const down = (id, accel, more) => land(at(id), { accel: accel * G0, altitude: at(id).orbit.usual * 1e3, ...more });
 
 const tests = {
+  "a map adds the flights of each body, and knows which an engine is too weak for"() {
+    const ids = ["earth", "mars", "jupiter"], usual = id => at(id).orbit.usual, both = { from_surface: true, to_surface: true };
+    const { up: off, down: on } = flightsAt({ ...both, accel_g: 3 }, catalog, ids, usual);
+    near(off.get("earth"), up("earth", 3).dv / 1e3, 1e-9); near(on.get("mars"), down("mars", 3).dv / 1e3, 1e-9);
+    assert(!off.has("jupiter") && !on.has("jupiter"));
+    const weak = flightsAt({ from_surface: true, accel_g: 0.5 }, catalog, ids, usual);
+    assert(weak.up.get("earth") === null && weak.up.get("mars") > 3 && !weak.down.size);
+    assert.equal(flightsAt({ accel_g: 3 }, catalog, ids, usual).up.size, 0);
+  },
   "giants and bodies without orbits have no ground to use"() {
     assert.equal(at("jupiter"), null);
     assert.equal(at("phobos"), null);
